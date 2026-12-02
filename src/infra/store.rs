@@ -153,6 +153,7 @@ CREATE TABLE usage (
     input       INTEGER NOT NULL DEFAULT 0,
     output      INTEGER NOT NULL DEFAULT 0,
     cache_write INTEGER NOT NULL DEFAULT 0,
+    cache_write_1h INTEGER NOT NULL DEFAULT 0,
     cache_read  INTEGER NOT NULL DEFAULT 0,
     at          TEXT NOT NULL,
     UNIQUE (session, message_id)
@@ -829,11 +830,12 @@ impl Store {
         at: DateTime<Utc>,
     ) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO usage (task_id, session, model, message_id, input, output, cache_write, cache_read, at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            "INSERT INTO usage (task_id, session, model, message_id, input, output, cache_write, cache_read, at, cache_write_1h)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT (session, message_id) DO UPDATE SET
                model=excluded.model, input=excluded.input, output=excluded.output,
-               cache_write=excluded.cache_write, cache_read=excluded.cache_read",
+               cache_write=excluded.cache_write, cache_read=excluded.cache_read,
+               cache_write_1h=excluded.cache_write_1h",
             params![
                 task_id,
                 session,
@@ -843,7 +845,8 @@ impl Store {
                 t.output as i64,
                 t.cache_write as i64,
                 t.cache_read as i64,
-                ts(at)
+                ts(at),
+                t.cache_write_1h as i64
             ],
         )?;
         Ok(())
@@ -852,7 +855,7 @@ impl Store {
     /// Token totals per `(task, session, model)`, for one task or for all.
     pub fn usage_totals(&self, task_id: Option<TaskId>) -> Result<Vec<(TaskId, String, String, TokenCounts)>> {
         let mut stmt = self.conn.prepare(
-            "SELECT task_id, session, model, sum(input), sum(output), sum(cache_write), sum(cache_read)
+            "SELECT task_id, session, model, sum(input), sum(output), sum(cache_write), sum(cache_read), sum(cache_write_1h)
              FROM usage WHERE (?1 IS NULL OR task_id=?1)
              GROUP BY task_id, session, model ORDER BY task_id, min(id)",
         )?;
@@ -862,7 +865,13 @@ impl Store {
                 r.get(0)?,
                 r.get(1)?,
                 r.get(2)?,
-                TokenCounts { input: n(3)?, output: n(4)?, cache_write: n(5)?, cache_read: n(6)? },
+                TokenCounts {
+                    input: n(3)?,
+                    output: n(4)?,
+                    cache_write: n(5)?,
+                    cache_read: n(6)?,
+                    cache_write_1h: n(7)?,
+                },
             ))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1145,7 +1154,7 @@ pub(crate) mod tests {
     #[test]
     fn usage_upserts_per_message_and_totals_per_session_and_model() {
         let (s, pid, tid) = seeded();
-        let t = |i, o, w, r| TokenCounts { input: i, output: o, cache_write: w, cache_read: r };
+        let t = |i, o, w, r| TokenCounts { input: i, output: o, cache_write: w, cache_read: r, cache_write_1h: 0 };
         s.upsert_usage(tid, "a", "m1", "msg1", &t(10, 1, 0, 0), t0()).unwrap();
         s.upsert_usage(tid, "a", "m1", "msg1", &t(10, 5, 2, 3), t0()).unwrap();
         s.upsert_usage(tid, "a", "m1", "msg2", &t(1, 1, 1, 1), t0()).unwrap();

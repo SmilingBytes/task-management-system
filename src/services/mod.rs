@@ -2,10 +2,14 @@
 //! it validates, changes state and writes the audit row in one transaction.
 
 pub mod agents;
+pub mod brief;
+pub mod launch;
 pub mod projects;
 pub mod review;
 
 pub mod tasks;
+pub mod template;
+pub mod usage;
 
 use chrono::{DateTime, Duration, Utc};
 

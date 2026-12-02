@@ -802,7 +802,7 @@ mod tests {
         let w = World::new();
         let t = w.task("Coupon codes", Stack::Backend, Stage::Ready);
         let name = w.claim(t.id, AgentStack::Be);
-        let tok = TokenCounts { input: 100, output: 10, cache_write: 5, cache_read: 50 };
+        let tok = TokenCounts { input: 100, output: 10, cache_write: 5, cache_read: 50, cache_write_1h: 0 };
         report_usage(&w.ctx(), &name, "m", tok, None).unwrap();
         report_usage(&w.ctx(), &name, "m", tok, None).unwrap();
         report_usage(&w.ctx(), &name, "m", tok, Some("msg-1")).unwrap();

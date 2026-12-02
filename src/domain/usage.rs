@@ -16,15 +16,19 @@ pub struct TokenCounts {
     /// Uncached input tokens.
     pub input: u64,
     pub output: u64,
-    /// Input tokens written to the prompt cache.
+    /// Input tokens written to the prompt cache with the short (5-minute) lifetime.
     pub cache_write: u64,
+    /// Input tokens written to the prompt cache with the 1-hour lifetime,
+    /// which providers bill at a higher rate.
+    #[serde(default)]
+    pub cache_write_1h: u64,
     /// Input tokens served from the prompt cache.
     pub cache_read: u64,
 }
 
 impl TokenCounts {
     pub fn total(&self) -> u64 {
-        self.input + self.output + self.cache_write + self.cache_read
+        self.input + self.output + self.cache_write + self.cache_write_1h + self.cache_read
     }
 
     pub fn is_zero(&self) -> bool {
@@ -39,6 +43,7 @@ impl Add for TokenCounts {
             input: self.input + o.input,
             output: self.output + o.output,
             cache_write: self.cache_write + o.cache_write,
+            cache_write_1h: self.cache_write_1h + o.cache_write_1h,
             cache_read: self.cache_read + o.cache_read,
         }
     }
@@ -59,6 +64,9 @@ pub struct Price {
     /// Defaults to the input price when the provider has no cache pricing.
     #[serde(default)]
     pub cache_write: Option<f64>,
+    /// Defaults to the 5-minute cache write price.
+    #[serde(default)]
+    pub cache_write_1h: Option<f64>,
     #[serde(default)]
     pub cache_read: Option<f64>,
 }
@@ -70,6 +78,7 @@ impl Price {
         per(t.input, self.input)
             + per(t.output, self.output)
             + per(t.cache_write, self.cache_write.unwrap_or(self.input))
+            + per(t.cache_write_1h, self.cache_write_1h.or(self.cache_write).unwrap_or(self.input))
             + per(t.cache_read, self.cache_read.unwrap_or(self.input))
     }
 }
@@ -156,11 +165,11 @@ mod tests {
     use super::*;
 
     fn tokens(input: u64, output: u64, cache_write: u64, cache_read: u64) -> TokenCounts {
-        TokenCounts { input, output, cache_write, cache_read }
+        TokenCounts { input, output, cache_write, cache_read, cache_write_1h: 0 }
     }
 
     fn price() -> Price {
-        Price { input: 3.0, output: 15.0, cache_write: Some(3.75), cache_read: Some(0.30) }
+        Price { input: 3.0, output: 15.0, cache_write: Some(3.75), cache_write_1h: Some(6.0), cache_read: Some(0.30) }
     }
 
     #[test]
@@ -184,8 +193,20 @@ mod tests {
     }
 
     #[test]
+    fn one_hour_cache_writes_have_their_own_price() {
+        let t = TokenCounts { cache_write_1h: 1_000_000, ..Default::default() };
+        assert!((price().cost(&t) - 6.0).abs() < 1e-9);
+        assert_eq!(t.total(), 1_000_000);
+        // Without a 1-hour price the 5-minute price applies, then the input price.
+        let p = Price { cache_write_1h: None, ..price() };
+        assert!((p.cost(&t) - 3.75).abs() < 1e-9);
+        let sum = t + t;
+        assert_eq!(sum.cache_write_1h, 2_000_000);
+    }
+
+    #[test]
     fn cache_prices_default_to_input() {
-        let p = Price { input: 2.0, output: 8.0, cache_write: None, cache_read: None };
+        let p = Price { input: 2.0, output: 8.0, cache_write: None, cache_write_1h: None, cache_read: None };
         assert!((p.cost(&tokens(0, 0, 500_000, 500_000)) - 2.0).abs() < 1e-9);
     }
 
@@ -193,8 +214,14 @@ mod tests {
     fn price_lookup_prefers_exact_then_longest_prefix() {
         let mut table = BTreeMap::new();
         table.insert("claude-sonnet-*".to_string(), price());
-        table.insert("claude-*".to_string(), Price { input: 1.0, output: 1.0, cache_write: None, cache_read: None });
-        table.insert("exact".to_string(), Price { input: 9.0, output: 9.0, cache_write: None, cache_read: None });
+        table.insert(
+            "claude-*".to_string(),
+            Price { input: 1.0, output: 1.0, cache_write: None, cache_write_1h: None, cache_read: None },
+        );
+        table.insert(
+            "exact".to_string(),
+            Price { input: 9.0, output: 9.0, cache_write: None, cache_write_1h: None, cache_read: None },
+        );
         assert_eq!(price_for(&table, "exact").unwrap().input, 9.0);
         assert_eq!(price_for(&table, "claude-sonnet-4-5").unwrap().input, 3.0);
         assert_eq!(price_for(&table, "claude-haiku").unwrap().input, 1.0);
