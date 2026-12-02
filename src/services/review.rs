@@ -1,0 +1,502 @@
+//! The human side of the hand-over: branches, diff, approve, request changes.
+
+use std::path::Path;
+
+use serde::Serialize;
+
+use super::Ctx;
+use crate::domain::{AgentStack, Note, NoteKind, SessionState, Stage, Task, TaskId};
+use crate::error::{Error, Result};
+use crate::ports::Git;
+
+/// What happened to the task branch in one repository.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BranchReport {
+    pub stack: AgentStack,
+    pub repo: String,
+    pub branch: String,
+    /// The branch did not exist and was created from the base branch.
+    pub created: bool,
+    /// The work tree now has the branch checked out.
+    pub checked_out: bool,
+}
+
+/// What the task branch changes in one repository.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RepoDiff {
+    pub stack: AgentStack,
+    pub repo: String,
+    pub base: String,
+    pub branch: String,
+    /// False when the repository has no such branch (nothing was done there).
+    pub exists: bool,
+    pub commits: Vec<String>,
+    pub stat: String,
+}
+
+/// Result of an approval.
+#[derive(Debug, Clone, Serialize)]
+pub struct Approval {
+    pub task: Task,
+    /// Repositories whose base branch now contains the task branch.
+    pub merged: Vec<String>,
+}
+
+/// Makes sure the task branch exists in the repository of each given stack,
+/// creating it from the project's base branch, and optionally checks it out.
+pub fn ensure_branches(
+    ctx: &Ctx,
+    git: &dyn Git,
+    actor: &str,
+    id: TaskId,
+    stacks: &[AgentStack],
+    checkout: bool,
+) -> Result<Vec<BranchReport>> {
+    let mut task = ctx.store.task(id)?;
+    let project = ctx.store.project(task.project_id)?;
+    let mut reports = Vec::new();
+    for &stack in stacks {
+        if !task.stack.allows(stack) {
+            return Err(Error::NotAllowed(format!(
+                "{} is a {} task and has no '{stack}' side",
+                task.key(),
+                task.stack
+            )));
+        }
+        let repo_str = project.repo_for(stack)?.to_string();
+        let repo = Path::new(&repo_str);
+        if !git.is_repo(repo) {
+            return Err(Error::Git(format!(
+                "{repo_str} is not a git repository (it is the {stack} path of project '{}')",
+                project.name
+            )));
+        }
+        let created = !git.branch_exists(repo, &task.branch)?;
+        if created {
+            if !git.branch_exists(repo, &project.base_branch)? {
+                return Err(Error::Git(format!(
+                    "base branch '{}' does not exist in {repo_str}; set the right one with `tms project edit {} --base <branch>`",
+                    project.base_branch, project.name
+                )));
+            }
+            git.create_branch(repo, &task.branch, &project.base_branch)?;
+        }
+        let mut checked_out = false;
+        if checkout {
+            if git.current_branch(repo)? != task.branch {
+                if !git.is_clean(repo)? {
+                    return Err(Error::NotAllowed(format!(
+                        "{repo_str} has uncommitted changes; commit or stash them before switching to {}",
+                        task.branch
+                    )));
+                }
+                git.checkout(repo, &task.branch)?;
+            }
+            checked_out = true;
+        }
+        reports.push(BranchReport { stack, repo: repo_str, branch: task.branch.clone(), created, checked_out });
+    }
+    ctx.store.tx(|s| {
+        for r in reports.iter().filter(|r| r.created) {
+            ctx.audit(
+                Some(id),
+                actor,
+                "branch.created",
+                format!("{} from {} in {}", r.branch, project.base_branch, r.repo),
+            )?;
+        }
+        if !task.branch_locked && !reports.is_empty() {
+            task = s.task(id)?;
+            task.branch_locked = true;
+            s.update_task(&task)?;
+        }
+        Ok(())
+    })?;
+    Ok(reports)
+}
+
+/// Summarises what the task branch changes in each of its repositories.
+pub fn diff(ctx: &Ctx, git: &dyn Git, id: TaskId) -> Result<Vec<RepoDiff>> {
+    let task = ctx.store.task(id)?;
+    let project = ctx.store.project(task.project_id)?;
+    let mut out = Vec::new();
+    for &stack in task.stack.agent_stacks() {
+        let Ok(repo_str) = project.repo_for(stack) else { continue };
+        let repo = Path::new(repo_str);
+        let exists = git.is_repo(repo) && git.branch_exists(repo, &task.branch)?;
+        let (commits, stat) = if exists {
+            (
+                git.commits(repo, &project.base_branch, &task.branch)?,
+                git.diff_stat(repo, &project.base_branch, &task.branch)?,
+            )
+        } else {
+            (Vec::new(), String::new())
+        };
+        out.push(RepoDiff {
+            stack,
+            repo: repo_str.to_string(),
+            base: project.base_branch.clone(),
+            branch: task.branch.clone(),
+            exists,
+            commits,
+            stat,
+        });
+    }
+    Ok(out)
+}
+
+/// A person accepts the work: the task moves to Done. With `merge`, the
+/// task branch is first merged into the base branch of every repository
+/// that has it. Nothing is ever pushed.
+pub fn approve(
+    ctx: &Ctx,
+    git: &dyn Git,
+    actor: &str,
+    id: TaskId,
+    comment: Option<&str>,
+    merge: bool,
+) -> Result<Approval> {
+    let task = ctx.store.task(id)?;
+    if task.stage != Stage::Review {
+        return Err(Error::NotAllowed(format!(
+            "{} is in {}; only tasks in Review can be approved",
+            task.key(),
+            task.stage.label()
+        )));
+    }
+    let mut merged = Vec::new();
+    if merge {
+        let project = ctx.store.project(task.project_id)?;
+        let mut targets = Vec::new();
+        for &stack in task.stack.agent_stacks() {
+            let Ok(repo_str) = project.repo_for(stack) else { continue };
+            let repo = Path::new(repo_str);
+            if !git.is_repo(repo) || !git.branch_exists(repo, &task.branch)? {
+                continue;
+            }
+            if !git.is_clean(repo)? {
+                return Err(Error::NotAllowed(format!(
+                    "{repo_str} has uncommitted changes; commit or stash them, then approve again"
+                )));
+            }
+            targets.push(repo_str.to_string());
+        }
+        if targets.is_empty() {
+            return Err(Error::NotAllowed(format!(
+                "branch '{}' was not found in any repository of project '{}'; approve without merging instead",
+                task.branch, project.name
+            )));
+        }
+        let message = format!("Merge {} ({}): {}", task.branch, task.key(), task.title);
+        for repo_str in targets {
+            git.merge(Path::new(&repo_str), &task.branch, &project.base_branch, &message).map_err(|e| {
+                let done =
+                    if merged.is_empty() { String::new() } else { format!(" (already merged: {})", merged.join(", ")) };
+                Error::Git(format!("{e}{done}. The task stays in Review."))
+            })?;
+            ctx.audit(
+                Some(id),
+                actor,
+                "branch.merged",
+                format!("{} into {} in {repo_str}", task.branch, project.base_branch),
+            )?;
+            merged.push(repo_str);
+        }
+    }
+    let task = ctx.store.tx(|s| {
+        let mut task = s.task(id)?;
+        task.stage = Stage::Done;
+        task.progress = 100;
+        task.updated_at = ctx.now();
+        s.update_task(&task)?;
+        ctx.audit(Some(id), actor, "task.approved", comment.map(str::trim).unwrap_or_default())?;
+        ctx.audit(Some(id), actor, "task.moved", "review -> done")?;
+        Ok(task)
+    })?;
+    Ok(Approval { task, merged })
+}
+
+/// A person sends the work back. Feedback is mandatory; the agents that
+/// submitted become resumable and the task returns to In progress.
+pub fn request_changes(ctx: &Ctx, actor: &str, id: TaskId, feedback: &str) -> Result<Task> {
+    let feedback = feedback.trim();
+    if feedback.is_empty() {
+        return Err(Error::invalid("say what needs to change: feedback is required"));
+    }
+    ctx.store.tx(|s| {
+        let mut task = s.task(id)?;
+        if task.stage != Stage::Review {
+            return Err(Error::NotAllowed(format!(
+                "{} is in {}; changes can only be requested on tasks in Review",
+                task.key(),
+                task.stage.label()
+            )));
+        }
+        let now = ctx.now();
+        s.add_note(&Note {
+            id: 0,
+            task_id: id,
+            at: now,
+            author: actor.to_string(),
+            kind: NoteKind::Feedback,
+            body: feedback.to_string(),
+        })?;
+        for mut session in s.sessions_for(id)?.into_iter().filter(|a| a.state == SessionState::Submitted) {
+            session.state = SessionState::Stopped;
+            session.note = Some("changes requested".to_string());
+            s.update_session(&session)?;
+        }
+        task.stage = Stage::InProgress;
+        task.updated_at = now;
+        s.update_task(&task)?;
+        ctx.audit(Some(id), actor, "task.changes_requested", feedback.lines().next().unwrap_or_default())?;
+        ctx.audit(Some(id), actor, "task.moved", "review -> in-progress")?;
+        Ok(task)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{EvidenceKind, Stack};
+    use crate::infra::git::tests::{commit, repo};
+    use crate::infra::git::GitCli;
+    use crate::services::agents::{self, ClaimRequest, EvidenceInput};
+    use crate::services::projects::{self, ProjectInput, ProjectPatch};
+    use crate::services::tasks::{self, TaskInput};
+    use crate::services::testing::{World, ME};
+    use tempfile::TempDir;
+
+    /// A world whose project points at two real repositories.
+    fn world() -> (World, TempDir, TempDir) {
+        let w = World::new();
+        let (be, fe) = (repo(), repo());
+        projects::create(
+            &w.ctx(),
+            ME,
+            ProjectInput {
+                name: "shop".into(),
+                backend_path: Some(be.path().display().to_string()),
+                frontend_path: Some(fe.path().display().to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        (w, be, fe)
+    }
+
+    fn task(w: &World, stack: Stack) -> Task {
+        tasks::create(
+            &w.ctx(),
+            ME,
+            TaskInput {
+                project: "shop".into(),
+                title: "Coupon codes".into(),
+                stack,
+                ready: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn submit(w: &World, id: TaskId, stack: AgentStack) -> String {
+        let name =
+            agents::claim(&w.ctx(), id, ClaimRequest { role: "dev".into(), stack: Some(stack), ..Default::default() })
+                .unwrap()
+                .name;
+        let ev = EvidenceInput {
+            kind: EvidenceKind::Note,
+            title: "checked by hand".into(),
+            command: None,
+            exit_code: None,
+            body: String::new(),
+            passed: None,
+            verified: false,
+        };
+        agents::add_evidence(&w.ctx(), &name, ev).unwrap();
+        agents::submit(&w.ctx(), &name, "done").unwrap();
+        name
+    }
+
+    #[test]
+    fn branches_are_created_once_from_the_base_and_lock_the_name() {
+        let (w, be, fe) = world();
+        let t = task(&w, Stack::FullStack);
+        let r = ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be, AgentStack::Fe], true).unwrap();
+        assert_eq!(r.len(), 2);
+        assert!(r.iter().all(|b| b.created && b.checked_out && b.branch == "feat/t-1-coupon-codes"));
+        assert_eq!(GitCli.current_branch(be.path()).unwrap(), "feat/t-1-coupon-codes");
+        assert_eq!(GitCli.current_branch(fe.path()).unwrap(), "feat/t-1-coupon-codes");
+        assert!(w.store.task(t.id).unwrap().branch_locked);
+        assert_eq!(w.kinds(t.id)[1..], ["branch.created", "branch.created"]);
+
+        // Running it again changes nothing and writes no audit rows.
+        let again = ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], false).unwrap();
+        assert!(!again[0].created && !again[0].checked_out);
+        assert_eq!(w.kinds(t.id).len(), 3);
+    }
+
+    #[test]
+    fn branch_setup_explains_what_is_wrong() {
+        let (w, be, _fe) = world();
+        let t = task(&w, Stack::Backend);
+        let wrong_side = ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Fe], false).unwrap_err();
+        assert_eq!(wrong_side.exit_code(), 4);
+
+        // Uncommitted work is never switched away from.
+        std::fs::write(be.path().join("README.md"), "dirty\n").unwrap();
+        let dirty = ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], true).unwrap_err();
+        assert!(dirty.to_string().contains("uncommitted changes"), "{dirty}");
+        assert_eq!(GitCli.current_branch(be.path()).unwrap(), "main");
+
+        projects::edit(
+            &w.ctx(),
+            ME,
+            "shop",
+            ProjectPatch { base_branch: Some("develop".into()), ..Default::default() },
+        )
+        .unwrap();
+        let t2 = tasks::create(
+            &w.ctx(),
+            ME,
+            TaskInput { project: "shop".into(), title: "Other".into(), ..Default::default() },
+        )
+        .unwrap();
+        let no_base = ensure_branches(&w.ctx(), &GitCli, ME, t2.id, &[AgentStack::Be], false).unwrap_err();
+        assert!(no_base.to_string().contains("base branch 'develop' does not exist"), "{no_base}");
+
+        let plain = tempfile::tempdir().unwrap();
+        projects::edit(
+            &w.ctx(),
+            ME,
+            "shop",
+            ProjectPatch { backend_path: Some(plain.path().display().to_string()), ..Default::default() },
+        )
+        .unwrap();
+        let not_repo = ensure_branches(&w.ctx(), &GitCli, ME, t2.id, &[AgentStack::Be], false).unwrap_err();
+        assert!(not_repo.to_string().contains("is not a git repository"));
+
+        projects::edit(&w.ctx(), ME, "shop", ProjectPatch { backend_path: Some(String::new()), ..Default::default() })
+            .unwrap();
+        let no_path = ensure_branches(&w.ctx(), &GitCli, ME, t2.id, &[AgentStack::Be], false).unwrap_err();
+        assert!(no_path.to_string().contains("no backend repository path"));
+        assert_eq!(ensure_branches(&w.ctx(), &GitCli, ME, 99, &[AgentStack::Be], false).unwrap_err().exit_code(), 3);
+    }
+
+    #[test]
+    fn diff_reports_each_repository() {
+        let (w, be, _fe) = world();
+        let t = task(&w, Stack::FullStack);
+        ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], true).unwrap();
+        commit(be.path(), "coupon.rs", "fn coupon() {}\n", "add coupons");
+        let d = diff(&w.ctx(), &GitCli, t.id).unwrap();
+        assert_eq!(d.len(), 2);
+        assert!(d[0].exists && d[0].commits.len() == 1 && d[0].stat.contains("coupon.rs"));
+        assert_eq!((d[0].base.as_str(), d[0].branch.as_str()), ("main", "feat/t-1-coupon-codes"));
+        assert!(!d[1].exists && d[1].commits.is_empty() && d[1].stat.is_empty());
+
+        // A side without a configured path is simply left out.
+        projects::edit(&w.ctx(), ME, "shop", ProjectPatch { frontend_path: Some(String::new()), ..Default::default() })
+            .unwrap();
+        assert_eq!(diff(&w.ctx(), &GitCli, t.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn approve_without_merge_just_closes_the_task() {
+        let (w, be, _fe) = world();
+        let t = task(&w, Stack::Backend);
+        let early = approve(&w.ctx(), &GitCli, ME, t.id, None, false).unwrap_err();
+        assert_eq!(early.exit_code(), 4);
+        assert!(early.to_string().contains("only tasks in Review"));
+
+        submit(&w, t.id, AgentStack::Be);
+        let a = approve(&w.ctx(), &GitCli, ME, t.id, Some(" nice work "), false).unwrap();
+        assert_eq!((a.task.stage, a.task.progress), (Stage::Done, 100));
+        assert!(a.merged.is_empty());
+        let ev = w.store.events(t.id).unwrap();
+        let approved = &ev[ev.len() - 2];
+        assert_eq!(
+            (approved.kind.as_str(), approved.actor.as_str(), approved.detail.as_str()),
+            ("task.approved", ME, "nice work")
+        );
+        assert_eq!(ev.last().unwrap().detail, "review -> done");
+        assert_eq!(GitCli.current_branch(be.path()).unwrap(), "main", "git was not touched");
+        assert_eq!(approve(&w.ctx(), &GitCli, ME, t.id, None, false).unwrap_err().exit_code(), 4);
+        assert_eq!(approve(&w.ctx(), &GitCli, ME, 99, None, false).unwrap_err().exit_code(), 3);
+    }
+
+    #[test]
+    fn approve_and_merge_merges_every_repository_that_has_the_branch() {
+        let (w, be, fe) = world();
+        let t = task(&w, Stack::FullStack);
+        ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], true).unwrap();
+        commit(be.path(), "coupon.rs", "fn coupon() {}\n", "add coupons");
+        submit(&w, t.id, AgentStack::Be);
+
+        let a = approve(&w.ctx(), &GitCli, ME, t.id, None, true).unwrap();
+        assert_eq!(a.merged, vec![be.path().display().to_string()]);
+        assert_eq!(GitCli.current_branch(be.path()).unwrap(), "main");
+        assert!(be.path().join("coupon.rs").exists());
+        assert_eq!(GitCli.current_branch(fe.path()).unwrap(), "main");
+        let kinds = w.kinds(t.id);
+        assert_eq!(kinds[kinds.len() - 3..], ["branch.merged", "task.approved", "task.moved"]);
+    }
+
+    #[test]
+    fn a_failed_merge_leaves_the_task_in_review() {
+        let (w, be, _fe) = world();
+        let t = task(&w, Stack::Backend);
+        ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], false).unwrap();
+        commit(be.path(), "README.md", "main side\n", "main change");
+        GitCli.checkout(be.path(), &t.branch).unwrap();
+        commit(be.path(), "README.md", "feature side\n", "feature change");
+        submit(&w, t.id, AgentStack::Be);
+
+        let err = approve(&w.ctx(), &GitCli, ME, t.id, None, true).unwrap_err();
+        assert_eq!(err.exit_code(), 1);
+        assert!(err.to_string().contains("The task stays in Review"), "{err}");
+        assert_eq!(w.store.task(t.id).unwrap().stage, Stage::Review);
+
+        std::fs::write(be.path().join("README.md"), "dirty\n").unwrap();
+        let dirty = approve(&w.ctx(), &GitCli, ME, t.id, None, true).unwrap_err();
+        assert!(dirty.to_string().contains("uncommitted changes"));
+    }
+
+    #[test]
+    fn merge_needs_a_branch_somewhere() {
+        let (w, _be, _fe) = world();
+        let t = task(&w, Stack::Backend);
+        submit(&w, t.id, AgentStack::Be);
+        let err = approve(&w.ctx(), &GitCli, ME, t.id, None, true).unwrap_err();
+        assert!(err.to_string().contains("approve without merging"), "{err}");
+        assert_eq!(w.store.task(t.id).unwrap().stage, Stage::Review);
+    }
+
+    #[test]
+    fn request_changes_needs_feedback_and_makes_agents_resumable() {
+        let (w, _be, _fe) = world();
+        let t = task(&w, Stack::Backend);
+        assert_eq!(request_changes(&w.ctx(), ME, t.id, "x").unwrap_err().exit_code(), 4);
+        let name = submit(&w, t.id, AgentStack::Be);
+        assert_eq!(request_changes(&w.ctx(), ME, t.id, "  ").unwrap_err().exit_code(), 2);
+
+        let back = request_changes(&w.ctx(), ME, t.id, "Expired codes still apply\nSee test X").unwrap();
+        assert_eq!(back.stage, Stage::InProgress);
+        let s = w.store.session(&name).unwrap();
+        assert_eq!((s.state, s.note.as_deref()), (SessionState::Stopped, Some("changes requested")));
+        let notes = w.store.notes(t.id).unwrap();
+        let fb = notes.last().unwrap();
+        assert_eq!((fb.kind, fb.author.as_str()), (NoteKind::Feedback, ME));
+        let ev = w.store.events(t.id).unwrap();
+        assert_eq!(ev[ev.len() - 2].detail, "Expired codes still apply");
+        assert_eq!(ev.last().unwrap().detail, "review -> in-progress");
+
+        // The same agent picks the task up again and can resubmit.
+        let again =
+            agents::claim(&w.ctx(), t.id, ClaimRequest { name: Some(name.clone()), ..Default::default() }).unwrap();
+        assert_eq!(again.state, SessionState::Active);
+        assert!(agents::submit(&w.ctx(), &name, "fixed").unwrap().in_review);
+        assert_eq!(request_changes(&w.ctx(), ME, 99, "x").unwrap_err().exit_code(), 3);
+    }
+}
