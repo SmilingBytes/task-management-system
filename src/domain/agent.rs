@@ -1,0 +1,266 @@
+//! Agent sessions: who is working on a task, and in what state.
+
+use chrono::{DateTime, Duration, Utc};
+use serde::Serialize;
+
+use super::naming::check_role;
+use super::task::TaskId;
+use crate::error::{Error, Result};
+
+str_enum! {
+    /// Which repository an agent works in. Forms the session-name suffix.
+    pub enum AgentStack("agent stack") {
+        Be => "be" | "backend",
+        Fe => "fe" | "frontend",
+    }
+}
+
+str_enum! {
+    /// Stored state of an agent session.
+    pub enum SessionState("session state") {
+        /// Launched by tms; the agent has not checked in yet.
+        Starting => "starting",
+        /// The agent holds the claim and is working.
+        Active => "active",
+        /// The agent finished its part and handed over for review.
+        Submitted => "submitted",
+        /// The agent gave the task back.
+        Released => "released",
+        /// Stopped by a person, exited, or sent back with change requests.
+        Stopped => "stopped",
+    }
+}
+
+impl SessionState {
+    /// Whether the session currently holds a claim on its task.
+    pub fn holds_claim(self) -> bool {
+        matches!(self, SessionState::Starting | SessionState::Active)
+    }
+
+    /// Whether the session still counts towards the task (claimed or submitted).
+    pub fn is_engaged(self) -> bool {
+        self.holds_claim() || self == SessionState::Submitted
+    }
+
+    /// Whether a person can resume the session.
+    pub fn is_resumable(self) -> bool {
+        matches!(self, SessionState::Released | SessionState::Stopped)
+    }
+}
+
+str_enum! {
+    /// What a person sees: the stored state plus heartbeat freshness.
+    pub enum AgentStatus("agent status") {
+        Starting => "starting",
+        Working => "working",
+        /// Holds the claim but has not sent a heartbeat within the lease.
+        Stale => "stale",
+        Submitted => "submitted",
+        Released => "released",
+        Stopped => "stopped",
+    }
+}
+
+/// One agent's engagement with one task.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Session {
+    pub id: i64,
+    pub task_id: TaskId,
+    /// `<role>@<branch>-<stack>[-n]`; unique across the database.
+    pub name: String,
+    pub role: String,
+    pub stack: AgentStack,
+    pub seq: u32,
+    pub model: Option<String>,
+    pub host: Option<String>,
+    pub runner: Option<String>,
+    /// The runner's own conversation id, used to resume and to read usage.
+    pub conversation: Option<String>,
+    pub workdir: Option<String>,
+    pub state: SessionState,
+    pub progress: u8,
+    /// Latest one-line status from the agent or the system.
+    pub note: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub claimed_at: Option<DateTime<Utc>>,
+    pub heartbeat_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+impl Session {
+    /// Last sign of life: the heartbeat, else the claim, else creation.
+    pub fn last_seen(&self) -> DateTime<Utc> {
+        self.heartbeat_at.or(self.claimed_at).unwrap_or(self.created_at)
+    }
+
+    /// Whether the claim has outlived its lease without a heartbeat.
+    pub fn is_stale(&self, now: DateTime<Utc>, lease: Duration) -> bool {
+        self.state.holds_claim() && now - self.last_seen() > lease
+    }
+
+    /// Holds the claim and has been heard from within the lease.
+    pub fn is_live(&self, now: DateTime<Utc>, lease: Duration) -> bool {
+        self.state.holds_claim() && !self.is_stale(now, lease)
+    }
+
+    pub fn status(&self, now: DateTime<Utc>, lease: Duration) -> AgentStatus {
+        match self.state {
+            SessionState::Starting | SessionState::Active if self.is_stale(now, lease) => AgentStatus::Stale,
+            SessionState::Starting => AgentStatus::Starting,
+            SessionState::Active => AgentStatus::Working,
+            SessionState::Submitted => AgentStatus::Submitted,
+            SessionState::Released => AgentStatus::Released,
+            SessionState::Stopped => AgentStatus::Stopped,
+        }
+    }
+
+    /// Whether a person can resume this session now.
+    pub fn can_resume(&self, now: DateTime<Utc>, lease: Duration) -> bool {
+        self.state.is_resumable() || self.is_stale(now, lease)
+    }
+}
+
+/// A task is paused when it is in progress but nobody is live on it.
+pub fn is_paused(sessions: &[Session], now: DateTime<Utc>, lease: Duration) -> bool {
+    !sessions.iter().any(|s| s.is_live(now, lease))
+}
+
+/// Mean progress of the sessions that still count towards the task.
+pub fn combined_progress(sessions: &[Session]) -> Option<u8> {
+    let engaged: Vec<u32> = sessions.iter().filter(|s| s.state.is_engaged()).map(|s| u32::from(s.progress)).collect();
+    if engaged.is_empty() {
+        None
+    } else {
+        Some((engaged.iter().sum::<u32>() / engaged.len() as u32) as u8)
+    }
+}
+
+/// One row of the start dialog: which agent to launch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AgentSpec {
+    pub role: String,
+    pub stack: AgentStack,
+    pub model: Option<String>,
+}
+
+impl AgentSpec {
+    /// Parses `role:stack[:model]`, e.g. `dev:be:sonnet`.
+    pub fn parse(s: &str) -> Result<Self> {
+        let mut parts = s.splitn(3, ':');
+        let role = parts.next().unwrap_or_default().trim();
+        let stack = parts.next().ok_or_else(|| {
+            Error::Invalid(format!("agent '{s}' must look like role:stack[:model], e.g. dev:be:sonnet"))
+        })?;
+        check_role(role)?;
+        let model = parts.next().map(str::trim).filter(|m| !m.is_empty()).map(str::to_string);
+        Ok(AgentSpec { role: role.to_string(), stack: stack.parse()?, model })
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn session(state: SessionState, progress: u8) -> Session {
+        Session {
+            id: 1,
+            task_id: 1,
+            name: "dev@feat/t-1-x-be".into(),
+            role: "dev".into(),
+            stack: AgentStack::Be,
+            seq: 1,
+            model: None,
+            host: None,
+            runner: None,
+            conversation: None,
+            workdir: None,
+            state,
+            progress,
+            note: None,
+            created_at: DateTime::UNIX_EPOCH,
+            claimed_at: None,
+            heartbeat_at: None,
+            ended_at: None,
+        }
+    }
+
+    #[test]
+    fn state_predicates() {
+        use SessionState::*;
+        assert!(Starting.holds_claim() && Active.holds_claim());
+        assert!(!Submitted.holds_claim() && !Released.holds_claim() && !Stopped.holds_claim());
+        assert!(Submitted.is_engaged() && Active.is_engaged());
+        assert!(!Released.is_engaged() && !Stopped.is_engaged());
+        assert!(Released.is_resumable() && Stopped.is_resumable());
+        assert!(!Active.is_resumable() && !Submitted.is_resumable() && !Starting.is_resumable());
+    }
+
+    #[test]
+    fn staleness_follows_the_lease() {
+        let lease = Duration::seconds(60);
+        let t0 = DateTime::UNIX_EPOCH;
+        let mut s = session(SessionState::Active, 10);
+        assert_eq!(s.last_seen(), t0);
+        assert!(s.is_live(t0 + Duration::seconds(60), lease));
+        assert!(s.is_stale(t0 + Duration::seconds(61), lease));
+        assert_eq!(s.status(t0 + Duration::seconds(61), lease), AgentStatus::Stale);
+        assert!(s.can_resume(t0 + Duration::seconds(61), lease));
+        assert!(!s.can_resume(t0, lease));
+
+        s.claimed_at = Some(t0 + Duration::seconds(100));
+        assert_eq!(s.last_seen(), t0 + Duration::seconds(100));
+        s.heartbeat_at = Some(t0 + Duration::seconds(200));
+        assert_eq!(s.status(t0 + Duration::seconds(210), lease), AgentStatus::Working);
+
+        s.state = SessionState::Starting;
+        assert_eq!(s.status(t0 + Duration::seconds(210), lease), AgentStatus::Starting);
+        assert_eq!(s.status(t0 + Duration::seconds(999), lease), AgentStatus::Stale);
+        for (state, status) in [
+            (SessionState::Submitted, AgentStatus::Submitted),
+            (SessionState::Released, AgentStatus::Released),
+            (SessionState::Stopped, AgentStatus::Stopped),
+        ] {
+            s.state = state;
+            assert_eq!(s.status(t0 + Duration::seconds(9999), lease), status);
+            assert!(!s.is_stale(t0 + Duration::seconds(9999), lease));
+        }
+        assert!(s.can_resume(t0, lease));
+    }
+
+    #[test]
+    fn paused_when_nobody_is_live() {
+        let lease = Duration::seconds(60);
+        let t0 = DateTime::UNIX_EPOCH;
+        assert!(is_paused(&[], t0, lease));
+        let live = session(SessionState::Active, 0);
+        assert!(!is_paused(std::slice::from_ref(&live), t0, lease));
+        assert!(is_paused(std::slice::from_ref(&live), t0 + Duration::seconds(100), lease));
+        assert!(is_paused(&[session(SessionState::Stopped, 0)], t0, lease));
+    }
+
+    #[test]
+    fn progress_is_the_mean_of_engaged_sessions() {
+        assert_eq!(combined_progress(&[]), None);
+        assert_eq!(combined_progress(&[session(SessionState::Released, 90)]), None);
+        let all = [
+            session(SessionState::Active, 40),
+            session(SessionState::Submitted, 100),
+            session(SessionState::Stopped, 5),
+        ];
+        assert_eq!(combined_progress(&all), Some(70));
+    }
+
+    #[test]
+    fn agent_spec_parsing() {
+        let a = AgentSpec::parse("dev:be:sonnet").unwrap();
+        assert_eq!((a.role.as_str(), a.stack, a.model.as_deref()), ("dev", AgentStack::Be, Some("sonnet")));
+        let b = AgentSpec::parse("qa:frontend").unwrap();
+        assert_eq!((b.stack, b.model), (AgentStack::Fe, None));
+        assert_eq!(AgentSpec::parse("qa:fe:").unwrap().model, None);
+        // A model id may itself contain colons.
+        assert_eq!(AgentSpec::parse("dev:be:vendor:model").unwrap().model.as_deref(), Some("vendor:model"));
+        assert!(AgentSpec::parse("dev").is_err());
+        assert!(AgentSpec::parse("Dev:be").is_err());
+        assert!(AgentSpec::parse("dev:xx").is_err());
+    }
+}
