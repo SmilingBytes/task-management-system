@@ -42,7 +42,9 @@ The look follows one rule: colour marks state, not decoration. Tasks are rounded
 |---|---|
 | ![Task](docs/screenshots/detail.png) | ![Start agents](docs/screenshots/start.png) |
 
-![Agents](docs/screenshots/agents.png)
+| Review | Agents |
+|---|---|
+| ![Review](docs/screenshots/review.png) | ![Agents](docs/screenshots/agents.png) |
 
 | Keys | Action |
 |---|---|
