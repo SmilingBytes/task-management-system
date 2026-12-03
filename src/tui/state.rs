@@ -105,6 +105,8 @@ pub enum Effect {
 pub enum FormPurpose {
     NewTask,
     EditTask(TaskId),
+    /// A new task that follows up on this one.
+    FollowUp(TaskId),
     NewProject,
     EditProject(String),
     Start(TaskId),
@@ -944,6 +946,8 @@ impl<'a> Ui<'a> {
             }
             New => self.new_item(),
             Edit => self.edit_item(),
+            FollowUp => self.follow_up(),
+            Duplicate => self.duplicate(),
             StageNext | StagePrev => {
                 if let Some(t) = self.selected_task() {
                     let to = if action == StageNext { t.stage.next() } else { t.stage.prev() };
@@ -1173,6 +1177,9 @@ impl<'a> Ui<'a> {
             self.show_archived = false;
             self.reload();
             self.say("Filters cleared");
+        } else if self.view != View::Board {
+            self.show(View::Board);
+            self.reload();
         } else {
             return Some(Effect::Quit);
         }
@@ -1365,6 +1372,51 @@ impl<'a> Ui<'a> {
             let form = self.task_form(&format!("Edit {}", t.key()), Some(&t), &project);
             self.form(FormPurpose::EditTask(t.id), form);
         }
+    }
+
+    /// The new-task form filled in from `t`. The branch stays empty so the
+    /// new task gets its own.
+    fn copy_form(&self, title: &str, t: &Task) -> Form {
+        let mut form = self.task_form(title, None, self.project_name(t.project_id));
+        for (key, value) in [
+            ("title", t.title.as_str()),
+            ("type", t.kind.as_str()),
+            ("stack", t.stack.as_str()),
+            ("priority", t.priority.as_str()),
+            ("model", t.model.as_deref().unwrap_or("")),
+            ("link", t.link.as_deref().unwrap_or("")),
+            ("description", &t.description),
+            ("goal", &t.goal),
+            ("constraints", &t.constraints),
+            ("dod", &t.definition_of_done),
+        ] {
+            form.set(key, value);
+        }
+        form
+    }
+
+    fn follow_up(&mut self) {
+        let Some(t) = self.selected_task() else { return };
+        let mut form = self.copy_form(&format!("Follow-up to {}", t.key()), &t);
+        form.set("title", &format!("Follow-up: {}", t.title));
+        form.set("description", &format!("Follows up on {}: {}", t.key(), t.title));
+        for key in ["goal", "constraints", "dod"] {
+            form.set(key, "");
+        }
+        self.form(FormPurpose::FollowUp(t.id), form);
+    }
+
+    /// Copies the task's fields and criteria (unticked); agents, logs and
+    /// history stay with the original.
+    fn duplicate(&mut self) {
+        let Some(t) = self.selected_task() else { return };
+        let criteria = match self.app.store.criteria(t.id) {
+            Ok(c) => c.into_iter().map(|c| c.text).collect::<Vec<_>>().join("\n"),
+            Err(e) => return self.say_error(e.to_string()),
+        };
+        let mut form = self.copy_form(&format!("Duplicate {}", t.key()), &t);
+        form.set("criteria", &criteria);
+        self.form(FormPurpose::NewTask, form);
     }
 
     fn task_form(&self, title: &str, task: Option<&Task>, project: &str) -> Form {
@@ -1653,7 +1705,7 @@ impl<'a> Ui<'a> {
                 self.reload();
                 return Ok(());
             }
-            FormPurpose::NewTask => {
+            FormPurpose::NewTask | FormPurpose::FollowUp(_) => {
                 let input = TaskInput {
                     project: form.get("project"),
                     title: form.get("title"),
@@ -1675,6 +1727,10 @@ impl<'a> Ui<'a> {
                         .map(str::to_string)
                         .collect(),
                     ready: form.get("stage") == "ready",
+                    parent: match purpose {
+                        FormPurpose::FollowUp(p) => Some(*p),
+                        _ => None,
+                    },
                 };
                 let t = tasks::create(&ctx, &me, input)?;
                 self.reload();

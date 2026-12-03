@@ -33,6 +33,7 @@ impl IconSet {
 
 /// `(name, nerd, unicode, ascii)` for every icon the UI draws.
 pub const TABLE: &[(&str, &str, &str, &str)] = &[
+    ("logo", "\u{f0ae}", "▦", "#"),
     ("backlog", "\u{f01c}", "○", "o"),
     ("ready", "\u{f10c}", "◎", "o"),
     ("in-progress", "\u{f192}", "◐", "*"),

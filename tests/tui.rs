@@ -197,7 +197,8 @@ fn the_tui_runs_in_a_real_terminal() {
     pane.keys(&["y"]);
     pane.wait("Stopped dev@feat/t-1-coupon-codes-be");
 
-    pane.keys(&["q"]);
+    // q goes back to the board first, then quits from there.
+    pane.keys(&["q", "q"]);
     let start = Instant::now();
     while pane.alive() {
         assert!(start.elapsed() < Duration::from_secs(10), "tms did not quit:\n{}", pane.screen());

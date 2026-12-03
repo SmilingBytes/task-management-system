@@ -253,7 +253,10 @@ impl Painter<'_, '_> {
         let t = &ui.theme;
         let [top, tabs] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
         let ctx = ui.app.ctx();
-        let logo = Span::styled(" tms", Style::new().fg(t.accent).add_modifier(Modifier::BOLD));
+        let logo =
+            Span::styled(format!(" {} TMS", self.icon("logo")), Style::new().fg(t.accent).add_modifier(Modifier::BOLD));
+        // The logo is the way home: a click shows the board.
+        ui.hit(Rect { width: logo.content.width() as u16, ..top }, Hit::View(View::Board));
 
         // Inside a task: a breadcrumb, the stage and the task's progress.
         if let (Some(_), Some(data)) = (&ui.detail, &ui.data.detail) {
@@ -376,17 +379,22 @@ impl Painter<'_, '_> {
         let one = |list: &[(Action, &'static str)]| list.iter().map(|(a, l)| (vec![*a], *l)).collect::<Vec<_>>();
         if let Some(d) = &self.ui.detail {
             let mut list = match d.tab {
-                Tab::Overview => one(&[(ToggleCriterion, "check"), (Edit, "edit")]),
+                Tab::Overview => one(&[(ToggleCriterion, "check"), (Edit, "edit"), (FollowUp, "follow-up")]),
                 Tab::Notes => one(&[(New, "note")]),
                 Tab::Logs => one(&[(FollowLog, "follow")]),
                 _ => Vec::new(),
             };
             list.extend(one(&[(StartAgents, "add agent"), (Attach, "attach"), (StopAgent, "stop")]));
             list.push((vec![Left, Right], "tabs"));
-            list.extend(one(&[(Back, "back"), (Help, "help")]));
+            list.extend(one(&[(Help, "help")]));
+            list.insert(0, (vec![Back], "back"));
             return list;
         }
-        one(match self.ui.view {
+        // Back comes first so it never falls off a narrow footer.
+        let ui = self.ui;
+        let home = ui.view == View::Board && ui.search.is_empty() && ui.stack.is_none() && !ui.show_archived;
+        let mut list = one(&[(Back, if home { "quit" } else { "back" })]);
+        list.extend(one(match self.ui.view {
             View::Board | View::List => &[
                 (Open, "open"),
                 (StartAgents, "start agents"),
@@ -415,7 +423,8 @@ impl Painter<'_, '_> {
             View::Projects => {
                 &[(New, "new"), (Edit, "edit"), (Open, "open board"), (Archive, "archive"), (Help, "help")]
             }
-        })
+        }));
+        list
     }
 
     /// What the right end of the footer says about the current selection.
@@ -1397,6 +1406,15 @@ impl Painter<'_, '_> {
         let mut list = Vec::new();
         let ascii = self.ui.icons.set == IconSet::Ascii;
         let text = |body: &str| markdown::render(body, t, width, ascii);
+        if let Some(p) = task.parent_id {
+            let title = self.ui.task(p).map_or("", |x| x.title.as_str());
+            list.push(Section {
+                title: "Follow-up of".to_string(),
+                lines: vec![Line::from(Span::styled(format!("{} {title}", format_id(p)), Style::new().fg(t.muted)))],
+                accent: false,
+                hits: Vec::new(),
+            });
+        }
         if task.blocked {
             let why = task.blocked_reason.as_deref().unwrap_or("no reason given");
             list.push(Section {
