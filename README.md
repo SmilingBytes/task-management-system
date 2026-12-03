@@ -1,75 +1,175 @@
-# tms
+<div align="center">
 
-A task board for people and AI agents, in the terminal. One Rust binary with a
-keyboard- and mouse-driven TUI and a full CLI over a local SQLite database.
+# TMS
 
-![Board](docs/screenshots/board.png)
+**A task board for people and AI agents, right in your terminal.**
 
-## What it does
+Plan work, hand it to coding agents, watch them run, and review the result
+from one keyboard-driven TUI or a scriptable CLI.
 
-- **Tasks**: goal, constraints, acceptance criteria, definition of done, type, priority, stack, progress, notes, logs, evidence.
-- **Kanban**: Backlog → Ready → In progress → Review → Done, plus blocked and archived.
-- **Agents**: claim a task, work in a git worktree of its branch, report progress, decisions and evidence, submit for review.
-- **Review**: only a person approves; approval can merge the branch locally (never pushes).
-- **Audit**: every change by a person or an agent is recorded.
-- **Cost**: tokens and estimated cost per task, with cached tokens priced separately.
+[![CI](https://github.com/SmilingBytes/task-management-system/actions/workflows/ci.yml/badge.svg)](https://github.com/SmilingBytes/task-management-system/actions/workflows/ci.yml)
+![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-## Install
+![The TMS board: three tasks in every stage, with running, paused and blocked work](docs/screenshots/board.png)
+
+</div>
+
+## Why TMS
+
+- **One place for the work:** goal, constraints, acceptance criteria and definition of done live on the task.
+- **Isolated agents:** each agent works in its own git worktree of the task branch.
+- **Reports as they go:** agents send progress, decisions, logs and test evidence through the CLI.
+- **People stay in charge:** only a person approves a task, and TMS never pushes.
+- **Local and simple:** one Rust binary, one SQLite file, no server, no account.
+
+## Features
+
+| | |
+|---|---|
+| **Tasks** | Goal, constraints, criteria, definition of done, type, priority, stack, progress, notes, logs and evidence. Duplicate a task or create a linked follow-up. |
+| **Kanban board** | Backlog → Ready → In progress → Review → Done, plus blocked and archived. |
+| **Agents** | Claim a task, work in a git worktree, report progress and evidence, then submit for review. |
+| **Review** | Criteria, verification and the diff side by side. Approval can merge the branch locally. |
+| **Audit trail** | Every change by a person or an agent is recorded. |
+| **Cost tracking** | Tokens and estimated cost per task, with cached tokens priced separately. |
+| **Terminal UI** | Keyboard and mouse, Markdown rendering, five themes, rebindable keys. |
+| **CLI** | Every action is scriptable, with `--json` output and stable exit codes. |
+
+## Installation
+
+**Requirements**
+
+| Need | Why |
+|---|---|
+| Rust 1.89 or newer | Builds TMS. SQLite is bundled. |
+| git | Branches and worktrees for agents. |
+| [tmux](https://github.com/tmux/tmux) | Default session host for agents. Other hosts are supported. |
+| [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | Default agent runner. |
+
+- The board and CLI work without tmux and Claude Code.
+- You only need them to start agents.
+
+**Build and install**
 
 ```sh
-cargo install --path .     # Rust 1.89+, SQLite is bundled
+git clone https://github.com/SmilingBytes/task-management-system.git
+cd task-management-system
+cargo install --path .
 ```
 
-Starting agents also needs a session host (tmux by default) and an agent runner (Claude Code by default).
+**Teach your agents the workflow** (optional):
+
+```sh
+cp -r skills/tms ~/.claude/skills/tms
+```
 
 ## Quick start
 
-```sh
-tms project add shop --backend ~/src/shop-api --frontend ~/src/shop-web
-tms task add "Coupon codes" -p shop --stack full-stack --ready \
-    --goal "Customers can redeem a coupon at checkout" \
-    -c "A valid code reduces the total"
-tms run T-1 -a dev:be:opus -a ui:fe:sonnet   # one worktree per repository, same branch
-tms run T-2 -a dev:be#tests-first -a qa:be#bugfix   # a starting prompt per agent (tms prompts lists them)
-tms attach --task T-1                        # every running agent of T-1, side by side
-tms                                          # open the board
-tms approve T-1 --merge                      # after review
+### In the TUI
+
+1. **Open the board:** run `tms`.
+2. **Add a project:** press `5` for Projects, then `n`. Fill in the name and the backend and frontend repository paths.
+3. **Create a task:** press `1` for the board, then `n`. Save with `ctrl-s`, then press `>` to move it to **Ready**.
+4. **Start agents:** select the task and press `s`. Pick side, model and prompt per agent, then **Start**.
+5. **Watch them work:** press `4` for Agents. Mark agents with `space`, press `A` to attach side by side.
+6. **Review:** press `3`, open the task, check the diff with `D`, then `a` to approve or `r` to request changes.
+
+### On the command line
+
+1. **Add a project:**
+
+   ```sh
+   tms project add shop --backend ~/src/shop-api --frontend ~/src/shop-web
+   ```
+
+2. **Create a ready task:**
+
+   ```sh
+   tms task add "Coupon codes" -p shop --stack full-stack --ready \
+       --goal "Customers can redeem a coupon at checkout" \
+       -c "A valid code reduces the total"
+   ```
+
+3. **Start agents**, one worktree per repository on the same branch:
+
+   ```sh
+   tms run T-1 -a dev:be:opus -a ui:fe:sonnet
+   ```
+
+4. **Watch them work:**
+
+   ```sh
+   tms attach --task T-1
+   ```
+
+5. **Approve** once the agents submit:
+
+   ```sh
+   tms approve T-1 --merge
+   ```
+
+## How it works
+
+```text
+ Backlog ──▶ Ready ──▶ In progress ──▶ Review ──▶ Done
+                        agents work     a person
+                        and report      approves
 ```
 
-## TUI
+1. A person writes the task and moves it to **Ready**.
+2. `tms run` creates the branch and worktrees, then starts each agent with a brief.
+3. The agent claims the task (**In progress**) and reports progress, decisions and evidence.
+4. The agent submits. The task moves to **Review** only if its evidence passed.
+5. A person approves it (**Done**, optionally merged locally) or requests changes.
 
-The look follows one rule: colour marks state, not decoration. Tasks are rounded cards, and the selected card is the only one with an accent border. A stage dot, a progress bar and the agent state are the only coloured parts of a card. A card says what is going on: a bar and the running agents, `ready to start`, `paused` when its agents stopped, or the reason it is blocked. The header shows running and paused counts and overall progress. Views are pill tabs, and every hint is a key cap.
+## Terminal UI
 
-| Task | Start agents |
+Run `tms` to open the board.
+
+- **Colour marks state, not decoration:** only the stage dot, progress bar and agent state are coloured.
+- **One accent border:** the selected card is the only highlighted one.
+- **Cards say what is going on:** running agents, `ready to start`, `paused`, or why it is blocked.
+
+| Task detail | Start agents |
 |---|---|
-| ![Task](docs/screenshots/detail.png) | ![Start agents](docs/screenshots/start.png) |
+| ![Task detail](docs/screenshots/detail.png) | ![Start agents dialog](docs/screenshots/start.png) |
 
 | Review | Agents |
 |---|---|
-| ![Review](docs/screenshots/review.png) | ![Agents](docs/screenshots/agents.png) |
+| ![Review queue](docs/screenshots/review.png) | ![Agents view](docs/screenshots/agents.png) |
 
 | List | Project settings |
 |---|---|
-| ![List](docs/screenshots/list.png) | ![Project settings](docs/screenshots/project.png) |
+| ![Task list](docs/screenshots/list.png) | ![Project settings](docs/screenshots/project.png) |
+
+### Keys
 
 | Keys | Action |
 |---|---|
-| `1`–`5` | board, list, review, agents, projects |
-| `h j k l`, `g g`, `G` | move |
-| `enter`, `esc` | open, back |
-| `n`, `e`, `d d` | new, edit, archive |
-| `>`, `<`, `b` | next stage, previous stage, block |
-| `s`, `R`, `A`, `X` | start, resume, attach to, stop agents |
-| `space`, `/`, `f`, `S` | agents view: mark, search, filter by status or task, group by task, status or host |
-| `a`, `r`, `D` | approve, request changes, diff |
-| `/`, `p`, `:`, `?` | search, project, commands, help |
-| `ctrl-t`, `ctrl-c` | next theme, quit |
+| `1`–`5` | Board, list, review, agents, projects |
+| `h j k l`, `g g`, `G` | Move |
+| `enter`, `esc` | Open, back |
+| `n`, `e`, `d d` | New, edit, archive |
+| `>`, `<`, `b` | Next stage, previous stage, block |
+| `s`, `R`, `A`, `X` | Start, resume, attach to, stop agents |
+| `a`, `r`, `D` | Approve, request changes, diff |
+| `/`, `p`, `:`, `?` | Search, project, commands, help |
+| `space`, `f`, `S` | Agents view: mark, filter by status or task, group by task, status or host |
+| `ctrl-t`, `ctrl-c` | Next theme, quit |
 
-The mouse works too: click to select and click again to open, click tabs, footer hints and dialog buttons, scroll with the wheel, and drag to select text, which is copied to the clipboard (OSC 52). Hold shift to use your terminal's own selection instead. Descriptions, goals, notes and agent summaries are rendered as Markdown: headings, lists, task lists, code blocks, tables, quotes and links. Under about 110 columns the board shows three stages and slides with the focus; under about 70, one stage under a strip of all five.
+Press `?` in any view for the full list. Every key can be rebound.
 
-## CLI
+### Mouse and layout
 
-```
+- **Mouse:** click to select, click again to open. Tabs, footer hints and dialog buttons are clickable, and the wheel scrolls.
+- **Copy:** drag to select text; it is copied to the clipboard (OSC 52). Hold shift to use your terminal's own selection.
+- **Markdown:** descriptions, goals, notes and agent summaries render headings, lists, task lists, code blocks, tables, quotes and links.
+- **Small terminals:** under about 110 columns the board shows three stages and follows the focus; under about 70, one stage with a strip of all five.
+
+## Command line
+
+```text
 tms project  add | edit | list | show
 tms task     add | edit | list | show | move | block | archive | criterion | note | branch
 tms run | resume | attach | stop | agents | hosts | prompts
@@ -78,77 +178,161 @@ tms agent    next | claim | progress | log | decide | criterion | evidence | usa
 tms config [--default | --keys | --icons]
 ```
 
-- `--json` on every command that reports data.
-- Exit status: `0` ok · `1` failure · `2` bad input · `3` not found · `4` not allowed · `5` claim conflict · `6` host or runner missing.
+- Add `--json` to any command that reports data.
+- Run `tms <command> --help` for options.
 
-## Agents
+| Exit status | Meaning |
+|---|---|
+| `0` | OK |
+| `1` | Failure |
+| `2` | Bad input |
+| `3` | Not found |
+| `4` | Not allowed |
+| `5` | Claim conflict |
+| `6` | Session host or agent runner missing |
 
-- Session name: `<role>@<branch>-<be|fe>`, e.g. `dev@feat/t-1-coupon-codes-be`.
-- Full-stack tasks use the same branch in both repositories, one or more agents per side.
-- Role, side, model and starting prompt are chosen per agent at start (`-a dev:be:opus#tests-first` on the command line).
-- Several agents can be watched at once, one pane each in a single window: mark them with `space` in the agents view and press `A`, pick **All side by side** when attaching from a task, or run `tms attach <session>...` / `tms attach --task T-1`.
-- Each repository gets one worktree per task branch, next to it (`~/src/shop-api.feat-t-1-coupon-codes`); the repository itself stays on its branch. Agents on the same side share the worktree.
-- Evidence is run by tms (`tms agent evidence --run "cargo test"`); a failing check blocks submit.
-- A silent agent goes stale after 15 minutes and can be resumed or taken over.
-- Agent skill: [`skills/tms/SKILL.md`](skills/tms/SKILL.md) (copy to `~/.claude/skills/tms`).
+## Working with agents
 
-## Worktrees and Worktrunk
+### Sessions
 
-Each project has a **Worktrunk** setting: `auto` (default), `on` or `off`. Set it in the project form or with `tms project add|edit --worktrunk auto|on|off`; `tms project show` says what `auto` comes to on this machine.
+- Each agent runs in a session named `<role>@<branch>-<be|fe>`, for example `dev@feat/t-1-coupon-codes-be`.
+- Role, side, model and starting prompt are chosen per agent: `-a dev:be:opus#tests-first`.
+- Full-stack tasks use the same branch in both repositories, with one or more agents per side.
+- Evidence is run by TMS itself (`tms agent evidence --run "cargo test"`). A failing check blocks submit.
+- An agent that stays silent for 15 minutes is marked stale and can be resumed or taken over.
 
-- **On** (or `auto` with [`wt`](https://github.com/max-sixty/worktrunk) on `PATH`): tms runs `wt switch <branch> --create --base <base> --no-cd --yes`, so Worktrunk makes the branch and the worktree and runs its hooks. `--yes` approves the project's hooks, as there is no terminal to ask in. Worktrunk's worktree path template applies. A failing hook stops the start and shows Worktrunk's message.
-- **Off** (or `auto` without `wt`): tms creates the branch from the project's base branch and runs `git worktree add`.
-- An existing worktree of the branch is reused, including the main checkout if it already has the branch. `tms task branch T-1 --worktree` creates it without starting an agent.
-- tms does not remove worktrees; after merging, use `wt remove` or `git worktree remove`.
+**Watching several agents at once:**
 
-## Starting prompts
+- **Agents view:** mark them with `space`, then press `A`.
+- **From a task:** pick **All side by side** when attaching.
+- **CLI:** `tms attach <session>...` or `tms attach --task T-1`.
 
-The first message a new agent receives comes from a template. Five ship in [`templates/`](templates): `default`, `plan-first`, `tests-first`, `bugfix` and `small-steps`. Each agent gets its own: the **PROMPT** column of the start dialog, `-a role:stack[:model]#<name>`, or `tms run --prompt <name>` for agents that name none; `tms prompts` lists them with their text, and `agent.default_prompt` names the one used when none is picked.
+### Worktrees
 
-Add your own as `~/.config/tms/templates/<name>.md` (a file named like a built-in replaces it):
+- **One worktree per task branch** per repository, next to it, for example `~/src/shop-api.feat-t-1-coupon-codes`.
+- **The repository itself** stays on its own branch.
+- **Agents on the same side** share the worktree.
+
+**Worktrunk setting** per project: `auto` (default), `on` or `off`.
+
+- **Set it** in the project form or with `tms project add|edit --worktrunk auto|on|off`.
+- **Check it:** `tms project show` tells you what `auto` resolves to on this machine.
+
+| Setting | What TMS does |
+|---|---|
+| **on**, or **auto** with [`wt`](https://github.com/max-sixty/worktrunk) on `PATH` | Runs `wt switch <branch> --create --base <base> --no-cd --yes`: Worktrunk creates the worktree and runs its hooks. A failing hook stops the start. |
+| **off**, or **auto** without `wt` | Creates the branch from the project's base branch and runs `git worktree add`. |
+
+- An existing worktree of the branch is reused, including the main checkout if it already has the branch.
+- `tms task branch T-1 --worktree` creates the worktree without starting an agent.
+- TMS never removes worktrees. After merging, use `wt remove` or `git worktree remove`.
+
+### Starting prompts
+
+The first message a new agent receives comes from a template. Five ship in [`templates/`](templates):
+
+| Template | Use it for |
+|---|---|
+| `default` | General work |
+| `plan-first` | Writing a plan before any code |
+| `tests-first` | Test-driven work |
+| `bugfix` | Reproducing and fixing a bug |
+| `small-steps` | Small, reviewable commits with progress after each |
+
+- **Pick one in the TUI:** the **PROMPT** column of the start dialog.
+- **Pick one on the CLI:** `-a role:stack[:model]#<name>` per agent, or `tms run --prompt <name>` for the rest.
+- **List them:** `tms prompts` shows each with its text.
+- **Fallback:** `agent.default_prompt` in the config.
+- **Add your own:** create `~/.config/tms/templates/<name>.md`. A built-in name replaces that template.
 
 ```markdown
 You are {session} on {task} ({title}) in {project}, working in {workdir} on {branch}.
 Read {brief}, run `tms agent claim {task}`, keep commits small and explain each one.
 ```
 
-- Placeholders: `{session}`, `{task}`, `{title}`, `{project}`, `{branch}`, `{base}`, `{brief}`, `{workdir}`, `{role}`, `{stack}`. Other braces (JSON, code) are left alone; a misspelt name is a config error.
-- Short ones can also go inline in the config: `[prompts] name = "..."`.
-- Resumed agents that keep their conversation get a fixed "carry on" prompt instead.
+- **Placeholders:** `{session}`, `{task}`, `{title}`, `{project}`, `{branch}`, `{base}`, `{brief}`, `{workdir}`, `{role}`, `{stack}`. Other braces (JSON, code) are left alone; a misspelt placeholder is a config error.
+- **Inline prompts:** short ones can go in the config as `[prompts] name = "..."`.
+- **Resumed agents** that keep their conversation get a fixed "carry on" prompt instead.
 
-## Session hosts
+### Session hosts
 
-- Not bundled: `tmux` (default), `herdr`, `rex`, `tuios`, or your own command templates.
-- Chosen before start, saved on the task, reused on resume.
-- If the host is not installed, nothing starts and tms prints how to install it.
-- Side by side: a host with `split_start` and `split_add` (tmux has them) opens a view session `tms-view` with one pane per agent, each a nested attach. Detach the inner client with the prefix pressed twice (`ctrl-b ctrl-b d`); the next side-by-side attach replaces the view. The agents keep running either way.
-- Only tmux is tested end to end; the other presets are written from their documentation.
+| Host | Status |
+|---|---|
+| `tmux` | Default. Tested end to end. Supports side-by-side view. |
+| `herdr`, `rex`, `tuios` | Presets written from their documentation. |
+| Your own | Any command templates you define in the config. |
+
+- Hosts are not bundled. If the chosen host is missing, nothing starts and TMS prints how to install it.
+- The host is chosen before start, saved on the task and reused on resume.
+- **Side by side:** a host with `split_start` and `split_add` (tmux has both) opens a `tms-view` session, one pane per agent.
+- **Detach one pane:** press the prefix twice (`ctrl-b ctrl-b d`).
+- **Agents keep running** when the view closes or the next side-by-side attach replaces it.
 
 ## Configuration
 
-`~/.config/tms/config.toml`, merged over the defaults. See [`config.example.toml`](config.example.toml).
+- **File:** `~/.config/tms/config.toml`, merged over the built-in defaults. Write only what you change.
+- **Defaults:** `tms config --default` prints every setting with comments.
+- **Merged result:** `tms config` prints what TMS actually uses.
+- **Full example:** [`config.example.toml`](config.example.toml).
 
-- **Themes**: `tokyo-night` (default), `tokyo-night-storm`, `tokyo-night-day`, `catppuccin-mocha`, `gruvbox-dark`, or your own.
-- **Icons**: `nerd`, `unicode` or `ascii`.
-- **Keys**: every action can be rebound, sequences included.
-- **Pricing**: US dollars per million tokens per model; estimates, not your invoice.
+### Example
+
+```toml
+[ui]
+theme = "catppuccin-mocha"  # tokyo-night | tokyo-night-storm | tokyo-night-day | catppuccin-mocha | gruvbox-dark
+icons = "nerd"              # auto | nerd | unicode | ascii
+
+[agent]
+default_host = "tmux"       # tmux | herdr | tuios | rex, or your own
+default_runner = "claude"
+default_role = "dev"
+default_prompt = "tests-first"
+require_evidence = true     # agents must attach passing evidence before submit
+lease_secs = 900            # silent this long = stale
+
+[keys]                      # `tms config --keys` lists every action
+quit = ["ctrl-c", "Z Z"]
+start-agents = ["s", "f5"]
+
+[themes.mine]               # your own theme, based on a built-in one
+base = "tokyo-night"
+accent = "#ff9e64"
+
+[prompts]                   # an inline starting prompt
+review-ready = "You are {session} on {task}. Read {brief}, run `tms agent claim {task}`, and submit only with passing tests."
+
+[pricing."my-local-model*"] # US dollars per million tokens
+input = 0.0
+output = 0.0
+cache_read = 0.0
+```
+
+### Settings at a glance
+
+| Setting | Options |
+|---|---|
+| **Theme** | `tokyo-night` (default), `tokyo-night-storm`, `tokyo-night-day`, `catppuccin-mocha`, `gruvbox-dark`, or your own |
+| **Icons** | `auto`, `nerd`, `unicode` or `ascii` |
+| **Keys** | Every action can be rebound, key sequences included |
+| **Hosts and runners** | Add your own under `[hosts.<name>]` and `[runners.<name>]` |
+| **Pricing** | US dollars per million tokens per model. Costs are estimates, not your invoice. |
 
 ## Development
-
-The README screenshots are rendered from the real UI, not drawn by hand:
-
-```sh
-TMS_SHOTS=/tmp/shots cargo test --lib shots -- --ignored
-python3 docs/render_shots.py /tmp/shots docs/screenshots   # needs Pillow, fontTools and JetBrains Mono
-```
 
 ```sh
 cargo fmt --check && cargo clippy --all-targets -- -D warnings
 cargo test          # end-to-end tests need tmux and git
 ```
 
-Layout: `domain` (rules) → `services` (use cases) → `infra` (SQLite, git, shell), with `cli` and `tui` on top.
+**Architecture:** `domain` (rules) → `services` (use cases) → `infra` (SQLite, git, shell), with `cli` and `tui` on top.
 
-## Licence
+**Screenshots** in this README are rendered from the real UI, not drawn by hand:
 
-MIT
+```sh
+TMS_SHOTS=/tmp/shots cargo test --lib shots -- --ignored
+python3 docs/render_shots.py /tmp/shots docs/screenshots   # needs Pillow, fontTools and JetBrains Mono
+```
+
+## License
+
+[MIT](LICENSE)
