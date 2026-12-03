@@ -167,7 +167,7 @@ impl Keymap {
     pub fn new(overrides: &BTreeMap<String, Vec<String>>) -> Result<Keymap> {
         if let Some(unknown) = overrides.keys().find(|k| Action::from_name(k).is_none()) {
             return Err(Error::Config(format!(
-                "keys.{unknown} is not an action (run `tms print-config --keys` for the list)"
+                "keys.{unknown} is not an action (run `tms config --keys` for the list)"
             )));
         }
         let mut bindings: Vec<(Vec<Key>, Action)> = Vec::new();

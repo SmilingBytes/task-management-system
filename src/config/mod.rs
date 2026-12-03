@@ -281,7 +281,7 @@ impl Config {
         })
     }
 
-    /// The merged configuration as TOML, for `tms print-config`.
+    /// The merged configuration as TOML, for `tms config`.
     pub fn to_toml(&self) -> String {
         toml::to_string_pretty(self).unwrap_or_default()
     }

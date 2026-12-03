@@ -2,7 +2,7 @@
 #
 # Your own file ($XDG_CONFIG_HOME/tms/config.toml, or $TMS_CONFIG) is merged
 # over this one table by table, so you only write what you change.
-# `tms print-config` shows the merged result.
+# `tms config` shows the merged result.
 
 [ui]
 theme = "tokyo-night"
@@ -24,10 +24,10 @@ default_runner = "claude"
 
 # Key bindings: action = ["key", "other key"]. Keys look like "j", "G",
 # "ctrl-d", "enter", "space", "g g" (a sequence). An empty list unbinds.
-# `tms print-config --keys` lists every action with its current keys.
+# `tms config --keys` lists every action with its current keys.
 [keys]
 
-# Icon overrides: name = "glyph". `tms print-config --icons` lists the names.
+# Icon overrides: name = "glyph". `tms config --icons` lists the names.
 [icons]
 
 # ---- session hosts -------------------------------------------------------
@@ -42,7 +42,8 @@ default_runner = "claude"
 [hosts.tmux]
 bin = "tmux"
 start = "tmux new-session -d -s {session} -c {dir} {command}"
-attach = "tmux attach-session -t ={session}"
+# Inside tmux, switch the current client instead of nesting a second one.
+attach = "if test -n \"$TMUX\"; then tmux switch-client -t ={session}; else tmux attach-session -t ={session}; fi"
 alive = "tmux has-session -t ={session}"
 stop = "tmux kill-session -t ={session}"
 install_hint = "Arch: sudo pacman -S tmux · Debian/Ubuntu: sudo apt install tmux · macOS: brew install tmux"

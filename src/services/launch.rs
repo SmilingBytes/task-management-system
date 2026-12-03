@@ -401,7 +401,7 @@ impl<'a> Launcher<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::domain::{SessionState, Stack, Stage};
     use crate::infra::git::tests::repo;
@@ -417,7 +417,7 @@ mod tests {
     /// A shell that records what it is asked to run and pretends to be a
     /// session host: `has-session` succeeds only for sessions it "started".
     #[derive(Default)]
-    struct FakeShell {
+    pub(crate) struct FakeShell {
         bins: BTreeSet<String>,
         lines: RefCell<Vec<String>>,
         sessions: RefCell<BTreeSet<String>>,
@@ -425,10 +425,10 @@ mod tests {
     }
 
     impl FakeShell {
-        fn with(bins: &[&str]) -> Self {
+        pub(crate) fn with(bins: &[&str]) -> Self {
             FakeShell { bins: bins.iter().map(|b| b.to_string()).collect(), ..Default::default() }
         }
-        fn lines(&self) -> Vec<String> {
+        pub(crate) fn lines(&self) -> Vec<String> {
             self.lines.borrow().clone()
         }
         fn word_after<'l>(line: &'l str, flag: &str) -> &'l str {
@@ -558,7 +558,7 @@ mod tests {
             (SessionState::Starting, Some("tmux"), Some("claude"), Some("opus"))
         );
         assert!(be_line.contains(s.conversation.as_deref().unwrap()));
-        assert_eq!(launched[0].attach, "tmux attach-session -t =dev@feat/t-1-coupon-codes-be");
+        assert_eq!(launched[0].attach, "if test -n \"$TMUX\"; then tmux switch-client -t =dev@feat/t-1-coupon-codes-be; else tmux attach-session -t =dev@feat/t-1-coupon-codes-be; fi");
 
         // The brief was written and names the agent.
         let brief = std::fs::read_to_string(&launched[0].brief).unwrap();
@@ -666,7 +666,10 @@ mod tests {
         let l = f.start(t.id, &["dev:be", "dev:fe"]).unwrap();
         let (be, fe) = (l[0].session.name.clone(), l[1].session.name.clone());
 
-        assert_eq!(f.with(|l| l.attach_command(&be)).unwrap(), format!("tmux attach-session -t ={be}"));
+        assert_eq!(
+            f.with(|l| l.attach_command(&be)).unwrap(),
+            format!("if test -n \"$TMUX\"; then tmux switch-client -t ={be}; else tmux attach-session -t ={be}; fi")
+        );
         assert!(f.with(|l| l.sync()).unwrap().is_empty(), "both sessions are alive");
 
         // A person stops one: the host session is killed and the agent is resumable.
@@ -763,7 +766,7 @@ mod tests {
         let t = f.task(Stack::Backend);
         let l = f.start(t.id, &["dev:be"]).unwrap().remove(0);
         assert_eq!(
-            l.attach, "tmux attach-session -t =dev@feat_t-1-coupon-codes-be",
+            l.attach, "if test -n \"$TMUX\"; then tmux switch-client -t =dev@feat_t-1-coupon-codes-be; else tmux attach-session -t =dev@feat_t-1-coupon-codes-be; fi",
             "session name is sanitised for the host"
         );
         assert!(f.with(|l| l.sync()).unwrap().is_empty());

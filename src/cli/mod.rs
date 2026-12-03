@@ -2,7 +2,7 @@
 //! prints the result as text or JSON.
 
 pub mod args;
-mod render;
+pub(crate) mod render;
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -68,7 +68,7 @@ impl<'a> App<'a> {
     }
 
     /// Turns a path typed by the user into an absolute one.
-    fn abs_path(&self, p: &str) -> String {
+    pub fn abs_path(&self, p: &str) -> String {
         let p = p.trim();
         if p.is_empty() {
             return String::new();

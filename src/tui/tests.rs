@@ -1,0 +1,1115 @@
+//! TUI tests: a real `Ui` over an in-memory store, driven by keys and drawn
+//! into an off-screen terminal.
+
+use std::path::PathBuf;
+
+use ratatui::backend::TestBackend;
+use ratatui::Terminal;
+use tempfile::TempDir;
+
+use super::draw::draw;
+use super::keymap::Key;
+use super::state::*;
+use crate::cli::App;
+use crate::config::icons::IconSet;
+use crate::config::{Config, Paths};
+use crate::domain::{AgentStack, EvidenceKind, LogLevel, Stack, Stage, Task, TokenCounts};
+use crate::infra::git::tests::{commit, repo};
+use crate::infra::git::GitCli;
+use crate::infra::store::Store;
+use crate::ports::ManualClock;
+use crate::services::agents::{self, ClaimRequest, EvidenceInput};
+use crate::services::launch::tests::FakeShell;
+use crate::services::projects::{self, ProjectInput};
+use crate::services::tasks::{self, TaskInput};
+
+pub(crate) struct Fx {
+    pub app: App<'static>,
+    pub shell: &'static FakeShell,
+    pub clock: &'static ManualClock,
+    pub be: TempDir,
+    pub fe: TempDir,
+    pub data: TempDir,
+}
+
+pub(crate) const ME: &str = "human:me";
+
+impl Fx {
+    /// An empty application whose shell pretends `bins` are installed.
+    pub fn empty(bins: &[&str]) -> Fx {
+        let (be, fe, data) = (repo(), repo(), tempfile::tempdir().unwrap());
+        let shell: &'static FakeShell = Box::leak(Box::new(FakeShell::with(bins)));
+        let clock: &'static ManualClock = Box::leak(Box::new(ManualClock::fixed()));
+        let app = App {
+            paths: Paths { config_file: data.path().join("config.toml"), db_file: data.path().join("tms.db") },
+            cfg: Config::defaults(),
+            store: Store::in_memory().unwrap(),
+            clock,
+            shell,
+            git: &GitCli,
+            home: Some(data.path().display().to_string()),
+            cwd: PathBuf::from(data.path()),
+        };
+        Fx { app, shell, clock, be, fe, data }
+    }
+
+    /// Project `shop` with real repositories and one task per stage.
+    pub fn seeded() -> Fx {
+        let fx = Fx::empty(&["tmux", "claude"]);
+        fx.project("shop");
+        fx.task("Coupon codes", Stack::FullStack, Stage::Ready);
+        fx.task("Fix cart total", Stack::Backend, Stage::Backlog);
+        fx.task("Checkout page", Stack::Frontend, Stage::Ready);
+        fx
+    }
+
+    pub fn project(&self, name: &str) {
+        let input = ProjectInput {
+            name: name.into(),
+            description: "Web shop".into(),
+            backend_path: Some(self.be.path().display().to_string()),
+            frontend_path: Some(self.fe.path().display().to_string()),
+            ..Default::default()
+        };
+        projects::create(&self.app.ctx(), ME, input).unwrap();
+    }
+
+    pub fn task(&self, title: &str, stack: Stack, stage: Stage) -> Task {
+        let input = TaskInput {
+            project: "shop".into(),
+            title: title.into(),
+            stack,
+            goal: "Customers can do it".into(),
+            criteria: vec!["It works".into(), "It is tested".into()],
+            ..Default::default()
+        };
+        let t = tasks::create(&self.app.ctx(), ME, input).unwrap();
+        if stage == Stage::Backlog {
+            t
+        } else {
+            tasks::move_to(&self.app.ctx(), ME, t.id, stage).unwrap()
+        }
+    }
+
+    pub fn claim(&self, task: i64, stack: AgentStack) -> String {
+        let req = ClaimRequest {
+            role: "dev".into(),
+            stack: Some(stack),
+            model: Some("claude-sonnet-5-5".into()),
+            ..Default::default()
+        };
+        agents::claim(&self.app.ctx(), task, req).unwrap().name
+    }
+
+    /// Claims the task, records work on it and submits it for review.
+    pub fn submit(&self, task: &Task) -> String {
+        let ctx = self.app.ctx();
+        let name = self.claim(task.id, task.stack.agent_stacks()[0]);
+        crate::services::review::ensure_branches(&ctx, &GitCli, ME, task.id, &[task.stack.agent_stacks()[0]], true)
+            .unwrap();
+        commit(
+            if task.stack == Stack::Frontend { self.fe.path() } else { self.be.path() },
+            "work.txt",
+            "done\n",
+            "feat: the work",
+        );
+        agents::progress(&ctx, &name, 80, Some("almost there")).unwrap();
+        agents::log(&ctx, &name, LogLevel::Info, "ran the tests").unwrap();
+        agents::log(&ctx, &name, LogLevel::Warn, "one test is slow").unwrap();
+        agents::decide(&ctx, &name, "Kept the old API because clients depend on it").unwrap();
+        self.evidence(&name);
+        let tokens =
+            TokenCounts { input: 12_000, output: 3_400, cache_write: 20_000, cache_write_1h: 0, cache_read: 450_000 };
+        agents::report_usage(&ctx, &name, "claude-sonnet-5-5", tokens, Some("m1")).unwrap();
+        agents::submit(&ctx, &name, "All done").unwrap();
+        name
+    }
+
+    pub fn evidence(&self, name: &str) {
+        let ev = EvidenceInput {
+            kind: EvidenceKind::Test,
+            title: "unit tests".into(),
+            command: Some("cargo test".into()),
+            exit_code: Some(0),
+            body: "12 passed".into(),
+            passed: Some(true),
+            verified: true,
+        };
+        agents::add_evidence(&self.app.ctx(), name, ev).unwrap();
+    }
+
+    pub fn ui(&self) -> Ui<'_> {
+        Ui::new(&self.app, IconSet::Unicode, false).unwrap()
+    }
+}
+
+/// Feeds keys written like a keymap entry: `"j j enter"`.
+pub(crate) fn press(ui: &mut Ui, keys: &str) -> Option<Effect> {
+    let mut last = None;
+    for key in Key::parse_seq(keys).unwrap() {
+        last = ui.handle_key(key);
+    }
+    last
+}
+
+pub(crate) fn type_text(ui: &mut Ui, text: &str) {
+    for c in text.chars() {
+        ui.handle_key(Key::char(c));
+    }
+}
+
+/// Draws the UI into a `width` × `height` screen and returns it as text.
+pub(crate) fn screen_sized(ui: &Ui, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|f| draw(f, ui)).unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let mut out = String::new();
+    for y in 0..height {
+        let mut line = String::new();
+        for x in 0..width {
+            line.push_str(buffer[(x, y)].symbol());
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
+pub(crate) fn screen(ui: &Ui) -> String {
+    screen_sized(ui, 130, 36)
+}
+
+#[test]
+#[ignore = "prints screens for a human to look at"]
+fn gallery() {
+    let fx = Fx::seeded();
+    let review = fx.task("Order history", Stack::Backend, Stage::Ready);
+    fx.submit(&review);
+    let running = fx.task("Search box", Stack::Frontend, Stage::Ready);
+    let name = fx.claim(running.id, AgentStack::Fe);
+    agents::progress(&fx.app.ctx(), &name, 40, Some("building the component")).unwrap();
+    tasks::set_blocked(&fx.app.ctx(), ME, 2, Some("waiting for design")).unwrap();
+    let mut ui = fx.ui();
+    let show = |ui: &mut Ui, keys: &str, what: &str| {
+        if !keys.is_empty() {
+            press(ui, keys);
+        }
+        println!("\n===== {what} =====\n{}", screen(ui));
+    };
+    show(&mut ui, "", "board");
+    show(&mut ui, "2", "list");
+    show(&mut ui, "3", "review");
+    show(&mut ui, "4", "agents");
+    show(&mut ui, "5", "projects");
+    show(&mut ui, "3 enter", "detail overview");
+    show(&mut ui, "l", "detail activity");
+    show(&mut ui, "l", "detail logs");
+    show(&mut ui, "l", "detail evidence");
+    show(&mut ui, "l", "detail notes");
+    show(&mut ui, "esc 1 s", "start dialog");
+    show(&mut ui, "esc n", "new task");
+    show(&mut ui, "esc ?", "help");
+    show(&mut ui, "esc :", "palette");
+    show(&mut ui, "esc 3 a", "approve");
+    show(&mut ui, "esc D", "diff");
+}
+
+fn toast(ui: &Ui) -> String {
+    ui.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default()
+}
+
+fn form_error(ui: &Ui) -> String {
+    match &ui.dialog {
+        Some(Dialog::Form { form, .. }) => form.error.clone().unwrap_or_default(),
+        other => panic!("expected a form, got {other:?}"),
+    }
+}
+
+#[test]
+fn empty_application_points_at_the_first_step() {
+    let fx = Fx::empty(&[]);
+    let mut ui = fx.ui();
+    assert!(screen(&ui).contains("No projects yet."));
+    for view in ["2", "3", "4", "5"] {
+        press(&mut ui, view);
+        let s = screen(&ui);
+        assert!(s.contains("No ") || s.contains("Nothing"), "{s}");
+    }
+    // `n` without a project opens the project form instead of a task form.
+    press(&mut ui, "1 n");
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::NewProject, .. })));
+    type_text(&mut ui, "shop");
+    press(&mut ui, "tab tab");
+    type_text(&mut ui, "repos/api");
+    press(&mut ui, "enter");
+    assert_eq!(toast(&ui), "Created project shop");
+    let p = fx.app.store.find_project("shop").unwrap();
+    assert_eq!(p.backend_path.unwrap(), fx.data.path().join("repos/api").display().to_string());
+    assert!(screen(&ui).contains("No tasks yet."));
+    // Nothing is selected, so task actions explain themselves.
+    press(&mut ui, "e");
+    assert_eq!(toast(&ui), "Select a task first");
+}
+
+#[test]
+fn board_shows_columns_cards_and_agents() {
+    let fx = Fx::seeded();
+    let running = fx.task("Search box", Stack::Frontend, Stage::Ready);
+    let name = fx.claim(running.id, AgentStack::Fe);
+    agents::progress(&fx.app.ctx(), &name, 40, Some("building")).unwrap();
+    tasks::set_blocked(&fx.app.ctx(), ME, 2, Some("waiting for design")).unwrap();
+    let ui = fx.ui();
+    let s = screen(&ui);
+    for part in [
+        "1 Board",
+        "5 Projects",
+        "Backlog  1",
+        "Ready  2",
+        "In progress  1",
+        "T-1",
+        "Coupon codes",
+        "feat · full",
+        "waiting for design",
+        "▶ dev·fe",
+        "40%",
+        "all projects",
+    ] {
+        assert!(s.contains(part), "board lacks {part:?}:\n{s}");
+    }
+    assert_eq!(ui.column, 0, "starts on the first column with a card");
+    assert_eq!(ui.selected_task_id(), Some(2));
+}
+
+#[test]
+fn movement_keys_walk_the_board_and_the_views() {
+    let fx = Fx::seeded();
+    for i in 0..12 {
+        fx.task(&format!("Extra {i}"), Stack::Backend, Stage::Ready);
+    }
+    let mut ui = fx.ui();
+    press(&mut ui, "l");
+    assert_eq!(ui.column, 1);
+    press(&mut ui, "j j");
+    assert_eq!(ui.rows[1], 2);
+    press(&mut ui, "k");
+    assert_eq!(ui.rows[1], 1);
+    press(&mut ui, "G");
+    assert_eq!(ui.rows[1], 13);
+    assert!(screen(&ui).contains("Extra 11"), "the column scrolls to the selection");
+    press(&mut ui, "g");
+    assert_eq!(ui.pending_text(), "g");
+    assert!(screen(&ui).contains("g …"));
+    press(&mut ui, "g");
+    assert_eq!(ui.rows[1], 0);
+    assert!(screen(&ui).contains("more"), "hidden cards are counted");
+    press(&mut ui, "ctrl-d");
+    assert!(ui.rows[1] > 1);
+    press(&mut ui, "ctrl-u h h h h");
+    assert_eq!((ui.rows[1], ui.column), (0, 0));
+    press(&mut ui, "l l l l l l");
+    assert_eq!(ui.column, 4);
+    // An unfinished sequence followed by an unbound key is dropped.
+    press(&mut ui, "g z");
+    assert_eq!(ui.pending_text(), "");
+
+    for (key, view) in
+        [("2", View::List), ("3", View::Review), ("4", View::Agents), ("5", View::Projects), ("1", View::Board)]
+    {
+        press(&mut ui, key);
+        assert_eq!(ui.view, view);
+    }
+    press(&mut ui, "v");
+    assert_eq!(ui.view, View::List);
+    press(&mut ui, "j j G g g ctrl-d");
+    assert!(ui.list_row > 0);
+    press(&mut ui, "h l v");
+    assert_eq!(ui.view, View::Board);
+    press(&mut ui, "tab tab shift-tab");
+    assert_eq!(ui.view, View::List);
+    press(&mut ui, "5 j k 4 j k 3 j k");
+    assert_eq!((ui.project_row, ui.agent_row, ui.review_row), (0, 0, 0));
+}
+
+#[test]
+fn list_view_sorts_filters_and_searches() {
+    let fx = Fx::seeded();
+    tasks::edit(
+        &fx.app.ctx(),
+        ME,
+        3,
+        crate::services::tasks::TaskPatch { priority: Some(crate::domain::Priority::Urgent), ..Default::default() },
+    )
+    .unwrap();
+    tasks::set_progress(&fx.app.ctx(), ME, 2, 70).unwrap();
+    let mut ui = fx.ui();
+    press(&mut ui, "2");
+    let s = screen(&ui);
+    assert!(s.contains("PRIORITY") && s.contains("urgent") && s.contains("Checkout page"), "{s}");
+    assert_eq!(ui.list_tasks()[0].id, 3, "urgent first");
+    for (keys, first) in [("S j j enter", 1), ("S G enter", 2), ("S j enter", 2), ("S g g enter", 3)] {
+        press(&mut ui, keys);
+        assert_eq!(ui.list_tasks()[0].id, first, "after {keys}");
+    }
+    assert_eq!(ui.sort, Sort::Priority);
+
+    press(&mut ui, "/");
+    type_text(&mut ui, "cart");
+    press(&mut ui, "enter");
+    assert_eq!(ui.list_tasks().len(), 1);
+    assert!(screen(&ui).contains("⌕ cart"));
+    press(&mut ui, "/ ctrl-u");
+    type_text(&mut ui, "zzz");
+    press(&mut ui, "enter");
+    assert!(screen(&ui).contains("No tasks match the current filters."));
+    assert_eq!(press(&mut ui, "esc"), None, "the first esc clears filters instead of quitting");
+    assert_eq!(toast(&ui), "Filters cleared");
+    assert_eq!(ui.list_tasks().len(), 3);
+
+    press(&mut ui, "f j j enter");
+    assert_eq!(ui.stack, Some(Stack::Frontend));
+    assert_eq!(ui.list_tasks().len(), 1);
+    assert!(screen(&ui).contains("frontend   "));
+    press(&mut ui, "f g g enter");
+    assert_eq!(ui.stack, None);
+    tasks::set_archived(&fx.app.ctx(), ME, 1, true).unwrap();
+    ui.reload();
+    assert_eq!(ui.list_tasks().len(), 2);
+    press(&mut ui, "f G enter");
+    assert!(ui.show_archived);
+    assert_eq!(ui.list_tasks().len(), 3);
+    assert!(screen(&ui).contains("+archived"));
+    press(&mut ui, "1");
+    assert!(screen(&ui).contains("Coupon codes"), "archived cards are drawn");
+    press(&mut ui, "esc");
+    assert!(!ui.show_archived);
+    assert_eq!(press(&mut ui, "esc"), Some(Effect::Quit));
+    assert_eq!(press(&mut ui, "ctrl-c"), Some(Effect::Quit));
+}
+
+#[test]
+fn project_picker_and_projects_view() {
+    let fx = Fx::seeded();
+    projects::create(&fx.app.ctx(), ME, ProjectInput { name: "blog".into(), ..Default::default() }).unwrap();
+    let mut ui = fx.ui();
+    press(&mut ui, "p");
+    assert!(screen(&ui).contains("All projects"));
+    press(&mut ui, "j enter");
+    assert_eq!(ui.project.map(|id| ui.project_name(id).to_string()), Some("blog".to_string()));
+    assert!(screen(&ui).contains("▣ blog"));
+    assert!(ui.data.tasks.is_empty());
+    press(&mut ui, "p");
+    assert!(matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.selected == 1), "opens on the current project");
+    press(&mut ui, "k enter");
+    assert_eq!(ui.project, None);
+    press(&mut ui, "p q");
+    assert!(ui.dialog.is_none(), "back closes a picker");
+
+    press(&mut ui, "5");
+    let s = screen(&ui);
+    assert!(s.contains("PROJECT") && s.contains("shop") && s.contains("Web shop"), "{s}");
+    // Edit the selected project: clear the frontend path, change metadata.
+    press(&mut ui, "j e");
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::EditProject(n), .. }) if n == "shop"));
+    press(&mut ui, "tab ctrl-u");
+    type_text(&mut ui, "The shop");
+    press(&mut ui, "tab tab ctrl-u tab tab");
+    type_text(&mut ui, "team=core, tier=1");
+    press(&mut ui, "enter");
+    assert_eq!(toast(&ui), "Saved project shop");
+    let p = fx.app.store.find_project("shop").unwrap();
+    assert_eq!((p.description.as_str(), p.frontend_path.as_deref()), ("The shop", None));
+    assert_eq!(p.metadata.len(), 2);
+    press(&mut ui, "e tab tab tab tab tab ctrl-u");
+    type_text(&mut ui, "tier=2");
+    press(&mut ui, "enter");
+    let p = fx.app.store.find_project("shop").unwrap();
+    assert_eq!(p.metadata.into_iter().collect::<Vec<_>>(), vec![("tier".to_string(), "2".to_string())]);
+    // A bad value keeps the form open with the reason.
+    press(&mut ui, "e tab tab tab tab tab ctrl-u");
+    type_text(&mut ui, "novalue");
+    press(&mut ui, "enter");
+    assert!(form_error(&ui).contains("novalue"));
+    assert!(screen(&ui).contains("novalue"));
+    press(&mut ui, "esc");
+
+    // enter shows that project's tasks.
+    press(&mut ui, "enter");
+    assert_eq!(ui.view, View::Board);
+    assert_eq!(ui.project.map(|id| ui.project_name(id).to_string()), Some("shop".to_string()));
+    // A new project from the projects view, then archive it.
+    press(&mut ui, "5 n");
+    type_text(&mut ui, "docs");
+    press(&mut ui, "enter");
+    assert_eq!(ui.data.projects.len(), 3);
+    press(&mut ui, "d d");
+    assert!(screen(&ui).contains("Archive project docs?"));
+    press(&mut ui, "n");
+    assert_eq!(ui.data.projects.len(), 3);
+    press(&mut ui, "d d y");
+    assert_eq!(toast(&ui), "Archived project docs");
+    assert_eq!(ui.data.projects.len(), 2);
+    // The filter drops away when its project is archived.
+    press(&mut ui, "G d d enter");
+    assert_eq!(ui.project, None);
+}
+
+#[test]
+fn task_form_creates_and_edits_tasks() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    press(&mut ui, "n");
+    let s = screen(&ui);
+    assert!(s.contains("New task") && s.contains("Acceptance criteria") && s.contains("enter save"), "{s}");
+    press(&mut ui, "enter");
+    assert!(form_error(&ui).contains("title"), "{}", form_error(&ui));
+    type_text(&mut ui, "Wishlist");
+    // type → fix, stack → full-stack, priority → high, start in → ready
+    press(&mut ui, "tab l tab l l tab l tab l tab");
+    type_text(&mut ui, "opus");
+    press(&mut ui, "tab");
+    type_text(&mut ui, "https://tracker/W-1");
+    press(&mut ui, "tab tab");
+    type_text(&mut ui, "Customers keep a list");
+    // The long fields open in the editor with ctrl-e.
+    press(&mut ui, "tab");
+    assert_eq!(press(&mut ui, "ctrl-e"), Some(Effect::Editor(String::new())));
+    ui.editor_done("Save items\nfor later\n");
+    press(&mut ui, "tab tab tab");
+    assert_eq!(press(&mut ui, "ctrl-e"), Some(Effect::Editor(String::new())));
+    ui.editor_done("Lists persist\n\nLists are private\n");
+    assert!(screen(&ui).contains("Lists persist ⏎"));
+    press(&mut ui, "ctrl-s");
+    assert_eq!(toast(&ui), "Created T-4");
+    assert_eq!((ui.column, ui.selected_task_id()), (1, Some(4)), "the new task is selected");
+    let d = tasks::detail(&fx.app.ctx(), 4).unwrap();
+    assert_eq!((d.task.title.as_str(), d.task.stage, d.task.stack), ("Wishlist", Stage::Ready, Stack::FullStack));
+    assert_eq!(d.task.kind.as_str(), "fix");
+    assert_eq!(d.task.priority.as_str(), "high");
+    assert_eq!((d.task.model.as_deref(), d.task.link.as_deref()), (Some("opus"), Some("https://tracker/W-1")));
+    assert_eq!((d.task.description.as_str(), d.task.goal.as_str()), ("Customers keep a list", "Save items\nfor later"));
+    assert_eq!(
+        d.criteria.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+        vec!["Lists persist", "Lists are private"]
+    );
+    assert_eq!(d.task.branch, "fix/t-4-wishlist");
+
+    // Edit it: the form is prefilled and the project defaults to the task's.
+    press(&mut ui, "2 e");
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::EditTask(4), form }) if form.get("title") == "Wishlist" && form.get("model") == "opus")
+    );
+    press(&mut ui, "ctrl-u");
+    type_text(&mut ui, "Wish list");
+    press(&mut ui, "tab tab tab tab ctrl-u enter");
+    assert_eq!(toast(&ui), "Saved T-4");
+    let t = fx.app.store.task(4).unwrap();
+    assert_eq!((t.title.as_str(), t.model), ("Wish list", None));
+    // Once agents have claimed the task its branch can no longer be renamed.
+    fx.claim(4, AgentStack::Be);
+    ui.reload();
+    press(&mut ui, "e");
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if !form.fields.iter().any(|f| f.key == "branch")));
+    press(&mut ui, "enter");
+    assert_eq!(toast(&ui), "Saved T-4");
+    // The new-task form starts from the selected task's project.
+    press(&mut ui, "n");
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.get("project") == "shop" && form.focus == 1));
+    press(&mut ui, "esc");
+    assert!(ui.dialog.is_none());
+}
+
+#[test]
+fn task_actions_from_the_board() {
+    let fx = Fx::seeded();
+    tasks::edit(
+        &fx.app.ctx(),
+        ME,
+        2,
+        crate::services::tasks::TaskPatch { link: Some("https://t/2".into()), ..Default::default() },
+    )
+    .unwrap();
+    let mut ui = fx.ui();
+    assert_eq!(ui.selected_task_id(), Some(2));
+    assert_eq!(press(&mut ui, "y y"), Some(Effect::Copy("T-2".into())));
+    assert_eq!(press(&mut ui, "y b"), Some(Effect::Copy("feat/t-2-fix-cart-total".into())));
+    assert_eq!(toast(&ui), "Copied feat/t-2-fix-cart-total");
+    assert_eq!(press(&mut ui, "o"), Some(Effect::OpenLink("https://t/2".into())));
+
+    // > moves the card and the selection follows it.
+    press(&mut ui, ">");
+    assert_eq!(toast(&ui), "Moved T-2 to Ready");
+    assert_eq!((ui.column, ui.selected_task_id()), (1, Some(2)));
+    press(&mut ui, "<");
+    assert_eq!((ui.column, ui.selected_task_id()), (0, Some(2)));
+    press(&mut ui, "<");
+    assert_eq!(toast(&ui), "T-2 is already in Backlog");
+    // A person cannot push a task into Review or Done by hand.
+    press(&mut ui, "m");
+    assert!(screen(&ui).contains("Move T-2 to"));
+    press(&mut ui, "G enter");
+    assert!(ui.toast.as_ref().is_some_and(|t| t.error) || matches!(ui.dialog, Some(Dialog::Text(_))), "refused");
+    press(&mut ui, "esc");
+    assert_eq!(fx.app.store.task(2).unwrap().stage, Stage::Backlog);
+    press(&mut ui, "m j enter");
+    assert_eq!(fx.app.store.task(2).unwrap().stage, Stage::Ready);
+
+    press(&mut ui, "b");
+    press(&mut ui, "enter");
+    assert!(!form_error(&ui).is_empty(), "a reason is required");
+    type_text(&mut ui, "waiting for design");
+    press(&mut ui, "enter");
+    assert_eq!(toast(&ui), "Blocked T-2");
+    assert!(screen(&ui).contains("⊘ waiting for design"));
+    press(&mut ui, "b");
+    assert_eq!(toast(&ui), "Unblocked T-2");
+
+    press(&mut ui, "c");
+    type_text(&mut ui, "Totals match the invoice");
+    press(&mut ui, "enter");
+    assert_eq!(toast(&ui), "Added criterion 3");
+    press(&mut ui, "space");
+    assert!(toast(&ui).contains("Open a task"), "ticking needs the detail view");
+    press(&mut ui, "k o");
+    assert_eq!(toast(&ui), "T-1 has no link");
+
+    press(&mut ui, "d d");
+    assert!(screen(&ui).contains("Archive T-1?"));
+    press(&mut ui, "x");
+    assert!(ui.dialog.is_some(), "other keys do nothing in a confirmation");
+    press(&mut ui, "q");
+    assert!(ui.dialog.is_none());
+    press(&mut ui, "d d enter");
+    assert_eq!(toast(&ui), "Archived T-1");
+    assert!(fx.app.store.task(1).unwrap().archived);
+}
+
+#[test]
+fn detail_view_tabs_criteria_and_notes() {
+    let fx = Fx::seeded();
+    let t = fx.task("Order history", Stack::Backend, Stage::Ready);
+    fx.submit(&t);
+    tasks::edit(
+        &fx.app.ctx(),
+        ME,
+        t.id,
+        crate::services::tasks::TaskPatch {
+            description: Some("Show past orders".into()),
+            constraints: Some("No new tables".into()),
+            definition_of_done: Some("Reviewed".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut ui = fx.ui();
+    press(&mut ui, "3 enter");
+    let s = screen(&ui);
+    for part in [
+        "T-4",
+        "Order history",
+        "◑ Review",
+        "Overview",
+        "Activity",
+        "Description",
+        "Show past orders",
+        "Constraints",
+        "Acceptance criteria · 0/2",
+        "Definition of done",
+        "Details",
+        "feat/t-4-order-history",
+        "Agents · 1",
+        "dev·be",
+        "Tokens and cost",
+        "cache read",
+        "450.0k",
+        "$0.15",
+    ] {
+        assert!(s.contains(part), "detail lacks {part:?}:\n{s}");
+    }
+    // Narrow screens drop the sidebar but keep the content.
+    let narrow = screen_sized(&ui, 80, 24);
+    assert!(narrow.contains("Show past orders") && !narrow.contains("Tokens and cost"), "{narrow}");
+
+    press(&mut ui, "j space");
+    assert_eq!(toast(&ui), "Criterion 2 is met");
+    assert!(screen(&ui).contains("☑ 2. It is tested"));
+    press(&mut ui, "space k space");
+    assert_eq!(toast(&ui), "Criterion 1 is met");
+    assert!(screen(&ui).contains("Acceptance criteria · 1/2"));
+    press(&mut ui, "c");
+    type_text(&mut ui, "It is fast");
+    press(&mut ui, "enter");
+    assert!(screen(&ui).contains("3. It is fast"));
+    press(&mut ui, "enter");
+    assert!(ui.detail.is_some(), "enter does nothing more inside the detail view");
+
+    press(&mut ui, "l");
+    let s = screen(&ui);
+    assert!(s.contains("agent.claimed") && s.contains("task.moved") && s.contains("human:me"), "{s}");
+    press(&mut ui, "tab");
+    let s = screen(&ui);
+    assert!(s.contains("ran the tests") && s.contains("▲") && s.contains("one test is slow"), "{s}");
+    press(&mut ui, "l");
+    let s = screen(&ui);
+    assert!(
+        s.contains("✓ test · unit tests · ran by tms")
+            && s.contains("$ cargo test")
+            && s.contains("12 passed")
+            && s.contains("exit 0"),
+        "{s}"
+    );
+    press(&mut ui, "l");
+    let s = screen(&ui);
+    assert!(s.contains("decision") && s.contains("Kept the old API"), "{s}");
+    press(&mut ui, "n");
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::Note(4), .. })));
+    type_text(&mut ui, "Check the index");
+    press(&mut ui, "enter");
+    assert_eq!(toast(&ui), "Note added");
+    assert!(screen(&ui).contains("Check the index"));
+    press(&mut ui, "l");
+    assert_eq!(ui.detail.as_ref().unwrap().tab, Tab::Overview, "tabs wrap around");
+    press(&mut ui, "h shift-tab");
+    assert_eq!(ui.detail.as_ref().unwrap().tab, Tab::Evidence);
+
+    // Actions work on the open task; 1-5 leave the detail view.
+    assert_eq!(press(&mut ui, "y y"), Some(Effect::Copy("T-4".into())));
+    press(&mut ui, "esc");
+    assert!(ui.detail.is_none());
+    press(&mut ui, "enter 2");
+    assert!(ui.detail.is_none() && ui.view == View::List);
+    // If the task disappears while open, the view closes instead of failing.
+    press(&mut ui, "enter");
+    let open = ui.detail.as_ref().unwrap().task;
+    ui.detail.as_mut().unwrap().task = 999;
+    ui.reload();
+    assert!(ui.detail.is_none(), "task {open} was replaced by a missing id");
+}
+
+#[test]
+fn detail_view_scrolls_and_follows_the_log() {
+    let fx = Fx::seeded();
+    let name = fx.claim(1, AgentStack::Be);
+    for i in 0..80 {
+        agents::log(
+            &fx.app.ctx(),
+            &name,
+            if i % 9 == 0 { LogLevel::Error } else { LogLevel::Info },
+            &format!("step {i}"),
+        )
+        .unwrap();
+    }
+    let mut ui = fx.ui();
+    press(&mut ui, "2 F");
+    let d = ui.detail.clone().unwrap();
+    assert!((d.tab, d.follow) == (Tab::Logs, true));
+    let s = screen(&ui);
+    assert!(s.contains("following") && s.contains("step 79") && !s.contains("step 0 "), "{s}");
+    press(&mut ui, "k");
+    assert!(!ui.detail.as_ref().unwrap().follow, "scrolling stops following");
+    press(&mut ui, "g g");
+    assert!(screen(&ui).contains("step 0"));
+    press(&mut ui, "ctrl-d j");
+    let scroll = ui.detail.as_ref().unwrap().scroll;
+    assert!(scroll > 5, "{scroll}");
+    press(&mut ui, "ctrl-u G");
+    assert_eq!(ui.detail.as_ref().unwrap().scroll, ui.max_scroll.get());
+    assert!(screen(&ui).contains("step 79"));
+    // Other tabs with nothing in them say so.
+    press(&mut ui, "l");
+    assert!(screen(&ui).contains("No evidence yet"));
+    press(&mut ui, "l");
+    assert!(screen(&ui).contains("No notes yet"));
+    press(&mut ui, "esc 1 l enter l l");
+    assert!(screen(&ui).contains("No log lines yet"));
+}
+
+#[test]
+fn start_dialog_launches_agents_in_the_chosen_host() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    press(&mut ui, "l s");
+    assert_eq!(ui.selected_task_id(), Some(1));
+    let s = screen(&ui);
+    for part in [
+        "Start agents on T-1",
+        "Session host",
+        "‹ tmux ›",
+        "Agent runner",
+        "Agent 1 role",
+        "Agent 2 side",
+        "ctrl-a add agent",
+    ] {
+        assert!(s.contains(part), "start dialog lacks {part:?}:\n{s}");
+    }
+    // Hosts that are not installed are labelled as such.
+    press(&mut ui, "l");
+    assert!(screen(&ui).contains("(not installed)"));
+    press(&mut ui, "enter");
+    let err = form_error(&ui);
+    assert!(err.contains("not installed") && err.contains("herdr"), "{err}");
+    assert!(fx.shell.lines().iter().all(|l| !l.contains("new-session")), "nothing was started");
+    press(&mut ui, "h");
+
+    // Add a third agent, give it a role and a model, then remove the second.
+    press(&mut ui, "ctrl-a");
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 11 && form.focus == 8));
+    press(&mut ui, "ctrl-u");
+    type_text(&mut ui, "qa");
+    press(&mut ui, "tab tab");
+    type_text(&mut ui, "opus");
+    press(&mut ui, "shift-tab shift-tab shift-tab ctrl-x");
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 8 && form.get("role.1") == "qa" && form.get("model.1") == "opus")
+    );
+    press(&mut ui, "ctrl-x ctrl-x");
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 5), "the last agent stays");
+    press(&mut ui, "ctrl-a ctrl-y enter");
+    let started = toast(&ui);
+    assert!(started.starts_with("Started dev@feat/t-1-coupon-codes-be, ") && started.contains("-fe"), "{started}");
+    let lines = fx.shell.lines();
+    assert_eq!(lines.iter().filter(|l| l.contains("tmux new-session")).count(), 2, "{lines:#?}");
+    let t = fx.app.store.task(1).unwrap();
+    assert_eq!((t.host.as_deref(), t.runner.as_deref(), t.stage), (Some("tmux"), Some("claude"), Stage::InProgress));
+
+    // The agents view lists them; the footer shows what can be done.
+    press(&mut ui, "4");
+    let s = screen(&ui);
+    assert!(
+        s.contains("dev@feat/t-1-coupon-codes-be")
+            && s.contains("starting")
+            && s.contains("A attach")
+            && s.contains("tmux"),
+        "{s}"
+    );
+    assert_eq!(ui.selected_task_id(), Some(1));
+    let attach = press(&mut ui, "A");
+    assert!(matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("tmux attach-session -t =")), "{attach:?}");
+    // From the task, with two running agents, tms asks which one.
+    press(&mut ui, "enter");
+    assert!(ui.detail.is_some());
+    press(&mut ui, "A");
+    assert!(screen(&ui).contains("Attach to which agent?"));
+    let attach = press(&mut ui, "j enter");
+    assert!(matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("-fe")), "{attach:?}");
+
+    press(&mut ui, "X");
+    assert!(screen(&ui).contains("Stop which agent?"));
+    press(&mut ui, "enter");
+    assert!(screen(&ui).contains("Stop dev@feat/t-1-coupon-codes-be?"));
+    press(&mut ui, "y");
+    assert_eq!(toast(&ui), "Stopped dev@feat/t-1-coupon-codes-be");
+    assert!(fx.shell.lines().iter().any(|l| l.contains("kill-session")));
+    // One agent left: X goes straight to the confirmation.
+    press(&mut ui, "X");
+    assert!(matches!(&ui.dialog, Some(Dialog::Confirm(c)) if c.title.ends_with("-fe?")));
+    press(&mut ui, "y X");
+    assert_eq!(toast(&ui), "No running agent here");
+    press(&mut ui, "A");
+    assert_eq!(toast(&ui), "No running agent here");
+
+    // Resume: all, or one by name.
+    press(&mut ui, "R");
+    assert!(screen(&ui).contains("Resume agents of T-1") && screen(&ui).contains("All 2"));
+    press(&mut ui, "j enter");
+    assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-be");
+    press(&mut ui, "R enter");
+    assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-fe");
+    press(&mut ui, "R");
+    assert_eq!(toast(&ui), "T-1 has no stopped or stale agent to resume");
+    // Stopping the selected agent from the agents view.
+    press(&mut ui, "4 X y");
+    assert!(toast(&ui).starts_with("Stopped dev@"));
+    let attach = press(&mut ui, "G A");
+    assert_eq!(attach, None);
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Text(t)) if t.lines.join(" ").contains("is not running")),
+        "{:?}",
+        ui.dialog
+    );
+    press(&mut ui, "esc");
+}
+
+#[test]
+fn missing_runner_is_explained_in_the_dialog() {
+    let fx = Fx::empty(&["tmux"]);
+    fx.project("shop");
+    fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let mut ui = fx.ui();
+    press(&mut ui, "s enter");
+    let err = form_error(&ui);
+    assert!(err.contains("claude") && err.contains("npm install"), "{err}");
+    assert!(screen(&ui).contains("npm install"));
+    // An invalid role is caught before anything starts.
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    press(&mut ui, "l s tab tab ctrl-u");
+    type_text(&mut ui, "Bad Role");
+    press(&mut ui, "enter");
+    assert!(form_error(&ui).contains("role"), "{}", form_error(&ui));
+}
+
+#[test]
+fn review_queue_approves_merges_and_sends_back() {
+    let fx = Fx::seeded();
+    let a = fx.task("Order history", Stack::Backend, Stage::Ready);
+    fx.submit(&a);
+    let mut ui = fx.ui();
+    assert!(screen(&ui).contains("3 Review 1"));
+    press(&mut ui, "a");
+    assert!(toast(&ui).contains("only tasks in Review can be approved"), "{}", toast(&ui));
+    press(&mut ui, "r");
+    assert_eq!(toast(&ui), "T-2 is not in Review");
+
+    press(&mut ui, "3");
+    let s = screen(&ui);
+    for part in [
+        "Waiting for you · 1",
+        "T-4 Order history",
+        "submitted just now",
+        "Acceptance criteria · 0/2",
+        "Evidence · 1",
+        "unit tests · ran by tms",
+        "Changes",
+        "1 commit(s) on feat/t-4-order-history",
+        "work.txt",
+        "a approve",
+    ] {
+        assert!(s.contains(part), "review lacks {part:?}:\n{s}");
+    }
+    press(&mut ui, "D");
+    let s = screen(&ui);
+    assert!(s.contains("T-4 · feat/t-4-order-history") && s.contains("+done") && s.contains("@@"), "{s}");
+    press(&mut ui, "j k ctrl-d G g g D");
+    assert!(ui.dialog.is_none(), "the same key closes the viewer");
+
+    press(&mut ui, "r");
+    press(&mut ui, "enter");
+    assert!(!form_error(&ui).is_empty(), "feedback is required");
+    type_text(&mut ui, "Handle empty history");
+    press(&mut ui, "enter");
+    assert_eq!(toast(&ui), "Sent T-4 back to In progress");
+    assert!(screen(&ui).contains("Nothing is waiting for review."));
+    assert_eq!(fx.app.store.task(4).unwrap().stage, Stage::InProgress);
+
+    // Resubmit, open it and approve with a local merge.
+    let name = fx.claim(4, AgentStack::Be);
+    fx.evidence(&name);
+    agents::submit(&fx.app.ctx(), &name, "Fixed").unwrap();
+    crate::ports::Git::checkout(&GitCli, fx.be.path(), "main").unwrap();
+    ui.reload();
+    press(&mut ui, "enter a");
+    let s = screen(&ui);
+    assert!(
+        s.contains("Approve T-4?")
+            && s.contains("2 acceptance criteria are still unticked.")
+            && s.contains("☐ also merge feat/t-4-order-history locally")
+            && s.contains("Nothing is ever pushed."),
+        "{s}"
+    );
+    press(&mut ui, "m");
+    assert!(screen(&ui).contains("☑ also merge"));
+    press(&mut ui, "y");
+    assert_eq!(toast(&ui), "Approved T-4 and merged feat/t-4-order-history locally");
+    assert_eq!(fx.app.store.task(4).unwrap().stage, Stage::Done);
+    assert!(fx.be.path().join("work.txt").exists());
+    assert!(screen(&ui).contains("● Done"));
+
+    // Without the merge box, approval only moves the task.
+    let b = fx.task("Checkout fix", Stack::Frontend, Stage::Ready);
+    fx.submit(&b);
+    ui.reload();
+    press(&mut ui, "3 a m m enter");
+    assert_eq!(toast(&ui), format!("Approved T-{}", b.id));
+}
+
+#[test]
+fn diff_of_a_task_without_a_branch_says_so() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    press(&mut ui, "D");
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Text(t)) if t.diff && t.lines.iter().any(|l| l.contains("does not exist here yet"))),
+        "{:?}",
+        ui.dialog
+    );
+    assert!(screen(&ui).contains("does not exist here yet"));
+    assert_eq!(press(&mut ui, "ctrl-c"), Some(Effect::Quit));
+}
+
+#[test]
+fn palette_help_theme_and_refresh() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    press(&mut ui, ":");
+    assert!(screen(&ui).contains("Run a command"));
+    type_text(&mut ui, "review q");
+    assert!(matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.visible().len() == 1));
+    press(&mut ui, "enter");
+    assert_eq!(ui.view, View::Review);
+    press(&mut ui, ":");
+    type_text(&mut ui, "zzzz");
+    assert!(screen(&ui).contains("nothing matches"));
+    press(&mut ui, "enter");
+    assert!(ui.dialog.is_none());
+    press(&mut ui, ":");
+    type_text(&mut ui, "ctrl-t");
+    press(&mut ui, "backspace backspace down up ctrl-n ctrl-p f5 esc");
+    assert!(ui.dialog.is_none());
+    press(&mut ui, ": ctrl-c");
+    assert!(ui.dialog.is_none());
+
+    press(&mut ui, "?");
+    let s = screen(&ui);
+    assert!(s.contains("Keys") && s.contains("Move down") && s.contains("j, down"), "{s}");
+    press(&mut ui, "G");
+    let s = screen(&ui);
+    assert!(s.contains("Open a long text field in $EDITOR") && s.contains("config.toml"), "{s}");
+    press(&mut ui, "?");
+    assert!(ui.dialog.is_none());
+
+    let before = ui.theme;
+    press(&mut ui, "ctrl-t");
+    assert_ne!(ui.theme, before);
+    assert_eq!(toast(&ui), format!("Theme: {}", ui.theme_name));
+    let remembered = crate::config::State::load(&fx.app.paths.state_file());
+    assert_eq!(remembered.theme.as_deref(), Some(ui.theme_name.as_str()));
+    // The next start uses the remembered theme.
+    assert_eq!(fx.ui().theme_name, ui.theme_name);
+    for _ in 0..fx.app.cfg.theme_names().len() - 1 {
+        press(&mut ui, "ctrl-t");
+    }
+    assert_eq!(ui.theme, before, "cycling comes back around");
+
+    press(&mut ui, "ctrl-r");
+    assert_eq!(toast(&ui), "Refreshed");
+}
+
+#[test]
+fn first_run_asks_which_icons_render() {
+    let fx = Fx::seeded();
+    let mut ui = Ui::new(&fx.app, IconSet::Unicode, true).unwrap();
+    let s = screen(&ui);
+    assert!(s.contains("Which line shows three clear symbols?") && s.contains("ascii"), "{s}");
+    press(&mut ui, "j enter");
+    assert_eq!(ui.icons.set, IconSet::Ascii);
+    assert_eq!(crate::config::State::load(&fx.app.paths.state_file()).icons.as_deref(), Some("ascii"));
+    let s = screen(&ui);
+    assert!(s.contains("o Backlog") && !s.contains('─') && !s.contains('▌'), "{s}");
+    // ASCII mode draws every view and dialog without box-drawing characters in the content.
+    for keys in ["2", "3", "4", "5", "1 enter", "esc s", "esc ?", "esc d d", "esc"] {
+        press(&mut ui, keys);
+        screen(&ui);
+    }
+}
+
+#[test]
+fn ticks_expire_toasts_and_pick_up_outside_changes() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    ui.say("hello");
+    assert!(screen(&ui).contains("hello"));
+    for _ in 0..8 {
+        ui.tick();
+    }
+    assert!(ui.toast.is_none());
+    // An agent claims a task from another process; the periodic sync shows it.
+    let name = fx.claim(1, AgentStack::Be);
+    agents::report_usage(
+        &fx.app.ctx(),
+        &name,
+        "mystery-model",
+        TokenCounts { input: 1500, ..Default::default() },
+        None,
+    )
+    .unwrap();
+    for _ in 0..10 {
+        ui.tick();
+    }
+    assert_eq!(ui.sessions_of(1).len(), 1);
+    assert_eq!(ui.column, 0, "the selection stays on its own task when another one moves");
+    press(&mut ui, "l");
+    assert_eq!(ui.selected_task_id(), Some(3));
+    tasks::move_to(&fx.app.ctx(), ME, 3, Stage::Backlog).unwrap();
+    ui.reload();
+    assert_eq!((ui.column, ui.selected_task_id()), (0, Some(3)), "the selection follows a task moved from outside");
+    let s = screen(&ui);
+    assert!(s.contains("▶ dev·be") && s.contains("1.5k tok"), "{s}");
+    press(&mut ui, "2 g g enter");
+    assert!(screen(&ui).contains("no price for mystery-model"));
+    // A lease that runs out turns the agent stale.
+    fx.clock.advance(chrono::Duration::seconds(fx.app.cfg.agent.lease_secs + 5));
+    ui.reload();
+    let s = screen(&ui);
+    assert!(s.contains("△") && s.contains("15m ago"), "{s}");
+}
+
+#[test]
+fn long_errors_open_a_window_and_short_ones_a_toast() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    // Moving a backlog task straight to Done is refused with an explanation.
+    press(&mut ui, "m G enter");
+    let shown = match &ui.dialog {
+        Some(Dialog::Text(t)) => {
+            assert_eq!(t.title, "That did not work");
+            t.lines.join(" ")
+        }
+        _ => toast(&ui),
+    };
+    assert!(shown.to_lowercase().contains("review") || shown.to_lowercase().contains("done"), "{shown}");
+    press(&mut ui, "enter");
+    assert!(ui.dialog.is_none());
+}
+
+#[test]
+fn every_screen_draws_at_every_size() {
+    let fx = Fx::seeded();
+    let t = fx.task(
+        "Order history with a very long title that will not fit on a narrow card at all",
+        Stack::FullStack,
+        Stage::Ready,
+    );
+    let name = fx.claim(t.id, AgentStack::Be);
+    agents::progress(
+        &fx.app.ctx(),
+        &name,
+        55,
+        Some("a very long note about what the agent is doing right now, in detail"),
+    )
+    .unwrap();
+    fx.submit(&fx.task("Small", Stack::Backend, Stage::Ready));
+    for set in [IconSet::Nerd, IconSet::Unicode, IconSet::Ascii] {
+        let mut ui = Ui::new(&fx.app, set, false).unwrap();
+        for keys in [
+            "",
+            "2",
+            "3",
+            "4",
+            "5",
+            "1 l enter",
+            "l",
+            "l",
+            "l",
+            "l",
+            "esc s",
+            "esc n",
+            "esc ?",
+            "esc :",
+            "esc p",
+            "esc 3 a",
+            "esc D",
+            "esc /",
+            "esc",
+        ] {
+            if !keys.is_empty() {
+                press(&mut ui, keys);
+            }
+            for (w, h) in [(60, 12), (80, 24), (100, 30), (200, 60)] {
+                let s = screen_sized(&ui, w, h);
+                assert!(s.lines().count() == h as usize);
+            }
+        }
+    }
+    let ui = fx.ui();
+    assert!(screen_sized(&ui, 40, 8).contains("too small"));
+}

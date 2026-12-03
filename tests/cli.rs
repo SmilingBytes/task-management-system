@@ -684,7 +684,7 @@ if [ -f "{hold}" ]; then sleep 600; fi
     assert_eq!(started.as_array().unwrap().len(), 2);
     assert_eq!(started[0]["session"]["name"], b);
     assert_eq!(started[1]["session"]["name"], f);
-    assert!(started[0]["attach"].as_str().unwrap().starts_with("tmux attach-session"));
+    assert!(started[0]["attach"].as_str().unwrap().contains("tmux attach-session -t ="));
     assert!(Path::new(started[0]["brief"].as_str().unwrap()).is_file());
 
     wait_for("both agents to submit", || env.json(&["task", "show", "T-2"])["task"]["stage"] == "review");

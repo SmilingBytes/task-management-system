@@ -1,0 +1,208 @@
+//! Drives the real `tms` TUI inside a real terminal (a detached tmux pane):
+//! keys go in with `send-keys`, the screen comes back with `capture-pane`.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use tempfile::TempDir;
+
+struct Pane {
+    dir: TempDir,
+}
+
+impl Pane {
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn tmux(&self, args: &[&str]) -> String {
+        let out =
+            Command::new("tmux").env("TMUX_TMPDIR", self.path("tmux")).env_remove("TMUX").args(args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn tms(&self, args: &[&str]) -> String {
+        let out = Command::new(assert_cmd::cargo::cargo_bin("tms"))
+            .env("TMS_DB", self.path("tms.db"))
+            .env("TMS_CONFIG", self.path("config.toml"))
+            .env("HOME", self.path("home"))
+            .env("TMS_USER", "ada")
+            .env_remove("TMS_AGENT")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "tms {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// Starts `tms` in a detached 140×40 pane.
+    fn open(&self, editor: &Path) {
+        let command = format!(
+            "env TMS_DB={} TMS_CONFIG={} HOME={} TMS_USER=ada TMS_ICONS=unicode EDITOR={} {}",
+            self.path("tms.db").display(),
+            self.path("config.toml").display(),
+            self.path("home").display(),
+            editor.display(),
+            assert_cmd::cargo::cargo_bin("tms").display()
+        );
+        self.tmux(&["new-session", "-d", "-s", "ui", "-x", "140", "-y", "40", &command]);
+    }
+
+    fn keys(&self, keys: &[&str]) {
+        for key in keys {
+            self.tmux(&["send-keys", "-t", "ui", key]);
+        }
+    }
+
+    fn text(&self, text: &str) {
+        self.tmux(&["send-keys", "-t", "ui", "-l", text]);
+    }
+
+    fn screen(&self) -> String {
+        self.tmux(&["capture-pane", "-p", "-t", "ui"])
+    }
+
+    fn wait(&self, what: &str) -> String {
+        let start = Instant::now();
+        loop {
+            let screen = self.screen();
+            if screen.contains(what) {
+                return screen;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "never saw {what:?}; the screen shows:\n{screen}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn alive(&self) -> bool {
+        !self.tmux(&["list-sessions", "-F", "#{session_name}"]).lines().all(|l| l != "ui")
+    }
+}
+
+impl Drop for Pane {
+    fn drop(&mut self) {
+        self.tmux(&["kill-server"]);
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+        .args(args)
+        .output()
+        .unwrap()
+        .status
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+#[test]
+fn the_tui_runs_in_a_real_terminal() {
+    if Command::new("tmux").arg("-V").output().is_err() {
+        eprintln!("skipped: tmux is not installed");
+        return;
+    }
+    let pane = Pane { dir: tempfile::tempdir().unwrap() };
+    for dir in ["tmux", "home", "be"] {
+        std::fs::create_dir_all(pane.path(dir)).unwrap();
+    }
+    let be = pane.path("be");
+    git(&be, &["init", "-q", "-b", "main"]);
+    git(&be, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    // The "editor" appends a line, so the test can see the round trip.
+    let editor = pane.path("editor.sh");
+    std::fs::write(&editor, "#!/bin/sh\necho 'written in the editor' >> \"$1\"\n").unwrap();
+    Command::new("chmod").arg("+x").arg(&editor).status().unwrap();
+    // The agent the TUI will start: it claims the task and then idles.
+    let agent = pane.path("agent.sh");
+    let bin = assert_cmd::cargo::cargo_bin("tms");
+    std::fs::write(
+        &agent,
+        format!(
+            "#!/bin/sh\n\"{0}\" agent claim\n\"{0}\" agent progress 30 -m 'reading the code'\nsleep 600\n",
+            bin.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        pane.path("config.toml"),
+        format!("[ui]\nrefresh_ms = 200\n\n[agent]\ndefault_runner = \"script\"\n\n[runners.script]\nbin = \"sh\"\nstart = \"sh {}\"\n", agent.display()),
+    )
+    .unwrap();
+    pane.tms(&["project", "add", "shop", "--backend", be.to_str().unwrap()]);
+
+    pane.open(&editor);
+    pane.wait("No tasks yet.");
+
+    // Create a task through the form, writing the goal in $EDITOR.
+    pane.keys(&["n"]);
+    pane.wait("New task");
+    pane.text("Coupon codes");
+    pane.keys(&["Tab", "Tab", "Tab", "Tab", "l"]);
+    for _ in 0..5 {
+        pane.keys(&["Tab"]);
+    }
+    pane.wait("ctrl-e opens your editor");
+    pane.keys(&["Tab", "C-e"]);
+    pane.wait("written in the editor");
+    pane.keys(&["Enter"]);
+    let board = pane.wait("Created T-1");
+    assert!(board.contains("Ready  1") && board.contains("Coupon codes"), "{board}");
+    assert!(pane.tms(&["task", "show", "T-1"]).contains("written in the editor"));
+
+    // Start an agent from the dialog: it runs in tmux and reports in.
+    pane.keys(&["s"]);
+    pane.wait("Start agents on T-1");
+    pane.keys(&["Enter"]);
+    pane.wait("Started dev@feat/t-1-coupon-codes-be");
+    let working = pane.wait("30%");
+    assert!(working.contains("In progress  1") && working.contains("▶ dev·be"), "{working}");
+
+    // A change made by another process shows up without a key press.
+    pane.tms(&["task", "add", "Made elsewhere", "-p", "shop"]);
+    pane.wait("Made elsewhere");
+
+    // Detail view, help, theme, then quit.
+    pane.keys(&["Enter"]);
+    let detail = pane.wait("Tokens and cost");
+    assert!(detail.contains("reading the code") && detail.contains("written in the editor"), "{detail}");
+    pane.keys(&["?"]);
+    pane.wait("Jump to the first item");
+    pane.keys(&["Escape", "C-t"]);
+    pane.wait("Theme: ");
+    pane.keys(&["4"]);
+    let agents = pane.wait("LAST NOTE");
+    assert!(
+        agents.contains("dev@feat/t-1-coupon-codes-be") && agents.contains("working") && agents.contains("tmux"),
+        "{agents}"
+    );
+    pane.keys(&["X"]);
+    pane.wait("Stop dev@feat/t-1-coupon-codes-be?");
+    pane.keys(&["y"]);
+    pane.wait("Stopped dev@feat/t-1-coupon-codes-be");
+
+    pane.keys(&["q"]);
+    let start = Instant::now();
+    while pane.alive() {
+        assert!(start.elapsed() < Duration::from_secs(10), "tms did not quit:\n{}", pane.screen());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(pane.tms(&["audit", "T-1"]).contains("agent.stopped"));
+}
+
+#[test]
+fn without_a_terminal_the_tui_refuses_politely() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [vec![], vec!["tui"]] {
+        let out = Command::new(assert_cmd::cargo::cargo_bin("tms"))
+            .env("TMS_DB", dir.path().join("tms.db"))
+            .env("TMS_CONFIG", dir.path().join("config.toml"))
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("needs an interactive terminal"));
+    }
+}

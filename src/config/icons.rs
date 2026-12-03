@@ -86,7 +86,7 @@ impl Icons {
     pub fn new(set: IconSet, overrides: &BTreeMap<String, String>) -> Result<Icons> {
         if let Some(unknown) = overrides.keys().find(|k| !TABLE.iter().any(|(n, ..)| n == k)) {
             return Err(Error::Config(format!(
-                "icons.{unknown} is not an icon name (run `tms print-config --icons` for the list)"
+                "icons.{unknown} is not an icon name (run `tms config --icons` for the list)"
             )));
         }
         Ok(Icons { set, overrides: overrides.clone() })
