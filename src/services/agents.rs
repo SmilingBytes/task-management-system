@@ -240,6 +240,11 @@ fn engage(
                     event = if launched { "agent.resumed" } else { "agent.reclaimed" };
                 }
             }
+            // An agent coming back cannot be done yet; a session that ended at 100% (submitted
+            // work sent back before progress was reset) restarts from zero. Partial progress stays.
+            if old.progress == 100 {
+                old.progress = 0;
+            }
             old.state = state;
             old.heartbeat_at = Some(now);
             old.ended_at = None;
@@ -486,6 +491,9 @@ fn check_evidence(s: &Store, task: &Task, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// How an agent's submit note starts; review feedback after it is open.
+pub(crate) const SUBMIT_NOTE: &str = "Submitted for review:";
+
 /// The agent is done with its part. The task moves to Review once no other
 /// agent still holds it.
 pub fn submit(ctx: &Ctx, name: &str, summary: &str) -> Result<SubmitOutcome> {
@@ -510,7 +518,7 @@ pub fn submit(ctx: &Ctx, name: &str, summary: &str) -> Result<SubmitOutcome> {
             at: now,
             author: name.to_string(),
             kind: NoteKind::Note,
-            body: format!("Submitted for review: {summary}"),
+            body: format!("{SUBMIT_NOTE} {summary}"),
         })?;
         ctx.audit(Some(task.id), name, "agent.submitted", summary.lines().next().unwrap_or_default())?;
 

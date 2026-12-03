@@ -11,7 +11,7 @@ use crate::config::{icons, Config};
 use crate::domain::agent::combined_progress;
 use crate::domain::task::format_id;
 use crate::domain::usage::{format_cost, format_tokens};
-use crate::domain::{Event, Project, Session, Task, TaskId, UsageSummary};
+use crate::domain::{Dispatch, Event, Project, Session, Task, TaskId, UsageSummary};
 use crate::services::agents::Candidate;
 use crate::services::launch::{HostStatus, Launched};
 use crate::services::review::{BranchReport, RepoDiff};
@@ -260,6 +260,22 @@ pub fn diffs(list: &[RepoDiff]) -> String {
     }
     if list.is_empty() {
         out.push("This task's project has no repository for its stack.".to_string());
+    }
+    out.join("\n")
+}
+
+pub fn dispatch(d: &Dispatch) -> String {
+    let mut out = vec![format!("Feedback #{} by {} at {} · {}", d.id, d.author, stamp(d.created_at), d.status)];
+    for t in &d.targets {
+        let mark = if t.ok {
+            "ok"
+        } else if t.outcome.is_some() {
+            "FAILED"
+        } else {
+            "waiting"
+        };
+        let outcome = t.outcome.as_deref().map(|o| format!(" — {o}")).unwrap_or_default();
+        out.push(format!("  {mark:<7} {} {}{outcome}", t.action, t.agent));
     }
     out.join("\n")
 }

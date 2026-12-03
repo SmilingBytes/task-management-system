@@ -633,7 +633,8 @@ fn detail_view_tabs_criteria_and_notes() {
         "feat/t-4-order-history",
         "Agents · 1",
         "dev·be",
-        "Usage · $0.15 est.",
+        "Usage · 485.4k tokens · $0.15 est.",
+        "dev·be 485.4k tok $0.15",
         "cache read",
         "450.0k",
         "$0.15",
@@ -875,6 +876,137 @@ fn start_dialog_launches_agents_in_the_chosen_host() {
         ui.dialog
     );
     press(&mut ui, "esc");
+}
+
+#[test]
+fn sending_back_chooses_agents_and_a_stage() {
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let name = fx.submit(&t);
+    let mut ui = fx.ui();
+    press(&mut ui, "3 r");
+    let s = screen(&ui);
+    assert!(s.contains("send to") && s.contains("new agent") && s.contains(&format!("{name} (submitted)")), "{s}");
+    type_text(&mut ui, "Handle expired codes");
+    // Stage: Ready. The earlier agent: resume with the feedback.
+    press(&mut ui, "tab l tab l enter");
+    assert_eq!(toast(&ui), "Sent T-1 back to Ready; agents start when you resume it");
+    assert!(fx.shell.lines().iter().all(|l| !l.contains("new-session")), "nothing started");
+    let d = crate::services::review::open_dispatch(&fx.app.ctx(), t.id).unwrap().unwrap();
+    assert_eq!(d.targets, vec![crate::domain::FeedbackTarget::new(crate::domain::FeedbackAction::Resume, &name)]);
+
+    // Resume offers the saved feedback first and runs it.
+    press(&mut ui, "1 h h h h l R");
+    assert!(screen(&ui).contains("Saved review feedback #1"), "{}", screen(&ui));
+    press(&mut ui, "enter");
+    assert_eq!(toast(&ui), "feedback #1 done: 1/1 agents reached");
+    let line = fx.shell.lines().into_iter().find(|l| l.contains("new-session")).unwrap();
+    assert!(line.contains("Handle expired codes"), "{line}");
+    assert_eq!(fx.app.store.task(t.id).unwrap().stage, Stage::InProgress);
+}
+
+#[test]
+fn attach_works_from_every_task_view_in_every_stage() {
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let ctx = fx.app.ctx();
+    let spec = crate::domain::AgentSpec::parse("dev:be").unwrap();
+    let request = crate::services::launch::StartRequest { task: t.id, agents: vec![spec], ..Default::default() };
+    let name = fx.app.launcher(&ctx).start(ME, request).unwrap().remove(0).session.name;
+    let mut ui = fx.ui();
+    // Board (column of the stage), list and the task details, each with A.
+    let check = |ui: &mut Ui, column: usize, what: &str| {
+        ui.reload();
+        let board = format!("1 h h h h{}", " l".repeat(column));
+        for keys in [format!("{board} A"), "2 A".to_string(), format!("{board} enter A")] {
+            let effect = press(ui, &keys);
+            assert!(
+                matches!(&effect, Some(Effect::Attach(c)) if c.contains(&format!("={name}"))),
+                "{what}: {keys} gave {effect:?}, toast {:?}",
+                ui.toast.as_ref().map(|t| t.text.clone())
+            );
+            press(ui, "esc");
+        }
+    };
+    check(&mut ui, 2, "in progress, agent starting");
+
+    let submit = |fx: &Fx| {
+        agents::claim(&fx.app.ctx(), t.id, ClaimRequest { name: Some(name.clone()), ..Default::default() }).unwrap();
+        fx.evidence(&name);
+        agents::submit(&fx.app.ctx(), &name, "done").unwrap();
+    };
+    submit(&fx);
+    check(&mut ui, 3, "review, agent submitted");
+
+    crate::services::review::request_changes(&ctx, ME, t.id, "Again").unwrap();
+    check(&mut ui, 2, "in progress, agent stopped with its terminal open");
+
+    fx.clock.advance(chrono::Duration::seconds(60));
+    submit(&fx);
+    crate::services::review::approve(&ctx, &GitCli, ME, t.id, None, false).unwrap();
+    check(&mut ui, 4, "done, agent submitted");
+
+    // Once the terminal has ended there is nothing to attach to.
+    fx.shell.end_all();
+    ui.reload();
+    assert_eq!(press(&mut ui, "1 h h h h l l l l A"), None);
+    assert_eq!(toast(&ui), "No running agent here");
+}
+
+#[test]
+fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let ctx = fx.app.ctx();
+    let spec = crate::domain::AgentSpec::parse("dev:be").unwrap();
+    let request = crate::services::launch::StartRequest { task: t.id, agents: vec![spec], ..Default::default() };
+    let dev = fx.app.launcher(&ctx).start(ME, request).unwrap().remove(0).session.name;
+    let qa = agents::claim(&ctx, t.id, ClaimRequest { role: "qa".into(), ..Default::default() }).unwrap().name;
+    let priced = TokenCounts { input: 1_000_000, ..Default::default() };
+    agents::report_usage(&ctx, &dev, "claude-sonnet-5-5", priced, Some("m1")).unwrap();
+    let unpriced = TokenCounts { output: 500_000, ..Default::default() };
+    agents::report_usage(&ctx, &qa, "mystery-model", unpriced, Some("m2")).unwrap();
+    let price = crate::domain::usage::price_for(&fx.app.cfg.pricing, "claude-sonnet-5-5").unwrap().cost(&priced);
+    let cost = crate::domain::usage::format_cost(Some(price));
+
+    let mut ui = fx.ui();
+    press(&mut ui, "4");
+    let s = screen(&ui);
+    // Totals: every token, and the cost of the priced ones; an unpriced agent has no cost, not $0.
+    assert!(s.contains(&format!("Sessions · 2 · 1.50M tokens · {cost}")), "{s}");
+    let qa_row = s.lines().find(|l| l.contains(&qa)).unwrap();
+    assert!(qa_row.contains("500.0k") && qa_row.contains("—") && !qa_row.contains("$0.00"), "{qa_row}");
+
+    // Agents view: click selects, a second click attaches, like A.
+    let dev_row = ui.agent_rows().iter().position(|s| s.name == dev).unwrap();
+    press(&mut ui, "g g");
+    if dev_row == 0 {
+        press(&mut ui, "j");
+    } else {
+        press(&mut ui, "k");
+    }
+    assert_eq!(click(&mut ui, &dev), None, "the first click selects");
+    let attach = click(&mut ui, &dev);
+    assert!(matches!(&attach, Some(Effect::Attach(c)) if c.contains(&format!("={dev}"))), "{attach:?}");
+    // An agent without a terminal is explained, not attached.
+    assert_eq!(click(&mut ui, &qa), None);
+    assert_eq!(click(&mut ui, &qa), None);
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Text(t)) if t.lines.join(" ").contains("was not started by tms")),
+        "{:?}",
+        ui.dialog
+    );
+    press(&mut ui, "esc");
+
+    // Task details: the sidebar lists the agents and a click on one attaches to it.
+    press(&mut ui, "esc 1 h h h h l l enter");
+    let s = screen(&ui);
+    assert!(s.contains("Agents · 2") && s.contains("Usage · 1.50M tokens"), "{s}");
+    let attach = click(&mut ui, "dev@feat/t-1");
+    assert!(matches!(&attach, Some(Effect::Attach(c)) if c.contains(&format!("={dev}"))), "{attach:?}");
 }
 
 #[test]

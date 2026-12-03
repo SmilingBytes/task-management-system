@@ -6,7 +6,10 @@ use serde::Serialize;
 
 use super::template::shell_quote;
 use super::Ctx;
-use crate::domain::{AgentStack, Note, NoteKind, Project, SessionState, Stage, Task, TaskId};
+use crate::domain::{
+    AgentSpec, AgentStack, Dispatch, DispatchStatus, FeedbackAction, FeedbackTarget, Note, NoteKind, Project,
+    SessionState, Stage, Task, TaskId,
+};
 use crate::error::{Error, Result};
 use crate::ports::{Git, Shell};
 
@@ -303,10 +306,60 @@ pub fn approve(
 /// A person sends the work back. Feedback is mandatory; the agents that
 /// submitted become resumable and the task returns to In progress.
 pub fn request_changes(ctx: &Ctx, actor: &str, id: TaskId, feedback: &str) -> Result<Task> {
+    send_back(ctx, actor, id, feedback, Stage::InProgress, Vec::new()).map(|(t, _)| t)
+}
+
+/// Checks the agents chosen to act on feedback: sessions must belong to the
+/// task, new agents must fit its stack, and nobody is named twice.
+fn check_targets(ctx: &Ctx, task: &Task, targets: &[FeedbackTarget]) -> Result<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    for t in targets {
+        if t.action == FeedbackAction::New {
+            let spec = AgentSpec::parse(&t.agent)?;
+            if !task.stack.allows(spec.stack) {
+                return Err(Error::NotAllowed(format!(
+                    "{} is a {} task; it has no '{}' side to start an agent on",
+                    task.key(),
+                    task.stack,
+                    spec.stack
+                )));
+            }
+            continue;
+        }
+        let session = ctx.store.session(&t.agent)?;
+        if session.task_id != task.id {
+            return Err(Error::Invalid(format!("session '{}' does not belong to {}", t.agent, task.key())));
+        }
+        if !seen.insert(t.agent.as_str()) {
+            return Err(Error::Invalid(format!("session '{}' is chosen twice", t.agent)));
+        }
+    }
+    Ok(())
+}
+
+/// Sends the work back to `stage` (In progress, Ready or Backlog) with
+/// feedback. When agents are chosen, the choice is saved as a pending
+/// dispatch: In progress runs it right away (the caller does, with the
+/// launcher), Ready and Backlog keep it for a person or a script to run.
+pub fn send_back(
+    ctx: &Ctx,
+    actor: &str,
+    id: TaskId,
+    feedback: &str,
+    stage: Stage,
+    targets: Vec<FeedbackTarget>,
+) -> Result<(Task, Option<Dispatch>)> {
     let feedback = feedback.trim();
     if feedback.is_empty() {
         return Err(Error::invalid("say what needs to change: feedback is required"));
     }
+    if !matches!(stage, Stage::InProgress | Stage::Ready | Stage::Backlog) {
+        return Err(Error::Invalid(format!(
+            "send the task back to In progress, Ready or Backlog, not {}",
+            stage.label()
+        )));
+    }
+    check_targets(ctx, &ctx.store.task(id)?, &targets)?;
     ctx.store.tx(|s| {
         let mut task = s.task(id)?;
         if task.stage != Stage::Review {
@@ -317,7 +370,7 @@ pub fn request_changes(ctx: &Ctx, actor: &str, id: TaskId, feedback: &str) -> Re
             )));
         }
         let now = ctx.now();
-        s.add_note(&Note {
+        let note_id = s.add_note(&Note {
             id: 0,
             task_id: id,
             at: now,
@@ -328,20 +381,50 @@ pub fn request_changes(ctx: &Ctx, actor: &str, id: TaskId, feedback: &str) -> Re
         for mut session in s.sessions_for(id)?.into_iter().filter(|a| a.state == SessionState::Submitted) {
             session.state = SessionState::Stopped;
             session.note = Some("changes requested".to_string());
+            // The submitted work was not accepted: the next round starts from nothing.
+            session.progress = 0;
             s.update_session(&session)?;
         }
-        task.stage = Stage::InProgress;
+        task.stage = stage;
+        task.progress = 0;
         task.updated_at = now;
         s.update_task(&task)?;
         ctx.audit(Some(id), actor, "task.changes_requested", feedback.lines().next().unwrap_or_default())?;
-        ctx.audit(Some(id), actor, "task.moved", "review -> in-progress")?;
-        Ok(task)
+        ctx.audit(Some(id), actor, "task.moved", format!("review -> {stage}"))?;
+        if targets.is_empty() {
+            return Ok((task, None));
+        }
+        let mut d = Dispatch {
+            id: 0,
+            task_id: id,
+            note_id,
+            author: actor.to_string(),
+            created_at: now,
+            targets,
+            status: DispatchStatus::Pending,
+            finished_at: None,
+        };
+        d.id = s.insert_dispatch(&d)?;
+        let who: Vec<String> = d.targets.iter().map(|t| format!("{} {}", t.action, t.agent)).collect();
+        ctx.audit(Some(id), actor, "feedback.saved", format!("dispatch #{}: {}", d.id, who.join(", ")))?;
+        Ok((task, Some(d)))
     })
+}
+
+/// The task's latest dispatch that still has agents to reach.
+pub fn open_dispatch(ctx: &Ctx, id: TaskId) -> Result<Option<Dispatch>> {
+    Ok(ctx
+        .store
+        .dispatches(id)?
+        .into_iter()
+        .rev()
+        .find(|d| matches!(d.status, DispatchStatus::Pending | DispatchStatus::Failed)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::FeedbackAction::{New, Restart, Resume};
     use crate::domain::{EvidenceKind, Stack};
     use crate::infra::git::tests::{commit, repo};
     use crate::infra::git::GitCli;
@@ -596,5 +679,43 @@ mod tests {
         evidence(&w, &name);
         assert!(agents::submit(&w.ctx(), &name, "fixed").unwrap().in_review);
         assert_eq!(request_changes(&w.ctx(), ME, 99, "x").unwrap_err().exit_code(), 3);
+    }
+
+    #[test]
+    fn send_back_checks_the_stage_and_the_chosen_agents() {
+        let (w, _be, _fe) = world();
+        let t = task(&w, Stack::Backend);
+        let mine = submit(&w, t.id, AgentStack::Be);
+        let other = task(&w, Stack::Backend);
+        let theirs =
+            agents::claim(&w.ctx(), other.id, ClaimRequest { role: "qa".into(), ..Default::default() }).unwrap().name;
+        let back = |stage, targets: &[(FeedbackAction, &str)]| {
+            let targets = targets.iter().map(|(a, n)| FeedbackTarget::new(*a, n)).collect();
+            send_back(&w.ctx(), ME, t.id, "Fix it", stage, targets)
+        };
+        let err = |stage, targets: &[(FeedbackAction, &str)]| back(stage, targets).unwrap_err().to_string();
+        assert!(err(Stage::Done, &[]).contains("not Done"));
+        assert!(err(Stage::InProgress, &[(Resume, &theirs)]).contains("does not belong to T-1"));
+        assert!(err(Stage::InProgress, &[(Resume, &mine), (Restart, &mine)]).contains("chosen twice"));
+        assert!(err(Stage::InProgress, &[(New, "dev:fe")]).contains("no 'fe' side"));
+        assert!(err(Stage::InProgress, &[(New, "dev")]).contains("role:stack"));
+        assert_eq!(back(Stage::InProgress, &[(Resume, "ghost")]).unwrap_err().exit_code(), 3);
+        assert_eq!(w.store.task(t.id).unwrap().stage, Stage::Review, "nothing changed");
+        assert!(w.store.notes(t.id).unwrap().iter().all(|n| n.kind != NoteKind::Feedback));
+
+        let (sent, d) = back(Stage::Backlog, &[(Resume, &mine), (New, "qa:be#bugfix")]).unwrap();
+        let d = d.unwrap();
+        assert_eq!((sent.stage, d.status, d.targets.len()), (Stage::Backlog, DispatchStatus::Pending, 2));
+        let stopped = w.store.session(&mine).unwrap();
+        assert_eq!((stopped.state, stopped.progress), (SessionState::Stopped, 0), "submitted work was sent back");
+        assert_eq!(sent.progress, 0, "the task is not 100% done any more");
+        assert_eq!(w.store.dispatches(t.id).unwrap(), vec![d.clone()]);
+        assert_eq!(open_dispatch(&w.ctx(), t.id).unwrap(), Some(d));
+        assert!(w.kinds(t.id).contains(&"feedback.saved".to_string()));
+        // Without agents nothing is saved, as before.
+        let t2 = task(&w, Stack::Backend);
+        submit(&w, t2.id, AgentStack::Be);
+        assert_eq!(request_changes(&w.ctx(), ME, t2.id, "Again").unwrap().stage, Stage::InProgress);
+        assert!(w.store.dispatches(t2.id).unwrap().is_empty());
     }
 }

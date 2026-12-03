@@ -65,6 +65,10 @@ pub struct HostConfig {
     /// Adds a pane running {command} to the view session {session}.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_add: Option<String>,
+    /// Types {text} into the running session {session} and presses Enter;
+    /// how review feedback reaches an agent whose terminal is still open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send: Option<String>,
     #[serde(default)]
     pub install_hint: String,
     /// Characters to rewrite in session names the host cannot take verbatim.

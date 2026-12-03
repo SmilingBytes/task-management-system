@@ -43,6 +43,10 @@ default_prompt = "default"
 # `split_start` and `split_add` (optional, together) show several agents in
 # one window: tms starts a view session {session} whose first pane runs
 # {command} (an attach to one agent), then adds a pane per other agent.
+# `send` (optional) types {text} into a running agent's terminal; review
+# feedback reaches an agent that is still mid-work this way. Idle agents
+# (submitted or stopped) are resumed in their conversation with the feedback
+# as the prompt instead, since typed text cannot be confirmed.
 
 [hosts.tmux]
 bin = "tmux"
@@ -53,6 +57,7 @@ alive = "tmux has-session -t ={session}"
 stop = "tmux kill-session -t ={session}"
 split_start = "tmux new-session -d -s {session} -x 240 -y 60 {command}"
 split_add = "tmux split-window -h -t ={session}: {command} && tmux select-layout -t ={session}: even-horizontal"
+send = "tmux send-keys -t ={session}: -l {text} && sleep 0.3 && tmux send-keys -t ={session}: Enter"
 install_hint = "Arch: sudo pacman -S tmux · Debian/Ubuntu: sudo apt install tmux · macOS: brew install tmux"
 replace = { "." = "_", ":" = "_" }
 

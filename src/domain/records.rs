@@ -2,7 +2,7 @@
 //! trail, execution logs, evidence and notes.
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::task::TaskId;
 
@@ -106,6 +106,66 @@ pub struct Note {
     pub author: String,
     pub kind: NoteKind,
     pub body: String,
+}
+
+str_enum! {
+    /// What a feedback dispatch does with one agent.
+    pub enum FeedbackAction("feedback action") {
+        /// The agent's own conversation gets the feedback: typed into its
+        /// running terminal, or resumed with it when the terminal has ended.
+        Resume => "resume",
+        /// Ends the agent's terminal and starts it again under the same name
+        /// with a fresh conversation.
+        Restart => "restart",
+        /// Starts a new agent; `agent` is a spec `role:stack[:model][#prompt]`.
+        New => "new",
+    }
+}
+
+str_enum! {
+    /// Where a feedback dispatch stands.
+    pub enum DispatchStatus("dispatch status") {
+        /// Saved; waits to be run by hand (`tms feedback <task> --run`).
+        Pending => "pending",
+        /// Being delivered right now; a second run is refused.
+        Running => "running",
+        Done => "done",
+        /// Some agents were not reached. Running it again retries only those.
+        Failed => "failed",
+    }
+}
+
+/// One agent a piece of review feedback goes to, and how that went.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeedbackTarget {
+    pub action: FeedbackAction,
+    /// Session name, or an agent spec for [`FeedbackAction::New`].
+    pub agent: String,
+    #[serde(default)]
+    pub ok: bool,
+    /// What happened on the last attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+}
+
+impl FeedbackTarget {
+    pub fn new(action: FeedbackAction, agent: &str) -> Self {
+        FeedbackTarget { action, agent: agent.trim().to_string(), ok: false, outcome: None }
+    }
+}
+
+/// Review feedback and the agents chosen to act on it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Dispatch {
+    pub id: i64,
+    pub task_id: TaskId,
+    /// The feedback note.
+    pub note_id: i64,
+    pub author: String,
+    pub created_at: DateTime<Utc>,
+    pub targets: Vec<FeedbackTarget>,
+    pub status: DispatchStatus,
+    pub finished_at: Option<DateTime<Utc>>,
 }
 
 #[cfg(test)]

@@ -20,7 +20,8 @@ use crate::domain::project::{parse_meta, parse_worktrunk, worktrunk_label};
 use crate::domain::task::format_id;
 use crate::domain::AgentStatus;
 use crate::domain::{
-    AgentSpec, NoteKind, Priority, Project, Session, Stack, Stage, Task, TaskId, TaskType, UsageSummary,
+    AgentSpec, Dispatch, FeedbackAction, FeedbackTarget, NoteKind, Priority, Project, Session, Stack, Stage, Task,
+    TaskId, TaskType, UsageSummary,
 };
 use crate::error::{Error, Result};
 use crate::infra::store::TaskFilter;
@@ -29,6 +30,16 @@ use crate::services::projects::{ProjectInput, ProjectPatch};
 use crate::services::review::RepoDiff;
 use crate::services::tasks::{TaskDetail, TaskInput, TaskPatch};
 use crate::services::{human_actor, projects, review, tasks, usage};
+
+/// One line about a dispatch run, for a toast.
+fn dispatch_summary(d: &Dispatch) -> String {
+    let ok = d.targets.iter().filter(|t| t.ok).count();
+    let mut text = format!("feedback #{} {}: {ok}/{} agents reached", d.id, d.status, d.targets.len());
+    if let Some(e) = d.targets.iter().find(|t| !t.ok).and_then(|t| t.outcome.as_deref()) {
+        text.push_str(&format!(" ({e})"));
+    }
+    text
+}
 
 macro_rules! str_enum_local {
     ($name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
@@ -76,6 +87,8 @@ pub enum Hit {
     /// A row of the current view's list or table.
     Row(usize),
     Criterion(usize),
+    /// An agent in the task details sidebar, by position; a click attaches to it.
+    Agent(usize),
     /// A footer hint.
     Action(Action),
     /// Anywhere inside a dialog.
@@ -846,9 +859,18 @@ impl<'a> Ui<'a> {
                 };
                 let again = *row == r;
                 *row = r;
+                if again && self.in_agents() {
+                    // An agent's own "open" is its terminal, the same as A.
+                    let name = self.agent_rows().get(r).map(|s| s.name.clone())?;
+                    return self.session_chosen(&PickPurpose::Attach, &name);
+                }
                 if again {
                     self.open();
                 }
+            }
+            Hit::Agent(i) => {
+                let name = self.data.detail.as_ref().and_then(|d| d.agents.get(i)).map(|s| s.name.clone())?;
+                return self.session_chosen(&PickPurpose::Attach, &name);
             }
             Hit::Criterion(i) => {
                 let again = self.detail.as_ref().is_some_and(|d| d.criterion == i && d.tab == Tab::Overview);
@@ -1161,12 +1183,21 @@ impl<'a> Ui<'a> {
             Resume => {
                 if let Some(t) = self.selected_task() {
                     let app = self.app;
+                    let open = review::open_dispatch(&app.ctx(), t.id).ok().flatten();
                     match app.launcher(&app.ctx()).resumable(t.id) {
-                        Ok(list) if list.is_empty() => {
+                        Ok(list) if list.is_empty() && open.is_none() => {
                             self.say(format!("{} has no stopped or stale agent to resume", t.key()))
                         }
                         Ok(list) => {
-                            let mut items = vec![PickItem::new(format!("All {}", list.len()), "", "*")];
+                            let mut items = Vec::new();
+                            if let Some(d) = &open {
+                                let who = d.targets.iter().filter(|x| !x.ok).count();
+                                let label = format!("Saved review feedback #{} ({who} agents)", d.id);
+                                items.push(PickItem::new(label, d.status.as_str(), format!("feedback:{}", d.id)));
+                            }
+                            if !list.is_empty() {
+                                items.push(PickItem::new(format!("All {}", list.len()), "", "*"));
+                            }
                             items.extend(
                                 list.iter()
                                     .map(|s| PickItem::new(&s.name, s.note.clone().unwrap_or_default(), &s.name)),
@@ -1229,13 +1260,8 @@ impl<'a> Ui<'a> {
                     if t.stage != Stage::Review {
                         self.say(format!("{} is not in Review", t.key()));
                     } else {
-                        let field = Field::long("feedback", "Feedback", "").hint(
-                            "What needs to change? The agents see this when they resume. ctrl-e opens your editor.",
-                        );
-                        self.form(
-                            FormPurpose::Feedback(t.id),
-                            Form::new(&format!("Request changes on {}", t.key()), vec![field]),
-                        );
+                        let form = self.feedback_form(&t);
+                        self.form(FormPurpose::Feedback(t.id), form);
                     }
                 }
             }
@@ -1673,6 +1699,61 @@ impl<'a> Ui<'a> {
         form
     }
 
+    /// The request-changes dialog: feedback, where the task goes, and which
+    /// agents act on it (each earlier session, and optionally a new one).
+    fn feedback_form(&self, task: &Task) -> Form {
+        let stages = [Stage::InProgress, Stage::Ready, Stage::Backlog]
+            .iter()
+            .map(|s| (s.as_str().to_string(), s.label().to_string()))
+            .collect();
+        let mut fields = vec![
+            Field::long("feedback", "Feedback", "")
+                .hint("What needs to change? Every agent that works on it next gets this. ctrl-e opens your editor."),
+            Field::choice("stage", "Send to", stages, Stage::InProgress.as_str())
+                .hint("In progress starts the chosen agents now; Ready and Backlog only save the choice"),
+        ];
+        let now = self.app.ctx().now();
+        let mut seen = BTreeSet::new();
+        for s in self.sessions_of(task.id).into_iter().filter(|s| seen.insert(s.name.clone())) {
+            let options = vec![
+                ("skip".to_string(), "leave it".to_string()),
+                ("resume".to_string(), "resume with feedback".to_string()),
+                ("restart".to_string(), "restart fresh".to_string()),
+            ];
+            let label = format!("{} ({})", s.name, s.status(now, self.app.ctx().lease));
+            fields.push(Field::choice(&format!("agent.{}", s.name), &label, options, "skip").hint(
+                "resume keeps its conversation (typed into its terminal if open); restart ends it and starts over",
+            ));
+        }
+        let role = &self.app.cfg.agent.default_role;
+        let mut new = vec![(String::new(), "none".to_string())];
+        new.extend(task.stack.agent_stacks().iter().map(|s| (format!("{role}:{s}"), format!("{role} on {s}"))));
+        fields.push(
+            Field::choice("new", "New agent", new, "")
+                .hint("Starts a new agent with the default prompt and the feedback appended"),
+        );
+        let mut form = Form::new(&format!("Request changes on {}", task.key()), fields);
+        form.subtitle = Some((task.title.clone(), task.key()));
+        form
+    }
+
+    /// The agents a filled-in request-changes dialog chose.
+    fn feedback_targets(form: &Form) -> Result<Vec<FeedbackTarget>> {
+        let mut out = Vec::new();
+        for f in &form.fields {
+            if let Some(name) = f.key.strip_prefix("agent.") {
+                let v = f.value();
+                if v != "skip" {
+                    out.push(FeedbackTarget::new(v.parse()?, name));
+                }
+            }
+        }
+        if let Some(spec) = form.opt("new") {
+            out.push(FeedbackTarget::new(FeedbackAction::New, &spec));
+        }
+        Ok(out)
+    }
+
     fn start_rows(form: &Form) -> Vec<StartRow> {
         (0..)
             .take_while(|i| form.fields.iter().any(|f| f.key == format!("role.{i}")))
@@ -1689,6 +1770,16 @@ impl<'a> Ui<'a> {
         let now = ctx.now();
         let candidates: Vec<String> = if self.view == View::Agents && self.detail.is_none() {
             self.agent_rows().get(self.agent_row).map(|s| vec![s.name.clone()]).unwrap_or_default()
+        } else if purpose == PickPurpose::Attach {
+            // Any agent with an open terminal, in any stage: a submitted agent's terminal stays open.
+            let id = self.selected_task()?.id;
+            match self.app.launcher(&ctx).attachable(id) {
+                Ok(list) => list.into_iter().map(|s| s.name).collect(),
+                Err(e) => {
+                    self.fail(e);
+                    return None;
+                }
+            }
         } else {
             let id = self.selected_task()?.id;
             self.sessions_of(id).iter().filter(|s| s.is_live(now, ctx.lease)).map(|s| s.name.clone()).collect()
@@ -1727,14 +1818,14 @@ impl<'a> Ui<'a> {
     fn session_chosen(&mut self, purpose: &PickPurpose, name: &str) -> Option<Effect> {
         let app = self.app;
         if *purpose == PickPurpose::Attach && name == "*" {
-            let ctx = app.ctx();
             let id = self.selected_task_id()?;
-            let names: Vec<String> = self
-                .sessions_of(id)
-                .iter()
-                .filter(|s| s.is_live(ctx.now(), ctx.lease))
-                .map(|s| s.name.clone())
-                .collect();
+            let names = match app.launcher(&app.ctx()).attachable(id) {
+                Ok(list) => list.into_iter().map(|s| s.name).collect::<Vec<_>>(),
+                Err(e) => {
+                    self.fail(e);
+                    return None;
+                }
+            };
             return self.attach_many(&names);
         }
         if *purpose == PickPurpose::Attach {
@@ -1987,8 +2078,19 @@ impl<'a> Ui<'a> {
                 format!("Started {}", started.iter().map(|l| l.session.name.as_str()).collect::<Vec<_>>().join(", "))
             }
             FormPurpose::Feedback(id) => {
-                let t = review::request_changes(&ctx, &me, *id, &form.get("feedback"))?;
-                format!("Sent {} back to In progress", t.key())
+                let stage: Stage = form.get("stage").parse()?;
+                let targets = Ui::feedback_targets(form)?;
+                let (t, saved) = review::send_back(&ctx, &me, *id, &form.get("feedback"), stage, targets)?;
+                let head = format!("Sent {} back to {}", t.key(), t.stage.label());
+                match saved {
+                    None => head,
+                    Some(_) if stage != Stage::InProgress => format!("{head}; agents start when you resume it"),
+                    // The feedback is saved either way; a failed run stays on the dispatch for a retry.
+                    Some(d) => match app.launcher(&ctx).dispatch(&me, d.id) {
+                        Ok(d) => format!("{head} · {}", dispatch_summary(&d)),
+                        Err(e) => format!("{head}; feedback saved but not delivered: {e}"),
+                    },
+                }
             }
             FormPurpose::Block(id) => {
                 let t = tasks::set_blocked(&ctx, &me, *id, Some(&form.get("reason")))?;
@@ -2024,6 +2126,11 @@ impl<'a> Ui<'a> {
                 if let Some(action) = Action::from_name(value) {
                     return self.act(action);
                 }
+            }
+            PickPurpose::Resume(_) if value.starts_with("feedback:") => {
+                let d = value["feedback:".len()..].parse().unwrap_or_default();
+                let r = app.launcher(&app.ctx()).dispatch(&self.me, d);
+                self.change(r, dispatch_summary);
             }
             PickPurpose::Resume(id) => {
                 let names: Vec<String> = if value == "*" { Vec::new() } else { vec![value.to_string()] };

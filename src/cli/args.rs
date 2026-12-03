@@ -83,12 +83,33 @@ pub enum Command {
         #[arg(short, long)]
         message: Option<String>,
     },
-    /// Send a task in Review back with feedback
+    /// Send a task in Review back with feedback, optionally to chosen agents
     Reject {
         task: String,
         /// What needs to change
         #[arg(short, long)]
         message: String,
+        /// Stage to send it to: in-progress runs the chosen agents now; ready
+        /// and backlog save the choice for `tms feedback <task> --run`
+        #[arg(long, default_value = "in-progress")]
+        stage: String,
+        /// Earlier agent session to hand the feedback to, keeping its
+        /// conversation (typed into its terminal when that is still open); repeatable
+        #[arg(long, value_name = "SESSION")]
+        resume: Vec<String>,
+        /// Earlier agent session to restart with a fresh conversation; repeatable
+        #[arg(long, value_name = "SESSION")]
+        restart: Vec<String>,
+        /// New agent to start with the feedback, as role:stack[:model][#prompt]; repeatable
+        #[arg(long = "new", value_name = "ROLE:STACK[:MODEL][#PROMPT]")]
+        new_agents: Vec<String>,
+    },
+    /// Show review feedback dispatches of a task, or run the open one
+    Feedback {
+        task: String,
+        /// Deliver the saved feedback to the agents chosen for it
+        #[arg(long)]
+        run: bool,
     },
     /// Show the audit trail of a task
     Audit { task: String },

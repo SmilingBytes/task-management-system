@@ -173,7 +173,7 @@ Press `?` in any view for the full list. Every key can be rebound.
 tms project  add | edit | list | show
 tms task     add | edit | list | show | move | block | archive | criterion | note | branch
 tms run | resume | attach | stop | agents | hosts | prompts
-tms diff | approve | reject | audit | usage | brief
+tms diff | approve | reject | feedback | audit | usage | brief
 tms agent    next | claim | progress | log | decide | criterion | evidence | usage | submit | release
 tms config [--default | --keys | --icons]
 ```

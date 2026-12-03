@@ -442,8 +442,13 @@ fn agent_protocol_from_claim_to_merge() {
     assert_eq!(env.json(&["diff", "T-1"])[0]["commits"].as_array().unwrap().len(), 1);
 
     // Agents cannot approve: only a person's command does, and only from Review.
-    let rejected = env.ok(&["reject", "T-1", "-m", "Handle expired codes"]);
-    assert!(rejected.contains("back to In progress"), "{rejected}");
+    env.fails(&["reject", "T-1", "-m", "x", "--stage", "done"], 2);
+    env.fails(&["reject", "T-1", "-m", "x", "--new", "dev:fe"], 4);
+    let rejected = env.ok(&["reject", "T-1", "-m", "Handle expired codes", "--stage", "ready", "--resume", BE]);
+    assert!(rejected.contains("back to Ready") && rejected.contains("Nothing was started"), "{rejected}");
+    let saved = env.ok(&["feedback", "T-1"]);
+    assert!(saved.contains("Feedback #1 by human:ada") && saved.contains(&format!("waiting resume {BE}")), "{saved}");
+    assert_eq!(env.json(&["feedback", "T-1"])[0]["status"], "pending");
     env.fails(&["approve", "T-1"], 4);
     assert!(env.ok(&["task", "show", "T-1"]).contains("feedback · human:ada: Handle expired codes"));
 
