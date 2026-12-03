@@ -41,6 +41,10 @@ pub fn fit(s: &str, width: usize) -> String {
     out
 }
 
+fn is_agent_cell(key: &str) -> bool {
+    key.starts_with("role.") || key.starts_with("side.") || key.starts_with("model.")
+}
+
 /// A rectangle of at most `w` × `h` in the middle of `area`.
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let (w, h) = (w.min(area.width), h.min(area.height));
@@ -79,6 +83,10 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
     }
     p.footer(f, foot);
     if let Some(dialog) = &ui.dialog {
+        // Push the screen behind the dialog back so the dialog reads first.
+        for cell in f.buffer_mut().content.iter_mut() {
+            cell.set_fg(t.faint);
+        }
         match dialog {
             Dialog::Form { form, .. } => p.form(f, area, form),
             Dialog::Picker(picker) => p.picker(f, area, picker),
@@ -1196,82 +1204,211 @@ impl Painter<'_, '_> {
         inner
     }
 
+    /// `enter save · esc cancel` as key caps.
+    fn caps(&self, text: &str) -> Vec<Span<'static>> {
+        let t = &self.ui.theme;
+        let mut spans = Vec::new();
+        for part in text.split(" · ") {
+            let (key, label) = part.split_once(' ').unwrap_or((part, ""));
+            spans.push(Span::styled(format!(" {key} "), Style::new().bg(t.selection).fg(t.text)));
+            spans.push(Span::styled(format!("{label}   "), Style::new().fg(t.muted)));
+        }
+        spans
+    }
+
     fn keys_line(&self, f: &mut Frame, inner: Rect, text: &str) {
-        let line = Line::from(Span::styled(text.to_string(), Style::new().fg(self.ui.theme.faint)))
-            .alignment(Alignment::Right);
+        let line = Line::from(self.caps(text)).alignment(Alignment::Right);
         f.render_widget(line, Rect { y: inner.y + inner.height.saturating_sub(1), height: 1, ..inner });
     }
 
     fn form(&self, f: &mut Frame, area: Rect, form: &Form) {
         let t = &self.ui.theme;
-        let label_width = form.fields.iter().map(|x| x.label.width()).max().unwrap_or(0);
-        let width = 76.min(area.width.saturating_sub(4));
+        let table = form.fields.iter().any(|x| x.key == "role.0");
+        let plain: Vec<(usize, &super::form::Field)> =
+            form.fields.iter().enumerate().filter(|(_, x)| !is_agent_cell(&x.key)).collect();
+        let label_width = plain.iter().map(|(_, x)| x.label.width()).max().unwrap_or(0);
+        let width = (if table { 92 } else { 76 }).min(area.width.saturating_sub(4));
         let message_color = if form.error.is_some() { t.red } else { t.muted };
         let message = form.error.clone().or_else(|| form.focused().map(|field| field.hint.clone())).unwrap_or_default();
-        // Room for the hint or error under the fields: two to six wrapped rows.
         let wrap = (width as usize).saturating_sub(4).max(1);
-        let message_rows = message.lines().map(|l| l.width().max(1).div_ceil(wrap)).sum::<usize>().clamp(2, 6) as u16;
-        let visible = (form.fields.len() as u16).min(area.height.saturating_sub(message_rows + 7)).max(1);
-        let inner = self.popup(f, area, &form.title, width, visible + message_rows + 5);
-        let value_width = (inner.width as usize).saturating_sub(label_width + 5);
-        let gap = "  ";
-        let first = form.focus.saturating_sub(visible as usize - 1);
-        for (row, (i, field)) in form.fields.iter().enumerate().skip(first).take(visible as usize).enumerate() {
-            let focused = i == form.focus;
-            let y = inner.y + row as u16;
-            let label_style = Style::new().fg(if focused { t.accent } else { t.muted });
-            let mut spans = vec![Span::styled(format!("{:>label_width$}  ", field.label), label_style)];
-            let shown = field.display();
+        let message_rows = message.lines().map(|l| l.width().max(1).div_ceil(wrap)).sum::<usize>().clamp(1, 4) as u16;
+        let agents = if table {
+            (0..).take_while(|i| form.fields.iter().any(|x| x.key == format!("role.{i}"))).count()
+        } else {
+            0
+        };
+        let head_rows: u16 = if form.subtitle.is_some() { 2 } else { 0 };
+        let table_rows: u16 = if table { agents as u16 + 2 } else { 0 };
+        let room = area.height.saturating_sub(message_rows + head_rows + table_rows + 8);
+        let visible = (plain.len() as u16).min(room).max(1);
+        let inner = self.popup(f, area, &form.title, width, head_rows + visible + table_rows + message_rows + 5);
+        let mut y = inner.y;
+        let row_rect = |y: u16| Rect { y, height: 1, ..inner };
+
+        if let Some((name, facts)) = &form.subtitle {
+            let line = Line::from(vec![
+                Span::styled(fit(name, inner.width as usize / 2), Style::new().fg(t.text).add_modifier(Modifier::BOLD)),
+                Span::styled(format!("   {facts}"), Style::new().fg(t.muted)),
+            ]);
+            f.render_widget(line, row_rect(y));
+            y += 2;
+        }
+
+        // Label and value rows.
+        let focus_pos = plain.iter().position(|(i, _)| *i == form.focus).unwrap_or(0);
+        let first = focus_pos.saturating_sub(visible as usize - 1);
+        let value_width = (inner.width as usize).saturating_sub(label_width + 6);
+        for (row, (i, field)) in plain.iter().skip(first).take(visible as usize).enumerate() {
+            let focused = *i == form.focus;
+            let ry = y + row as u16;
+            let mut spans = vec![Span::styled(
+                format!(" {:<label_width$}  ", field.label),
+                Style::new().fg(if focused { t.text } else { t.muted }),
+            )];
             match &field.kind {
                 FieldKind::Choice { options, .. } => {
-                    let arrows = focused && options.len() > 1;
-                    spans.push(Span::styled(if arrows { "‹ " } else { "  " }, Style::new().fg(t.faint)));
-                    spans.push(Span::styled(
-                        fit(&shown, value_width.saturating_sub(4)),
-                        Style::new().fg(if focused { t.text } else { t.muted }).add_modifier(if focused {
-                            Modifier::BOLD
-                        } else {
-                            Modifier::empty()
-                        }),
-                    ));
-                    spans.push(Span::styled(if arrows { " ›" } else { "" }, Style::new().fg(t.faint)));
+                    let shown = fit(&field.display(), value_width.saturating_sub(4));
+                    if focused && options.len() > 1 {
+                        spans.push(Span::styled(
+                            format!("‹ {shown} ›"),
+                            Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
+                        ));
+                    } else {
+                        spans.push(Span::styled(shown, Style::new().fg(t.text)));
+                        if options.len() > 1 {
+                            spans.push(Span::styled(" ▾", Style::new().fg(t.faint)));
+                        }
+                    }
                 }
                 FieldKind::Text { input, .. } => {
-                    // Keep the cursor in view: show the tail when the text is too long.
-                    let chars: Vec<char> = shown.chars().collect();
-                    let cursor = if focused {
-                        input
-                            .value()
-                            .chars()
-                            .take(input.cursor())
-                            .collect::<String>()
-                            .replace('\n', " ⏎ ")
-                            .chars()
-                            .count()
+                    let (piece, col) = self.text_window(field, input, focused, value_width);
+                    if piece.is_empty() && !focused {
+                        spans.push(Span::styled("-", Style::new().fg(t.faint)));
                     } else {
-                        0
-                    };
-                    let start = cursor.saturating_sub(value_width.saturating_sub(3));
-                    let piece: String = chars.iter().skip(start).collect();
-                    let piece = fit(&piece, value_width.saturating_sub(2));
-                    let style = Style::new().fg(t.text).bg(if focused { t.selection } else { t.panel });
-                    spans.push(Span::raw(gap));
-                    spans.push(Span::styled(format!("{piece:<w$}", w = value_width.saturating_sub(2)), style));
+                        spans.push(Span::styled(piece, Style::new().fg(t.text)));
+                    }
                     if focused {
-                        let before: String = chars.iter().skip(start).take(cursor - start).collect();
-                        f.set_cursor_position(Position::new(inner.x + (label_width + 4 + before.width()) as u16, y));
+                        f.set_cursor_position(Position::new(inner.x + (label_width + 3 + col) as u16, ry));
                     }
                 }
             }
-            f.render_widget(Line::from(spans), Rect { y, height: 1, ..inner });
+            let bg = if focused { t.selection } else { t.panel };
+            f.render_widget(Paragraph::new(Line::from(spans)).style(Style::new().bg(bg)), row_rect(ry));
         }
-        let below = Rect {
-            y: inner.y + visible + 1,
-            height: message_rows.min(inner.height.saturating_sub(visible + 2)),
-            ..inner
-        };
-        f.render_widget(Paragraph::new(message).wrap(Wrap { trim: true }).style(Style::new().fg(message_color)), below);
+        y += visible;
+
+        // Agents as one table: role, side, model and the session name that follows.
+        if table {
+            y += 1;
+            let cols = [4u16, 14, 8, 16];
+            let head = Line::from(Span::styled(
+                format!(
+                    " {:<c0$}{:<c1$}{:<c2$}{:<c3$}SESSION NAME",
+                    "#",
+                    "ROLE",
+                    "SIDE",
+                    "MODEL",
+                    c0 = cols[0] as usize,
+                    c1 = cols[1] as usize,
+                    c2 = cols[2] as usize,
+                    c3 = cols[3] as usize
+                ),
+                Style::new().fg(t.faint).add_modifier(Modifier::BOLD),
+            ));
+            f.render_widget(head, row_rect(y));
+            y += 1;
+            let branch = form.branch.clone().unwrap_or_default();
+            for n in 0..agents {
+                let ry = y + n as u16;
+                let mut x = inner.x + 1;
+                let current = form.focused().map(|x| x.key.clone()).unwrap_or_default();
+                f.render_widget(
+                    Span::styled(format!("{}", n + 1), Style::new().fg(t.muted)),
+                    Rect { x, width: cols[0], ..row_rect(ry) },
+                );
+                x += cols[0];
+                for (k, key) in ["role", "side", "model"].iter().enumerate() {
+                    let id = format!("{key}.{n}");
+                    let Some(field) = form.fields.iter().find(|x| x.key == id) else { continue };
+                    let focused = current == id;
+                    let w = cols[k + 1] - 1;
+                    let cell = Rect { x, width: w, ..row_rect(ry) };
+                    let style = Style::new().fg(t.text).bg(if focused { t.selection } else { t.panel });
+                    match &field.kind {
+                        FieldKind::Choice { options, .. } => {
+                            let mark = if options.len() > 1 { " ▾" } else { "" };
+                            let text = if focused && options.len() > 1 {
+                                format!("‹ {} ›", field.display())
+                            } else {
+                                format!("{}{mark}", field.display())
+                            };
+                            f.render_widget(
+                                Paragraph::new(format!(" {}", fit(&text, w as usize - 1))).style(style),
+                                cell,
+                            );
+                        }
+                        FieldKind::Text { input, .. } => {
+                            let (piece, col) = self.text_window(field, input, focused, w as usize - 2);
+                            if piece.is_empty() && !focused && *key == "model" {
+                                let hint = Span::styled(" default", Style::new().fg(t.faint).bg(t.panel));
+                                f.render_widget(Paragraph::new(Line::from(hint)).style(style), cell);
+                            } else {
+                                f.render_widget(Paragraph::new(format!(" {piece}")).style(style), cell);
+                            }
+                            if focused {
+                                f.set_cursor_position(Position::new(x + 1 + col as u16, ry));
+                            }
+                        }
+                    }
+                    x += cols[k + 1];
+                }
+                let role = form.get(&format!("role.{n}"));
+                let side = form.get(&format!("side.{n}"));
+                let name = format!("{role}@{branch}-{side}");
+                let room = (inner.x + inner.width).saturating_sub(x) as usize;
+                f.render_widget(
+                    Span::styled(fit(&name, room), Style::new().fg(t.cyan)),
+                    Rect { x, width: room as u16, ..row_rect(ry) },
+                );
+            }
+            y += agents as u16;
+        }
+
+        let below = Rect { y: y + 1, height: message_rows.min(inner.height.saturating_sub(y - inner.y + 2)), ..inner };
+        f.render_widget(
+            Paragraph::new(format!(" {message}")).wrap(Wrap { trim: true }).style(Style::new().fg(message_color)),
+            below,
+        );
+
+        // Bottom line: the primary button on the left, key caps on the right.
+        let last = inner.y + inner.height.saturating_sub(1);
+        if let Some(label) = &form.button {
+            let btn =
+                Span::styled(format!(" {label} "), Style::new().bg(t.accent).fg(t.bg).add_modifier(Modifier::BOLD));
+            f.render_widget(Line::from(vec![Span::raw(" "), btn]), Rect { y: last, height: 1, ..inner });
+        }
         self.keys_line(f, inner, &form.footer);
+    }
+
+    /// The visible slice of a text field and the cursor column inside it.
+    fn text_window(
+        &self,
+        field: &super::form::Field,
+        input: &super::form::TextInput,
+        focused: bool,
+        width: usize,
+    ) -> (String, usize) {
+        let shown = field.display();
+        let chars: Vec<char> = shown.chars().collect();
+        let cursor = if focused {
+            input.value().chars().take(input.cursor()).collect::<String>().replace('\n', " ⏎ ").chars().count()
+        } else {
+            0
+        };
+        let start = cursor.saturating_sub(width.saturating_sub(1));
+        let piece = fit(&chars.iter().skip(start).collect::<String>(), width);
+        let before: String = chars.iter().skip(start).take(cursor - start).collect();
+        (piece, before.width())
     }
 
     fn picker(&self, f: &mut Frame, area: Rect, p: &Picker) {

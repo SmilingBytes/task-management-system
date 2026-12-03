@@ -36,6 +36,8 @@ tms approve T-1 --merge                      # after review
 
 ## TUI
 
+The look follows one rule: colour marks state, not decoration. Tasks are rounded cards, and the selected card is the only one with an accent border. A stage dot, a progress bar and the agent state are the only coloured parts of a card. A card says what is going on: a bar and the running agents, `ready to start`, `paused` when its agents stopped, or the reason it is blocked. The header shows running and paused counts and overall progress. Views are pill tabs, and every hint is a key cap.
+
 | Task | Start agents |
 |---|---|
 | ![Task](docs/screenshots/detail.png) | ![Start agents](docs/screenshots/start.png) |
@@ -94,6 +96,13 @@ tms config [--default | --keys | --icons]
 - **Pricing**: US dollars per million tokens per model; estimates, not your invoice.
 
 ## Development
+
+The README screenshots are rendered from the real UI, not drawn by hand:
+
+```sh
+TMS_SHOTS=/tmp/shots cargo test --lib shots -- --ignored
+python3 docs/render_shots.py /tmp/shots docs/screenshots   # needs Pillow and JetBrains Mono
+```
 
 ```sh
 cargo fmt --check && cargo clippy --all-targets -- -D warnings
