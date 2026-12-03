@@ -42,8 +42,10 @@ fn import_transcript(ctx: &Ctx, root: &Path, id: TaskId, session: &str, conversa
 /// Tokens and estimated cost of one task, per agent session and model.
 pub fn summary(ctx: &Ctx, pricing: &BTreeMap<String, Price>, id: TaskId) -> Result<UsageSummary> {
     ctx.store.task(id)?;
-    let totals = ctx.store.usage_totals(Some(id))?.into_iter().map(|(_, s, m, t)| (s, m, t)).collect();
-    Ok(UsageSummary::build(totals, pricing))
+    let rows =
+        |all: Vec<(TaskId, String, String, TokenCounts)>| all.into_iter().map(|(_, s, m, t)| (s, m, t)).collect();
+    let summary = UsageSummary::build(rows(ctx.store.usage_totals(Some(id))?), pricing);
+    Ok(summary.with_context(rows(ctx.store.usage_latest(Some(id))?), pricing))
 }
 
 /// Tokens and estimated cost of every task that has usage.
@@ -52,7 +54,17 @@ pub fn by_task(ctx: &Ctx, pricing: &BTreeMap<String, Price>) -> Result<BTreeMap<
     for (task, session, model, tokens) in ctx.store.usage_totals(None)? {
         grouped.entry(task).or_default().push((session, model, tokens));
     }
-    Ok(grouped.into_iter().map(|(id, totals)| (id, UsageSummary::build(totals, pricing))).collect())
+    let mut latest: BTreeMap<TaskId, Vec<(String, String, TokenCounts)>> = BTreeMap::new();
+    for (task, session, model, tokens) in ctx.store.usage_latest(None)? {
+        latest.entry(task).or_default().push((session, model, tokens));
+    }
+    Ok(grouped
+        .into_iter()
+        .map(|(id, totals)| {
+            let summary = UsageSummary::build(totals, pricing);
+            (id, summary.with_context(latest.remove(&id).unwrap_or_default(), pricing))
+        })
+        .collect())
 }
 
 #[cfg(test)]

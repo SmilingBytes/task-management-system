@@ -970,23 +970,33 @@ impl Store {
              FROM usage WHERE (?1 IS NULL OR task_id=?1)
              GROUP BY task_id, session, model ORDER BY task_id, min(id)",
         )?;
-        let rows = stmt.query_map([task_id], |r| {
-            let n = |i: usize| -> rusqlite::Result<u64> { Ok(r.get::<_, i64>(i)?.max(0) as u64) };
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                TokenCounts {
-                    input: n(3)?,
-                    output: n(4)?,
-                    cache_write: n(5)?,
-                    cache_read: n(6)?,
-                    cache_write_1h: n(7)?,
-                },
-            ))
-        })?;
+        let rows = stmt.query_map([task_id], usage_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
+
+    /// The latest response of each session as `(task, session, model, tokens)`,
+    /// for one task or for all.
+    pub fn usage_latest(&self, task_id: Option<TaskId>) -> Result<Vec<(TaskId, String, String, TokenCounts)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT task_id, session, model, input, output, cache_write, cache_read, cache_write_1h
+             FROM usage u WHERE (?1 IS NULL OR task_id=?1)
+               AND id = (SELECT id FROM usage v WHERE v.session=u.session ORDER BY at DESC, id DESC LIMIT 1)
+             ORDER BY task_id, id",
+        )?;
+        let rows = stmt.query_map([task_id], usage_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/// Reads `(task, session, model, input, output, cache_write, cache_read, cache_write_1h)`.
+fn usage_row(r: &Row) -> rusqlite::Result<(TaskId, String, String, TokenCounts)> {
+    let n = |i: usize| -> rusqlite::Result<u64> { Ok(r.get::<_, i64>(i)?.max(0) as u64) };
+    Ok((
+        r.get(0)?,
+        r.get(1)?,
+        r.get(2)?,
+        TokenCounts { input: n(3)?, output: n(4)?, cache_write: n(5)?, cache_read: n(6)?, cache_write_1h: n(7)? },
+    ))
 }
 
 fn is_unique_violation(e: &rusqlite::Error) -> bool {
@@ -1286,6 +1296,18 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(s.usage_totals(None).unwrap().len(), 4);
+
+        // Latest per session: the newest time wins, then the later insert; a re-recorded message keeps its place.
+        s.upsert_usage(tid, "b", "m1", "old", &t(5, 0, 0, 0), t0() - chrono::Duration::seconds(1)).unwrap();
+        let latest = s.usage_latest(Some(tid)).unwrap();
+        assert_eq!(
+            latest,
+            vec![
+                (tid, "a".to_string(), "m2".to_string(), t(7, 0, 0, 0)),
+                (tid, "b".to_string(), "m1".to_string(), t(100, 0, 0, 0)),
+            ]
+        );
+        assert_eq!(s.usage_latest(None).unwrap().len(), 3);
     }
 
     #[test]
