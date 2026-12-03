@@ -1772,7 +1772,7 @@ fn config_view_validates_and_saves_settings_and_templates() {
         press(&mut ui, "6");
         assert_eq!(ui.view, View::Config);
         let s = screen(&ui);
-        for part in [" Config ", "Configuration", "GROUP", "time.timezone", "UTC", "now 2026-01-01 00:00"] {
+        for part in [" Config ", "Configuration", "─ time 3 ─", "timezone", "UTC", "now 2026-01-01 00:00"] {
             assert!(s.contains(part), "config view lacks {part:?}:\n{s}");
         }
         // h and l jump between categories.
@@ -1783,6 +1783,7 @@ fn config_view_validates_and_saves_settings_and_templates() {
         }
         press(&mut ui, "h");
         assert_eq!(group(&ui), "pricing");
+        assert!(screen(&ui).contains("─ pricing"), "the selected category scrolls into view");
         assert!(screen(&ui).contains("pricing") && screen(&ui).contains("USD per million"), "{}", screen(&ui));
         press(&mut ui, "h h h");
         assert!(screen(&ui).contains("prompts.bugfix") || ui.config_rows().iter().any(|r| r.key == "prompts.bugfix"));
