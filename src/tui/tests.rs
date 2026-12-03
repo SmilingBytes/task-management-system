@@ -990,7 +990,8 @@ fn agents_show_how_full_their_context_is() {
     let first = TokenCounts { input: 150_000, ..Default::default() };
     agents::report_usage(&ctx, &dev, "claude-sonnet-5-5", first, Some("m1")).unwrap();
     // Only the latest response counts, and its output is not part of the context.
-    let latest = TokenCounts { input: 10_000, cache_read: 40_000, output: 9_999, ..Default::default() };
+    // Sonnet 5.5 has a 1M window, as in Claude Code: 250k of prompt is 25%.
+    let latest = TokenCounts { input: 10_000, cache_read: 240_000, output: 9_999, ..Default::default() };
     agents::report_usage(&ctx, &dev, "claude-sonnet-5-5", latest, Some("m2")).unwrap();
 
     let mut ui = fx.ui();
