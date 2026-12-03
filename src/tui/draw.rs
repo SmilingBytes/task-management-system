@@ -1694,12 +1694,9 @@ impl Painter<'_, '_> {
                 per_session.push((r.session.clone(), n, c));
             }
         }
-        if !per_session.is_empty() {
-            let text: Vec<String> = per_session
-                .iter()
-                .map(|(n, tok, c)| format!("{} {} tok {}", short_name(n), format_tokens(*tok), format_cost(*c)))
-                .collect();
-            usage.push(Line::from(Span::styled(fit(&text.join(" · "), width), Style::new().fg(t.muted))));
+        for (n, tok, c) in &per_session {
+            let text = format!("{} · {} tok · {}", short_name(n), format_tokens(*tok), format_cost(*c));
+            usage.push(Line::from(Span::styled(fit(&text, width), Style::new().fg(t.muted))));
         }
         if !summary.unpriced.is_empty() {
             usage.push(Line::from(Span::styled(

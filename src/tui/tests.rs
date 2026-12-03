@@ -634,7 +634,7 @@ fn detail_view_tabs_criteria_and_notes() {
         "Agents · 1",
         "dev·be",
         "Usage · 485.4k tokens · $0.15 est.",
-        "dev·be 485.4k tok $0.15",
+        "dev·be · 485.4k tok · $0.15",
         "cache read",
         "450.0k",
         "$0.15",
@@ -1005,6 +1005,10 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     press(&mut ui, "esc 1 h h h h l l enter");
     let s = screen(&ui);
     assert!(s.contains("Agents · 2") && s.contains("Usage · 1.50M tokens"), "{s}");
+    // One line per agent: name · tokens · cost.
+    let dev_usage = s.lines().find(|l| l.contains("1.00M tok · $")).unwrap_or_else(|| panic!("{s}"));
+    assert!(!dev_usage.contains("500.0k"), "{dev_usage}");
+    assert!(s.lines().any(|l| l.contains("500.0k tok · —") && !l.contains("1.00M")), "{s}");
     let attach = click(&mut ui, "dev@feat/t-1");
     assert!(matches!(&attach, Some(Effect::Attach(c)) if c.contains(&format!("={dev}"))), "{attach:?}");
 }
