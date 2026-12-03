@@ -1959,7 +1959,7 @@ impl Painter<'_, '_> {
         let t = &self.ui.theme;
         let table = form.fields.iter().any(|x| x.key == "role.0");
         let plain: Vec<(usize, &super::form::Field)> =
-            form.fields.iter().enumerate().filter(|(_, x)| !(table && is_agent_cell(&x.key))).collect();
+            form.fields.iter().enumerate().filter(|(_, x)| !x.hidden && !(table && is_agent_cell(&x.key))).collect();
         let label_width = plain.iter().map(|(_, x)| x.label.width()).max().unwrap_or(0);
         let width = (if table { 112 } else { 76 }).min(area.width.saturating_sub(4));
         let message_color = if form.error.is_some() { t.red } else { t.muted };

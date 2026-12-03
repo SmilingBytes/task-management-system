@@ -494,7 +494,8 @@ fn task_form_creates_and_edits_tasks() {
     type_text(&mut ui, "opus");
     press(&mut ui, "tab");
     type_text(&mut ui, "https://tracker/W-1");
-    press(&mut ui, "tab tab");
+    // branch, then the rewrite switch, which stays off
+    press(&mut ui, "tab tab tab");
     type_text(&mut ui, "Customers keep a list");
     // The long fields open in the editor with ctrl-e.
     press(&mut ui, "tab");
@@ -1901,7 +1902,8 @@ fn config_view_validates_and_saves_settings_and_templates() {
         }
         // h and l jump between categories.
         let group = |ui: &Ui| ui.config_rows()[ui.config_row].group;
-        for g in ["time", "agent", "hosts", "runners", "keys", "icons", "prompts", "pricing", "file", "file"] {
+        for g in ["time", "agent", "rewrite", "hosts", "runners", "keys", "icons", "prompts", "pricing", "file", "file"]
+        {
             press(&mut ui, "l");
             assert_eq!(group(&ui), g);
         }
@@ -1986,4 +1988,68 @@ fn timestamps_follow_the_configured_zone_and_format() {
     // Created at 2026-01-01 00:00 UTC: the evening before in New York.
     let s = screen(&ui);
     assert!(s.contains("31/12/2025 7:00 PM"), "{s}");
+}
+
+#[test]
+fn rewrite_mode_has_the_agent_write_the_sections_and_creates_the_task() {
+    const ANSWER: &str = "# Goal\nCustomers keep a wishlist.\n\n# Description\nA heart on each product.\n\n# Constraints\nLists are private.\n\n# Definition of Done\nShipped.\n\n# Acceptance Criteria\n- [ ] Hearted items are listed\n- Others cannot see the list\n";
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    press(&mut ui, "n");
+    type_text(&mut ui, "Wishlist");
+    // type, stack, priority, start in, model, link, branch, rewrite
+    press(&mut ui, "tab tab tab tab tab tab tab tab l");
+    let s = screen(&ui);
+    assert!(s.contains("task in your words") && !s.contains("acceptance criteria") && !s.contains("goal"), "{s}");
+    press(&mut ui, "h");
+    assert!(screen(&ui).contains("acceptance criteria") && !screen(&ui).contains("task in your words"), "off again");
+    press(&mut ui, "l enter");
+    assert!(form_error(&ui).contains("Write what the task is about"), "{}", form_error(&ui));
+    press(&mut ui, "tab");
+    assert_eq!(press(&mut ui, "ctrl-e"), Some(Effect::Editor(String::new())));
+    ui.editor_done("customers keep a wishlist\nit must be private\n");
+    assert!(screen(&ui).contains("it must be private"), "the editor's text is in the field");
+
+    // A failing agent or an incomplete answer creates nothing and keeps what was written.
+    fx.shell.answer(1, "", "rate limited");
+    assert_eq!(press(&mut ui, "enter"), Some(Effect::Rewrite));
+    ui.rewrite_task();
+    assert!(form_error(&ui).contains("rate limited"), "{}", form_error(&ui));
+    fx.shell.answer(0, "# Goal\nonly this", "");
+    ui.rewrite_task();
+    assert!(form_error(&ui).contains("no Description"), "{}", form_error(&ui));
+    assert!(screen(&ui).contains("it must be private"));
+    assert!(tasks::detail(&fx.app.ctx(), 4).is_err());
+
+    fx.shell.answer(0, ANSWER, "");
+    ui.rewrite_task();
+    assert_eq!(toast(&ui), "Created T-4");
+    assert!(ui.dialog.is_none());
+    let ran = fx.shell.lines().into_iter().filter(|l| l.starts_with("claude -p --model sonnet")).collect::<Vec<_>>();
+    assert_eq!(ran.len(), 3);
+    assert!(ran[2].contains("customers keep a wishlist\nit must be private"), "{}", ran[2]);
+    let d = tasks::detail(&fx.app.ctx(), 4).unwrap();
+    assert_eq!((d.task.title.as_str(), d.task.goal.as_str()), ("Wishlist", "Customers keep a wishlist."));
+    assert_eq!(
+        (d.task.description.as_str(), d.task.constraints.as_str()),
+        ("A heart on each product.", "Lists are private.")
+    );
+    assert_eq!(d.task.definition_of_done, "Shipped.");
+    let criteria: Vec<&str> = d.criteria.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(criteria, vec!["Hearted items are listed", "Others cannot see the list"]);
+    // A repeated submit after the form closed creates nothing more.
+    ui.rewrite_task();
+    assert!(tasks::detail(&fx.app.ctx(), 5).is_err());
+
+    // When the task cannot be created, the sections the agent wrote are shown to fix.
+    press(&mut ui, "n");
+    type_text(&mut ui, "Again");
+    press(&mut ui, "tab tab tab tab tab tab tab");
+    type_text(&mut ui, "a..b");
+    press(&mut ui, "tab l tab");
+    type_text(&mut ui, "again");
+    ui.rewrite_task();
+    assert!(form_error(&ui).starts_with("Rewritten but not created: branch name"), "{}", form_error(&ui));
+    let s = screen(&ui);
+    assert!(s.contains("Customers keep a wishlist.") && !s.contains("task in your words"), "{s}");
 }

@@ -24,6 +24,38 @@ default_runner = "claude"
 # Entry of [prompts] a newly started agent gets unless another is picked.
 default_prompt = "default"
 
+# The agent that rewrites a task written in plain words ("Rewrite task
+# details" in the new-task form) into Goal, Description, Constraints,
+# Definition of Done and Acceptance Criteria. It runs the runner's `print`
+# command once and reads the answer from its output.
+[rewrite]
+runner = "claude"
+# Empty: the runner's own default.
+model = "sonnet"
+# {request} is what was written in the form.
+prompt = """
+Rewrite the task request below into structured task details for a software task tracker.
+
+Answer with exactly these five Markdown sections, in this order, and nothing before or after them:
+
+# Goal
+# Description
+# Constraints
+# Definition of Done
+# Acceptance Criteria
+
+Rules:
+- Keep the original intent, technical requirements, constraints and expected behaviour.
+- Do not invent requirements or implementation details. Make an assumption only when it is safe, and say it is one; otherwise state the open question instead of filling it in.
+- Every section must have content. When the request says nothing for a section, write what is known and name what is missing.
+- Acceptance Criteria: one testable criterion per line, as a "- " list, no nesting.
+- Do not use tools or read files; answer from the request alone.
+
+Task request:
+
+{request}
+"""
+
 # How dates and times are shown everywhere. Times are stored in UTC; these
 # only change how they are displayed.
 [time]
@@ -117,6 +149,8 @@ models = ["sonnet", "opus", "haiku", "fable"]
 start = "claude [--model {model}] --session-id {conversation} --name {session} {prompt}"
 resume = "claude --resume {conversation} {prompt}"
 # Reads token usage from Claude Code's own transcripts.
+# One-shot answer on stdout, used to rewrite task details.
+print = "claude -p [--model {model}] {prompt}"
 usage = "claude-transcript"
 transcripts = "~/.claude/projects"
 install_hint = "npm install -g @anthropic-ai/claude-code"

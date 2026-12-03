@@ -77,6 +77,7 @@ pub const TABLE: &[(&str, &str, &str, &str)] = &[
     // Configuration categories (agent uses the agent icon above).
     ("ui", "\u{f1fc}", "◐", "%"),
     ("time", "\u{f017}", "◷", "@"),
+    ("rewrite", "\u{f0d0}", "✦", "+"),
     ("hosts", "\u{f120}", "▭", "#"),
     ("runners", "\u{f135}", "➤", ">"),
     ("keys", "\u{f11c}", "⊞", "k"),

@@ -267,6 +267,7 @@ You are {session}. The team on {task}: {agents}.
 Agree the API shape with {@dev-fe} before you write the endpoint.
 ```
 - **Inline prompts:** short ones can go in the config as `[prompts] name = "..."`.
+- **Rewrite task details:** in the new-task form, switch *Rewrite task details* on and write the task in your own words (`ctrl-e` opens `$EDITOR`). `enter` runs the `[rewrite]` agent once (its runner's `print` command, `claude -p` by default) and creates the task from the Goal, Description, Constraints, Definition of Done and Acceptance Criteria it writes. A failed or incomplete answer creates nothing and keeps your text. Set `rewrite.runner`, `rewrite.model` and `rewrite.prompt` (`{request}` is your text) in the Configuration view or with `tms config set`.
 - **Resumed agents** that keep their conversation get a fixed "carry on" prompt instead.
 
 ### Session hosts
@@ -289,7 +290,7 @@ Agree the API shape with {@dev-fe} before you write the endpoint.
 - **Defaults:** `tms config --default` prints every setting with comments.
 - **Merged result:** `tms config` prints what TMS actually uses.
 - **Full example:** [`config.example.toml`](config.example.toml).
-- **In the TUI:** press `6` for the Configuration view, grouped by category: ui, time, agent, hosts, runners, keys, icons, prompts and pricing. `h`/`l` jump between categories, `enter` edits a setting, a template or the whole file (`ctrl-e` opens `$EDITOR`), `n` adds a template. Changes are checked before they are saved and apply at once. Theme colours are edited in the file.
+- **In the TUI:** press `6` for the Configuration view, grouped by category: ui, time, agent, rewrite, hosts, runners, keys, icons, prompts and pricing. `h`/`l` jump between categories, `enter` edits a setting, a template or the whole file (`ctrl-e` opens `$EDITOR`), `n` adds a template. Changes are checked before they are saved and apply at once. Theme colours are edited in the file.
 - **From the shell:** `tms config set time.timezone Europe/Berlin`, `tms config get keys.quit`, `tms config set pricing."my-model".input 3`. Lists are comma separated (`tms config set keys.quit "ctrl-c, Z Z"`). Templates: `tms config set prompts.<name> "..."`.
 - **Back to the default:** set a value to nothing (`tms config set keys.quit ""`).
 - **Edits keep your file's comments and layout.** A value that does not validate is refused and nothing is written.

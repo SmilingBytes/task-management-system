@@ -727,11 +727,16 @@ pub(crate) mod tests {
         lines: RefCell<Vec<String>>,
         sessions: RefCell<BTreeSet<String>>,
         fail_start: RefCell<Option<String>>,
+        /// What a one-shot `claude -p` run answers.
+        answer: RefCell<CmdOutput>,
     }
 
     impl FakeShell {
         pub(crate) fn with(bins: &[&str]) -> Self {
             FakeShell { bins: bins.iter().map(|b| b.to_string()).collect(), ..Default::default() }
+        }
+        pub(crate) fn answer(&self, code: i32, stdout: &str, stderr: &str) {
+            *self.answer.borrow_mut() = CmdOutput { code, stdout: stdout.into(), stderr: stderr.into() };
         }
         pub(crate) fn lines(&self) -> Vec<String> {
             self.lines.borrow().clone()
@@ -751,6 +756,9 @@ pub(crate) mod tests {
         }
         fn run(&self, line: &str, _dir: Option<&Path>, _env: &BTreeMap<String, String>) -> Result<CmdOutput> {
             self.lines.borrow_mut().push(line.to_string());
+            if line.starts_with("claude -p") {
+                return Ok(self.answer.borrow().clone());
+            }
             let code = if line.contains("new-session") {
                 if self.fail_start.borrow().as_deref().is_some_and(|needle| line.contains(needle)) {
                     return Ok(CmdOutput { code: 1, stdout: String::new(), stderr: "duplicate session".into() });

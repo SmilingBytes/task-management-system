@@ -12,7 +12,8 @@ use crate::tui::keymap::Keymap;
 
 /// Categories of settings, in the order they are listed. Theme colours are
 /// left to the file: there are too many to list one by one.
-pub const GROUPS: &[&str] = &["ui", "time", "agent", "hosts", "runners", "keys", "icons", "prompts", "pricing"];
+pub const GROUPS: &[&str] =
+    &["ui", "time", "agent", "rewrite", "hosts", "runners", "keys", "icons", "prompts", "pricing"];
 
 /// What the plain settings mean.
 const ABOUT: &[(&str, &str)] = &[
@@ -25,6 +26,9 @@ const ABOUT: &[(&str, &str)] = &[
     ("agent.default_host", "Session host a new agent runs in"),
     ("agent.default_runner", "Agent program a new agent runs"),
     ("agent.default_prompt", "Starting prompt template a new agent gets"),
+    ("rewrite.runner", "Agent program that rewrites task details (its `print` command runs)"),
+    ("rewrite.model", "Model it uses; empty: the runner's default"),
+    ("rewrite.prompt", "What it is asked; {request} is the task as written"),
     ("time.date_format", "strftime date pattern: %Y-%m-%d, %d/%m/%Y, %m/%d/%Y, %d %b %Y"),
     ("time.time_format", "24h (14:05) or 12h (2:05 PM)"),
     ("time.timezone", "IANA timezone: UTC, Europe/Berlin, America/New_York, Asia/Dhaka"),
@@ -41,6 +45,7 @@ const ABOUT: &[(&str, &str)] = &[
     ("untested", "Preset not yet run against the real tool"),
     ("models", "Models offered when starting (comma separated)"),
     ("resume", "Command that resumes {conversation}"),
+    ("print", "One-shot command printing the answer to {prompt} ({model}); rewrites task details"),
     ("usage", "How token usage is read: claude-transcript"),
     ("transcripts", "Where the runner keeps its transcripts"),
     ("input", "USD per million input tokens"),
@@ -150,7 +155,7 @@ impl Config {
             "ui.theme" => keys(self.themes.keys().collect()),
             "ui.icons" => fixed(&["auto", "nerd", "unicode", "ascii"]),
             "agent.default_host" => keys(self.hosts.keys().collect()),
-            "agent.default_runner" => keys(self.runners.keys().collect()),
+            "agent.default_runner" | "rewrite.runner" => keys(self.runners.keys().collect()),
             "agent.default_prompt" => keys(self.prompts.keys().collect()),
             "time.time_format" => fixed(&["24h", "12h"]),
             _ => match self.get(key).as_deref() {

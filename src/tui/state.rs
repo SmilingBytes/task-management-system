@@ -19,7 +19,7 @@ use crate::config::theme::Theme;
 use crate::config::{Config, State as Remembered};
 use crate::domain::naming::short_name;
 use crate::domain::project::{parse_meta, parse_worktrunk, worktrunk_label};
-use crate::domain::task::format_id;
+use crate::domain::task::{check_title, format_id};
 use crate::domain::AgentStatus;
 use crate::domain::{
     AgentSpec, AgentStack, Dispatch, FeedbackAction, FeedbackTarget, NoteKind, Priority, Project, Session, Stack,
@@ -31,7 +31,7 @@ use crate::services::launch::StartRequest;
 use crate::services::projects::{ProjectInput, ProjectPatch};
 use crate::services::review::RepoDiff;
 use crate::services::tasks::{TaskDetail, TaskInput, TaskPatch};
-use crate::services::{human_actor, projects, review, tasks, usage};
+use crate::services::{human_actor, projects, review, rewrite, tasks, usage};
 
 /// One line about a dispatch run, for a toast.
 fn dispatch_summary(d: &Dispatch) -> String {
@@ -119,6 +119,8 @@ pub enum Effect {
     Editor(String),
     /// The configuration file changed: load it again and say this.
     Reload(String),
+    /// Run the rewrite agent on the open new-task form; see [`Ui::rewrite_task`].
+    Rewrite,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,6 +285,19 @@ pub struct Preview {
 
 /// Key of the configuration view's row for the whole file.
 pub const CONFIG_FILE_ROW: &str = "config.toml";
+
+/// With "Rewrite task details" on, the five section fields give way to one
+/// free-text field; their values are kept for when it is turned off again.
+fn sync_rewrite(form: &mut Form) {
+    let on = form.get("rewrite") == "on";
+    for f in &mut form.fields {
+        match f.key.as_str() {
+            "goal" | "description" | "constraints" | "dod" | "criteria" => f.hidden = on,
+            "request" => f.hidden = !on,
+            _ => {}
+        }
+    }
+}
 
 fn template_hint() -> String {
     let vars: Vec<String> = crate::services::template::PROMPT_VARS.iter().map(|v| format!("{{{v}}}")).collect();
@@ -951,6 +966,7 @@ impl<'a> Ui<'a> {
                 });
                 if let (Some(value), Some(key)) = (picked, form.fields.get(i).map(|f| f.key.clone())) {
                     form.set(&key, &value);
+                    sync_rewrite(form);
                 }
             }
             _ => {}
@@ -1716,6 +1732,19 @@ impl<'a> Ui<'a> {
             );
         }
         let long = "ctrl-e opens your editor";
+        if task.is_none() {
+            let rw = &self.app.cfg.rewrite;
+            let with = if rw.model.is_empty() { rw.runner.clone() } else { format!("{} ({})", rw.runner, rw.model) };
+            fields.push(
+                Field::pick("rewrite", "Rewrite task details", &["off", "on"], "off")
+                    .hint("on: write the task in your own words and let the agent fill in the five sections"),
+            );
+            let mut request = Field::long("request", "Task in your words", "").hint(&format!(
+                "Write it naturally · enter rewrites it with {with} and creates the task · ctrl-e opens your editor"
+            ));
+            request.hidden = true;
+            fields.push(request);
+        }
         fields.push(Field::long("goal", "Goal", &text(|t| &t.goal)).hint(long));
         fields.push(Field::long("description", "Description", &text(|t| &t.description)).hint(long));
         fields.push(Field::long("constraints", "Constraints", &text(|t| &t.constraints)).hint(long));
@@ -1951,7 +1980,10 @@ impl<'a> Ui<'a> {
         match dialog {
             Dialog::Form { purpose, mut form } => match form.handle(key) {
                 FormEvent::Cancel => {}
-                FormEvent::Handled => self.dialog = Some(Dialog::Form { purpose, form }),
+                FormEvent::Handled => {
+                    sync_rewrite(&mut form);
+                    self.dialog = Some(Dialog::Form { purpose, form });
+                }
                 FormEvent::Editor => {
                     let text = form.focused().map(Field::value).unwrap_or_default();
                     self.dialog = Some(Dialog::Form { purpose, form });
@@ -1978,6 +2010,16 @@ impl<'a> Ui<'a> {
                             self.dialog = Some(Dialog::Form { purpose, form });
                         }
                     }
+                }
+                FormEvent::Submit if form.get("rewrite") == "on" => {
+                    let ready = check_title(&form.get("title")).and_then(|_| match form.opt("request") {
+                        Some(_) => Ok(()),
+                        None => Err(Error::Invalid("Write what the task is about first".to_string())),
+                    });
+                    form.error = ready.err().map(|e| e.to_string());
+                    let run = form.error.is_none();
+                    self.dialog = Some(Dialog::Form { purpose, form });
+                    return run.then_some(Effect::Rewrite);
                 }
                 FormEvent::Submit => {
                     if let Err(e) = self.submit(&purpose, &form) {
@@ -2069,6 +2111,37 @@ impl<'a> Ui<'a> {
         };
         let (host, runner) = (form.get("host"), form.get("runner"));
         Some(self.start_form(task, Some(&host), Some(&runner), &rows, focus))
+    }
+
+    /// Has the rewrite agent turn the form's free text into the five task
+    /// sections, then creates the task from them. On failure the form stays
+    /// open with what was written and says why; if only the creation fails,
+    /// the generated sections are shown so they can be fixed and saved.
+    pub fn rewrite_task(&mut self) {
+        let Some(Dialog::Form { purpose, mut form }) = self.dialog.take() else { return };
+        match rewrite::rewrite(&self.app.cfg, self.app.shell, &form.get("request")) {
+            Err(e) => form.error = Some(e.to_string()),
+            Ok(r) => {
+                for (key, value) in [
+                    ("goal", r.goal),
+                    ("description", r.description),
+                    ("constraints", r.constraints),
+                    ("dod", r.definition_of_done),
+                    ("criteria", r.criteria.join("\n")),
+                ] {
+                    form.set(key, &value);
+                }
+                match self.submit(&purpose, &form) {
+                    Ok(()) => return,
+                    Err(e) => {
+                        form.set("rewrite", "off");
+                        sync_rewrite(&mut form);
+                        form.error = Some(format!("Rewritten but not created: {e}"));
+                    }
+                }
+            }
+        }
+        self.dialog = Some(Dialog::Form { purpose, form });
     }
 
     /// The text that came back from `$EDITOR` goes into the focused field.
