@@ -600,27 +600,6 @@ impl Painter<'_, '_> {
     fn footer(&self, f: &mut Frame, area: Rect) {
         let ui = self.ui;
         let t = &ui.theme;
-        let mut spans = vec![Span::raw(" ")];
-        let mut x = area.x + 1;
-        for (actions, label) in self.hints() {
-            let keys: Vec<String> = actions.iter().map(|a| ui.keymap.hint(*a)).filter(|k| !k.is_empty()).collect();
-            if keys.is_empty() {
-                continue;
-            }
-            let cap = self.pill(format!(" {} ", keys.join(" ")), Style::new().bg(t.selection).fg(t.text));
-            let text = Span::styled(format!(" {label}   "), Style::new().fg(t.muted));
-            let width = (cap.iter().map(|s| s.content.width()).sum::<usize>() + text.content.width()) as u16;
-            if x + width > area.right() {
-                break;
-            }
-            ui.hit(Rect { x, y: area.y, width: width.saturating_sub(3), height: 1 }, Hit::Action(actions[0]));
-            x += width;
-            spans.extend(cap);
-            spans.push(text);
-        }
-        let used: usize = spans.iter().map(|s| s.content.width()).sum();
-        f.render_widget(Line::from(spans), area);
-        let room = (area.width as usize).saturating_sub(used + 2);
         let total = ui.data.usage.values().filter_map(|u| u.cost).fold(0.0, |a, b| a + b);
         let tokens: u64 = ui.data.usage.values().map(|u| u.tokens.total()).sum();
         let cost = Span::styled(
@@ -632,15 +611,40 @@ impl Painter<'_, '_> {
             ),
             Style::new().fg(t.muted),
         );
+        let status = ui.toast.is_none() && ui.pending.is_empty();
         let right = if let Some(toast) = &ui.toast {
             self.pill(format!(" {} ", toast.text), Style::new().fg(t.bg).bg(if toast.error { t.red } else { t.green }))
         } else if !ui.pending.is_empty() {
             vec![Span::styled(format!(" {} … ", ui.pending_text()), Style::new().fg(t.yellow))]
         } else {
-            vec![match self.status_line() {
-                Some(s) if s.content.width() <= room => s,
-                _ => cost,
-            }]
+            vec![cost]
+        };
+        // Hints stop short of what is shown on the right, so neither covers the other.
+        let reserve = right.iter().map(|s| s.content.width()).sum::<usize>() as u16 + 1;
+        let mut spans = vec![Span::raw(" ")];
+        let mut x = area.x + 1;
+        for (actions, label) in self.hints() {
+            let keys: Vec<String> = actions.iter().map(|a| ui.keymap.hint(*a)).filter(|k| !k.is_empty()).collect();
+            if keys.is_empty() {
+                continue;
+            }
+            let cap = self.pill(format!(" {} ", keys.join(" ")), Style::new().bg(t.selection).fg(t.text));
+            let text = Span::styled(format!(" {label}   "), Style::new().fg(t.muted));
+            let width = (cap.iter().map(|s| s.content.width()).sum::<usize>() + text.content.width()) as u16;
+            if x + width > area.right().saturating_sub(reserve) {
+                break;
+            }
+            ui.hit(Rect { x, y: area.y, width: width.saturating_sub(3), height: 1 }, Hit::Action(actions[0]));
+            x += width;
+            spans.extend(cap);
+            spans.push(text);
+        }
+        let used: usize = spans.iter().map(|s| s.content.width()).sum();
+        f.render_widget(Line::from(spans), area);
+        let room = (area.width as usize).saturating_sub(used + 2);
+        let right = match self.status_line() {
+            Some(s) if status && s.content.width() <= room => vec![s],
+            _ => right,
         };
         let width = (right.iter().map(|s| s.content.width()).sum::<usize>() as u16).min(area.width);
         let slot = Rect { x: area.x + area.width - width, width, ..area };

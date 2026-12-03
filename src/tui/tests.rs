@@ -1760,8 +1760,33 @@ fn shots() {
     // Paused: in progress with nobody working on it.
     let paused = fx.task("Address autocomplete", Stack::Frontend, Stage::InProgress);
     tasks::set_progress(&ctx, ME, paused.id, 20).unwrap();
-    for title in ["Order history page", "Invoice PDFs", "Stock alerts"] {
-        let t = fx.task(title, Stack::Backend, Stage::Ready);
+    // Review cards with different numbers of criteria, so they do not all read 2/2.
+    for (title, criteria) in [
+        (
+            "Order history page",
+            &["Orders are listed newest first", "Each order links to its receipt", "Paging works", "Empty state"][..],
+        ),
+        ("Invoice PDFs", &["A PDF per order", "Totals match the order", "VAT is shown"][..]),
+        (
+            "Stock alerts",
+            &[
+                "Alert below the threshold",
+                "One alert per product a day",
+                "Threshold per product",
+                "Muted products stay quiet",
+                "Alerts are logged",
+            ][..],
+        ),
+    ] {
+        let input = TaskInput {
+            project: "shop".into(),
+            title: title.into(),
+            goal: "Customers can do it".into(),
+            criteria: criteria.iter().map(|c| c.to_string()).collect(),
+            ..Default::default()
+        };
+        let t = tasks::create(&ctx, ME, input).unwrap();
+        let t = tasks::move_to(&ctx, ME, t.id, Stage::Ready).unwrap();
         fx.submit(&t);
     }
     for (title, stack) in
@@ -1792,6 +1817,9 @@ fn shots() {
     };
     crate::services::projects::edit(&ctx, ME, "shop", paths).unwrap();
     let mut ui = fx.ui();
+    // The header names the project instead of "all projects".
+    ui.project = Some(fx.app.store.find_project("plexor").unwrap().id);
+    ui.reload();
     let dump = |ui: &Ui, name: &str| {
         let (w, h) = (140u16, 30u16);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -1836,6 +1864,12 @@ fn shots() {
     press(&mut ui, "esc 6");
     ui.toast = None;
     dump(&ui, "config");
+    // The new-task form, rewriting a task written in plain words.
+    press(&mut ui, "1 n");
+    ui.editor_done(
+        "Customers save products to a wishlist from the product page.\nThey find the list again on their account page.\nLists are private; guests get none for now.",
+    );
+    dump(&ui, "rewrite");
 }
 
 #[test]
