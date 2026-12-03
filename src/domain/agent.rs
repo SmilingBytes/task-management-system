@@ -7,6 +7,11 @@ use super::naming::check_role;
 use super::task::TaskId;
 use crate::error::{Error, Result};
 
+/// Responses this soon after submitting are the agent's closing reply, not new work.
+const AFTER_SUBMIT_GRACE_SECS: i64 = 90;
+/// A submitted agent quiet this long counts as submitted again.
+const QUIET_SECS: i64 = 300;
+
 str_enum! {
     /// Which repository an agent works in. Forms the session-name suffix.
     pub enum AgentStack("agent stack") {
@@ -103,11 +108,25 @@ impl Session {
         self.state.holds_claim() && !self.is_stale(now, lease)
     }
 
+    /// A submitted agent that was asked for more: it answered well after its
+    /// submission (its closing reply comes within seconds, so that one does not
+    /// count) and recently. It shows as submitted again once it goes quiet.
+    // shortcut: activity is the runner's transcript, read only for runners that record usage.
+    pub fn is_back_at_work(&self, now: DateTime<Utc>) -> bool {
+        match (self.ended_at, self.heartbeat_at) {
+            (Some(ended), Some(seen)) => {
+                seen - ended > Duration::seconds(AFTER_SUBMIT_GRACE_SECS) && now - seen < Duration::seconds(QUIET_SECS)
+            }
+            _ => false,
+        }
+    }
+
     pub fn status(&self, now: DateTime<Utc>, lease: Duration) -> AgentStatus {
         match self.state {
             SessionState::Starting | SessionState::Active if self.is_stale(now, lease) => AgentStatus::Stale,
             SessionState::Starting => AgentStatus::Starting,
             SessionState::Active => AgentStatus::Working,
+            SessionState::Submitted if self.is_back_at_work(now) => AgentStatus::Working,
             SessionState::Submitted => AgentStatus::Submitted,
             SessionState::Released => AgentStatus::Released,
             SessionState::Stopped => AgentStatus::Stopped,
@@ -235,6 +254,22 @@ pub(crate) mod tests {
             assert!(!s.is_stale(t0 + Duration::seconds(9999), lease));
         }
         assert!(s.can_resume(t0, lease));
+    }
+
+    #[test]
+    fn a_submitted_agent_shows_working_while_it_is_busy_again() {
+        let lease = Duration::seconds(900);
+        let t0 = DateTime::UNIX_EPOCH;
+        let at = |s: i64| t0 + Duration::seconds(s);
+        let mut s = session(SessionState::Submitted, 100);
+        s.ended_at = Some(at(0));
+        s.heartbeat_at = Some(at(30));
+        assert_eq!(s.status(at(40), lease), AgentStatus::Submitted, "the closing reply is not new work");
+        s.heartbeat_at = Some(at(600));
+        assert_eq!(s.status(at(650), lease), AgentStatus::Working, "asked for more after submitting");
+        assert_eq!(s.status(at(600 + 301), lease), AgentStatus::Submitted, "quiet again");
+        s.ended_at = None;
+        assert_eq!(s.status(at(650), lease), AgentStatus::Submitted);
     }
 
     #[test]

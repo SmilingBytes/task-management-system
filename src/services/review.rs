@@ -47,6 +47,24 @@ pub fn uses_worktrunk(project: &Project, shell: &dyn Shell) -> bool {
 
 /// Where `git worktree` puts a branch: next to the repository, named like
 /// Worktrunk's default (`<repo>.<branch with / as ->`).
+/// The folder where the task's branch is checked out for one side: its worktree,
+/// or the repository itself when the branch is checked out there.
+pub fn workdir(ctx: &Ctx, git: &dyn Git, id: TaskId, stack: AgentStack) -> Result<String> {
+    let task = ctx.store.task(id)?;
+    let side = if stack == AgentStack::Be { "backend" } else { "frontend" };
+    if !task.stack.allows(stack) {
+        return Err(Error::NotAllowed(format!("{} is a {} task and has no {side} side", task.key(), task.stack)));
+    }
+    let project = ctx.store.project(task.project_id)?;
+    git.worktree_of(Path::new(project.repo_for(stack)?), &task.branch)?.ok_or_else(|| {
+        Error::NotFound(format!(
+            "{} has no {side} worktree on {} yet; start an agent to create it",
+            task.key(),
+            task.branch
+        ))
+    })
+}
+
 fn sibling_dir(repo: &Path, branch: &str) -> std::path::PathBuf {
     let name = repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into());
     repo.with_file_name(format!("{name}.{}", branch.replace('/', "-")))
@@ -507,6 +525,20 @@ mod tests {
         let again = ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], Checkout::No).unwrap();
         assert!(!again[0].created && !again[0].checked_out);
         assert_eq!(w.kinds(t.id).len(), 3);
+    }
+
+    #[test]
+    fn workdir_finds_the_checked_out_branch_per_side() {
+        let (w, be, _fe) = world();
+        let t = task(&w, Stack::FullStack);
+        ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], Checkout::InPlace).unwrap();
+        let dir = workdir(&w.ctx(), &GitCli, t.id, AgentStack::Be).unwrap();
+        assert_eq!(std::fs::canonicalize(dir).unwrap(), std::fs::canonicalize(be.path()).unwrap());
+        let none = workdir(&w.ctx(), &GitCli, t.id, AgentStack::Fe).unwrap_err().to_string();
+        assert!(none.contains("no frontend worktree") && none.contains("start an agent"), "{none}");
+        let be_only = task(&w, Stack::Backend);
+        let side = workdir(&w.ctx(), &GitCli, be_only.id, AgentStack::Fe).unwrap_err().to_string();
+        assert!(side.contains("no frontend side"), "{side}");
     }
 
     #[test]

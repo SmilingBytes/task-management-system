@@ -22,8 +22,8 @@ use crate::domain::project::{parse_meta, parse_worktrunk, worktrunk_label};
 use crate::domain::task::format_id;
 use crate::domain::AgentStatus;
 use crate::domain::{
-    AgentSpec, Dispatch, FeedbackAction, FeedbackTarget, NoteKind, Priority, Project, Session, Stack, Stage, Task,
-    TaskId, TaskType, UsageSummary,
+    AgentSpec, AgentStack, Dispatch, FeedbackAction, FeedbackTarget, NoteKind, Priority, Project, Session, Stack,
+    Stage, Task, TaskId, TaskType, UsageSummary,
 };
 use crate::error::{Error, Result};
 use crate::infra::store::TaskFilter;
@@ -113,6 +113,8 @@ pub enum Effect {
     Attach(String),
     OpenLink(String),
     Copy(String),
+    /// Leave the UI for an interactive shell in this folder, come back when it exits.
+    Shell(String),
     /// Edit this text in `$EDITOR`; the result goes to [`Ui::editor_done`].
     Editor(String),
     /// The configuration file changed: load it again and say this.
@@ -174,6 +176,7 @@ pub enum PickPurpose {
     Palette,
     Resume(TaskId),
     Attach,
+    Terminal(TaskId),
     Stop,
     Sort,
     Filter,
@@ -553,8 +556,17 @@ impl<'a> Ui<'a> {
         let now = ctx.now();
         let busy: Vec<TaskId> = match app.store.sessions() {
             Ok(all) => {
-                let mut ids: Vec<TaskId> =
-                    all.iter().filter(|s| s.is_live(now, ctx.lease)).map(|s| s.task_id).collect();
+                // Submitted agents too, while their task is open: they may be asked for more.
+                let open = |id: TaskId| self.data.tasks.iter().any(|t| t.id == id && t.stage != Stage::Done);
+                let mut ids: Vec<TaskId> = all
+                    .iter()
+                    .filter(|s| {
+                        s.is_live(now, ctx.lease)
+                            || (s.state == crate::domain::SessionState::Submitted && open(s.task_id))
+                    })
+                    .map(|s| s.task_id)
+                    .collect();
+                ids.sort_unstable();
                 ids.dedup();
                 ids
             }
@@ -1018,7 +1030,17 @@ impl<'a> Ui<'a> {
                         d.tab = d.tab.step(by);
                         d.scroll = 0;
                     }
-                    None if self.view == View::Board => move_by(&mut self.column, Stage::ALL.len(), by),
+                    None if self.view == View::Board => {
+                        // Skip empty stages; stay put when nothing lies that way.
+                        let mut i = self.column as isize + by;
+                        while let Some(stage) = usize::try_from(i).ok().and_then(|i| Stage::ALL.get(i)) {
+                            if !self.column_tasks(*stage).is_empty() {
+                                self.column = stage.index();
+                                break;
+                            }
+                            i += by;
+                        }
+                    }
                     None if self.view == View::Config => {
                         // Jump to the first row of the previous or next category.
                         let rows = self.config_rows();
@@ -1169,6 +1191,28 @@ impl<'a> Ui<'a> {
                 if let Some(t) = self.selected_task() {
                     self.say(format!("Copied {}", t.branch));
                     return Some(Effect::Copy(t.branch));
+                }
+            }
+            Terminal => {
+                let t = self.selected_task()?;
+                match t.stack.agent_stacks() {
+                    [one] => return self.terminal(t.id, *one),
+                    sides => {
+                        let items = sides
+                            .iter()
+                            .map(|s| {
+                                let label = if *s == AgentStack::Be { "Backend" } else { "Frontend" };
+                                PickItem::new(label, "", s.to_string())
+                            })
+                            .collect();
+                        self.pick(
+                            &format!("Open a terminal in {}", t.key()),
+                            PickPurpose::Terminal(t.id),
+                            items,
+                            0,
+                            false,
+                        );
+                    }
                 }
             }
             OpenLink => {
@@ -1672,15 +1716,17 @@ impl<'a> Ui<'a> {
             );
         }
         let long = "ctrl-e opens your editor";
-        fields.push(Field::long("description", "Description", &text(|t| &t.description)).hint(long));
         fields.push(Field::long("goal", "Goal", &text(|t| &t.goal)).hint(long));
+        fields.push(Field::long("description", "Description", &text(|t| &t.description)).hint(long));
         fields.push(Field::long("constraints", "Constraints", &text(|t| &t.constraints)).hint(long));
         fields.push(Field::long("dod", "Definition of done", &text(|t| &t.definition_of_done)).hint(long));
-        if task.is_none() {
-            fields.push(
-                Field::long("criteria", "Acceptance criteria", "").hint("One per line; ctrl-e opens your editor"),
-            );
-        }
+        let criteria = task
+            .and_then(|t| self.app.store.criteria(t.id).ok())
+            .map(|c| c.into_iter().map(|c| c.text).collect::<Vec<_>>().join("\n"))
+            .unwrap_or_default();
+        fields.push(
+            Field::long("criteria", "Acceptance criteria", &criteria).hint("One per line; ctrl-e opens your editor"),
+        );
         let mut form = Form::new(title, fields);
         form.focus = 1;
         form.button = Some("Save".to_string());
@@ -1848,6 +1894,16 @@ impl<'a> Ui<'a> {
                 None
             }
         }
+    }
+
+    /// A shell in the folder where the task's branch is checked out for `stack`.
+    fn terminal(&mut self, id: TaskId, stack: AgentStack) -> Option<Effect> {
+        let app = self.app;
+        match review::workdir(&app.ctx(), app.git, id, stack) {
+            Ok(dir) => return Some(Effect::Shell(dir)),
+            Err(e) => self.fail(e),
+        }
+        None
     }
 
     fn in_agents(&self) -> bool {
@@ -2170,6 +2226,7 @@ impl<'a> Ui<'a> {
                     definition_of_done: Some(form.get("dod")),
                 };
                 let t = tasks::edit(&ctx, &me, *id, patch)?;
+                tasks::set_criteria(&ctx, &me, t.id, &form.get("criteria").lines().collect::<Vec<_>>())?;
                 format!("Saved {}", t.key())
             }
             FormPurpose::NewProject => {
@@ -2303,6 +2360,11 @@ impl<'a> Ui<'a> {
                 self.form(FormPurpose::Resume(id, names), form);
             }
             PickPurpose::Attach | PickPurpose::Stop => return self.session_chosen(&purpose, value),
+            PickPurpose::Terminal(id) => {
+                if let Ok(stack) = value.parse() {
+                    return self.terminal(id, stack);
+                }
+            }
             PickPurpose::Sort => {
                 self.sort = Sort::ALL.iter().copied().find(|s| s.label() == value).unwrap_or(self.sort);
             }

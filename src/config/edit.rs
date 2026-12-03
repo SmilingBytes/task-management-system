@@ -48,6 +48,7 @@ const ABOUT: &[(&str, &str)] = &[
     ("cache_write", "USD per million tokens written to the cache"),
     ("cache_write_1h", "USD per million tokens written to the 1-hour cache"),
     ("cache_read", "USD per million tokens read from the cache"),
+    ("context_window", "Tokens the model's context holds; agents' context % is measured against it"),
 ];
 
 /// One setting as the configuration view and `tms config get` show it.

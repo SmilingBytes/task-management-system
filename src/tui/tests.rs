@@ -327,7 +327,7 @@ fn movement_keys_walk_the_board_and_the_views() {
     press(&mut ui, "ctrl-u h h h h");
     assert_eq!((ui.rows[1], ui.column), (0, 0));
     press(&mut ui, "l l l l l l");
-    assert_eq!(ui.column, 4);
+    assert_eq!(ui.column, 1, "empty stages are skipped, so Ready is the last stop");
     // An unfinished sequence followed by an unbound key is dropped.
     press(&mut ui, "g z");
     assert_eq!(ui.pending_text(), "");
@@ -485,7 +485,7 @@ fn task_form_creates_and_edits_tasks() {
     let mut ui = fx.ui();
     press(&mut ui, "n");
     let s = screen(&ui);
-    assert!(s.contains("New task") && s.contains("acceptance criteria") && s.contains("enter save"), "{s}");
+    assert!(s.contains("New task") && s.contains("acceptance criteria") && s.contains("enter  save"), "{s}");
     press(&mut ui, "enter");
     assert!(form_error(&ui).contains("title"), "{}", form_error(&ui));
     type_text(&mut ui, "Wishlist");
@@ -503,7 +503,9 @@ fn task_form_creates_and_edits_tasks() {
     press(&mut ui, "tab tab tab");
     assert_eq!(press(&mut ui, "ctrl-e"), Some(Effect::Editor(String::new())));
     ui.editor_done("Lists persist\n\nLists are private\n");
-    assert!(screen(&ui).contains("Lists persist ⏎"));
+    // Multi-line fields show their lines in a text box, not joined with ⏎.
+    let s = screen(&ui);
+    assert!(s.contains("Lists are private") && !s.contains("⏎"), "{s}");
     press(&mut ui, "ctrl-s");
     assert_eq!(toast(&ui), "Created T-4");
     assert_eq!((ui.column, ui.selected_task_id()), (1, Some(4)), "the new task is selected");
@@ -512,7 +514,7 @@ fn task_form_creates_and_edits_tasks() {
     assert_eq!(d.task.kind.as_str(), "fix");
     assert_eq!(d.task.priority.as_str(), "high");
     assert_eq!((d.task.model.as_deref(), d.task.link.as_deref()), (Some("opus"), Some("https://tracker/W-1")));
-    assert_eq!((d.task.description.as_str(), d.task.goal.as_str()), ("Customers keep a list", "Save items\nfor later"));
+    assert_eq!((d.task.description.as_str(), d.task.goal.as_str()), ("Save items\nfor later", "Customers keep a list"));
     assert_eq!(
         d.criteria.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
         vec!["Lists persist", "Lists are private"]
@@ -766,7 +768,7 @@ fn start_dialog_launches_agents_in_the_chosen_host() {
         "PROMPT",
         "ROLE",
         "SESSION NAME",
-        "ctrl-a add agent",
+        "ctrl-a  add agent",
     ] {
         assert!(s.contains(part), "start dialog lacks {part:?}:\n{s}");
     }
@@ -811,7 +813,7 @@ fn start_dialog_launches_agents_in_the_chosen_host() {
     assert!(
         s.contains("dev@feat/t-1-coupon-codes-be")
             && s.contains("starting")
-            && s.contains("A attach")
+            && s.contains("A  attach")
             && s.contains("tmux"),
         "{s}"
     );
@@ -988,7 +990,8 @@ fn agents_show_how_full_their_context_is() {
     let first = TokenCounts { input: 150_000, ..Default::default() };
     agents::report_usage(&ctx, &dev, "claude-sonnet-5-5", first, Some("m1")).unwrap();
     // Only the latest response counts, and its output is not part of the context.
-    let latest = TokenCounts { input: 10_000, cache_read: 40_000, output: 9_999, ..Default::default() };
+    // Sonnet 5.5 has a 1M window, as in Claude Code: 250k of prompt is 25%.
+    let latest = TokenCounts { input: 10_000, cache_read: 240_000, output: 9_999, ..Default::default() };
     agents::report_usage(&ctx, &dev, "claude-sonnet-5-5", latest, Some("m2")).unwrap();
 
     let mut ui = fx.ui();
@@ -1105,7 +1108,7 @@ fn review_queue_approves_merges_and_sends_back() {
         "Changes",
         "1 commit(s) on feat/t-4-order-history",
         "work.txt",
-        "a approve",
+        "a  approve",
     ] {
         assert!(s.contains(part), "review lacks {part:?}:\n{s}");
     }
@@ -1597,6 +1600,8 @@ fn dragging_selects_text_and_copies_it() {
 #[test]
 fn narrow_boards_show_fewer_stages() {
     let fx = Fx::seeded();
+    let review = fx.task("Order history", Stack::Backend, Stage::Ready);
+    fx.submit(&review);
     let mut ui = fx.ui();
     let wide = screen_sized(&ui, 130, 30);
     assert!(wide.contains("Backlog") && wide.contains("Done"));
@@ -1606,7 +1611,97 @@ fn narrow_boards_show_fewer_stages() {
     let mid = screen_sized(&ui, 90, 30);
     assert!(mid.contains("Done") && !mid.contains("Backlog"), "the window follows the focus:\n{mid}");
     let narrow = screen_sized(&ui, 62, 30);
-    assert!(narrow.contains("Done  0") && !narrow.contains("Ready  2"), "{narrow}");
+    assert!(narrow.contains("Review  1") && !narrow.contains("Ready  2"), "{narrow}");
+}
+
+#[test]
+fn t_opens_a_shell_in_the_task_worktree() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    // Backlog: T-2, backend only, and its branch does not exist yet.
+    assert_eq!(press(&mut ui, "t"), None);
+    let s = screen(&ui);
+    assert!(s.contains("no backend worktree"), "{s}");
+    press(&mut ui, "esc");
+    crate::services::review::ensure_branches(
+        &fx.app.ctx(),
+        &GitCli,
+        ME,
+        2,
+        &[AgentStack::Be],
+        crate::services::review::Checkout::InPlace,
+    )
+    .unwrap();
+    let Some(Effect::Shell(dir)) = press(&mut ui, "t") else { panic!("no shell: {}", toast(&ui)) };
+    assert_eq!(std::fs::canonicalize(dir).unwrap(), std::fs::canonicalize(fx.be.path()).unwrap());
+
+    // A full-stack task asks for the side first.
+    while ui.selected_task_id() != Some(1) {
+        press(&mut ui, "l");
+    }
+    assert_eq!(press(&mut ui, "t"), None);
+    let s = screen(&ui);
+    assert!(s.contains("Open a terminal in T-1") && s.contains("Backend") && s.contains("Frontend"), "{s}");
+    press(&mut ui, "j enter");
+    let s = screen(&ui);
+    assert!(s.contains("no frontend worktree"), "{s}");
+}
+
+#[test]
+fn h_and_l_skip_empty_stages() {
+    let fx = Fx::seeded();
+    let review = fx.task("Order history", Stack::Backend, Stage::Ready);
+    fx.submit(&review);
+    let mut ui = fx.ui();
+    assert_eq!(ui.column, 0);
+    press(&mut ui, "l");
+    assert_eq!(ui.column, 1, "Backlog → Ready");
+    press(&mut ui, "l");
+    assert_eq!(ui.column, 3, "In progress is empty, so Ready → Review");
+    press(&mut ui, "l");
+    assert_eq!(ui.column, 3, "Done is empty: stay");
+    press(&mut ui, "h");
+    assert_eq!(ui.column, 1, "and back over the empty stages");
+}
+
+#[test]
+fn active_tabs_are_underlined_and_pills_are_rounded() {
+    let fx = Fx::seeded();
+    let ui = Ui::new(&fx.app, IconSet::Nerd, false).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(130, 36)).unwrap();
+    terminal.draw(|f| draw(f, &ui)).unwrap();
+    let buf = terminal.backend().buffer().clone();
+    let row = |y: u16| (0..130).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
+    // A blank row parts the logo from the tabs; the active tab is bold accent
+    // text, with no fill, no underline and no bar below it.
+    assert!(row(1).trim().is_empty(), "{}", row(1));
+    let x = row(2).find("Board").map(|b| row(2)[..b].chars().count() as u16).unwrap();
+    let cell = &buf[(x, 2)];
+    assert!(!cell.modifier.contains(ratatui::style::Modifier::UNDERLINED));
+    assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD));
+    assert_eq!((cell.fg, cell.bg), (ui.theme.accent, ui.theme.bg), "no faded background");
+    assert!(row(3).trim().is_empty(), "{}", row(3));
+    // The footer's key caps end in rounded half circles.
+    assert!(row(35).contains('\u{e0b6}') && row(35).contains('\u{e0b4}'), "{}", row(35));
+}
+
+#[test]
+fn every_view_draws_at_every_size_and_icon_tier() {
+    let fx = Fx::seeded();
+    for set in [IconSet::Nerd, IconSet::Unicode, IconSet::Ascii] {
+        let mut ui = Ui::new(&fx.app, set, false).unwrap();
+        for keys in ["1", "2", "3", "4", "5", "6", "1 enter", "esc n", "esc 1 s"] {
+            press(&mut ui, keys);
+            for (w, h) in [(60, 12), (80, 24), (100, 30), (130, 36), (200, 60)] {
+                let s = screen_sized(&ui, w, h);
+                assert!(!s.trim().is_empty(), "{keys} at {w}×{h}");
+                if set != IconSet::Nerd {
+                    assert!(!s.contains('\u{e0b6}'), "rounded caps need a Nerd Font: {keys} {w}×{h}");
+                }
+            }
+        }
+        press(&mut ui, "esc");
+    }
 }
 
 #[test]
