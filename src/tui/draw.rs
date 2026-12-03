@@ -1669,7 +1669,7 @@ impl Painter<'_, '_> {
             });
         }
         for (title, body) in
-            [("Description", &task.description), ("Goal", &task.goal), ("Constraints", &task.constraints)]
+            [("Goal", &task.goal), ("Description", &task.description), ("Constraints", &task.constraints)]
         {
             if !body.trim().is_empty() {
                 list.push(Section { title: title.to_string(), lines: text(body), accent: false, hits: Vec::new() });

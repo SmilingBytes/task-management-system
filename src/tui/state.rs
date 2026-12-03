@@ -1716,8 +1716,8 @@ impl<'a> Ui<'a> {
             );
         }
         let long = "ctrl-e opens your editor";
-        fields.push(Field::long("description", "Description", &text(|t| &t.description)).hint(long));
         fields.push(Field::long("goal", "Goal", &text(|t| &t.goal)).hint(long));
+        fields.push(Field::long("description", "Description", &text(|t| &t.description)).hint(long));
         fields.push(Field::long("constraints", "Constraints", &text(|t| &t.constraints)).hint(long));
         fields.push(Field::long("dod", "Definition of done", &text(|t| &t.definition_of_done)).hint(long));
         let criteria = task

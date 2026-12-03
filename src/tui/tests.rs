@@ -514,7 +514,7 @@ fn task_form_creates_and_edits_tasks() {
     assert_eq!(d.task.kind.as_str(), "fix");
     assert_eq!(d.task.priority.as_str(), "high");
     assert_eq!((d.task.model.as_deref(), d.task.link.as_deref()), (Some("opus"), Some("https://tracker/W-1")));
-    assert_eq!((d.task.description.as_str(), d.task.goal.as_str()), ("Customers keep a list", "Save items\nfor later"));
+    assert_eq!((d.task.description.as_str(), d.task.goal.as_str()), ("Save items\nfor later", "Customers keep a list"));
     assert_eq!(
         d.criteria.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
         vec!["Lists persist", "Lists are private"]
