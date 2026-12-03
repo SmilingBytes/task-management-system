@@ -660,6 +660,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_failure_of_the_first_session_has_nothing_else_to_report() {
+        let f = fixture(&["tmux", "claude"]);
+        let t = f.task(Stack::Backend);
+        *f.shell.fail_start.borrow_mut() = Some("coupon-codes-be".into());
+        let err = f.start(t.id, &["dev:be"]).unwrap_err().to_string();
+        assert!(err.contains("refused to start") && !err.contains("Already running"), "{err}");
+        // Starting again on the same host does not record the host a second time.
+        *f.shell.fail_start.borrow_mut() = None;
+        f.start(t.id, &["qa:be"]).unwrap();
+        let hosts = f.w.kinds(t.id).iter().filter(|k| *k == "task.host").count();
+        assert_eq!(hosts, 1);
+    }
+
+    #[test]
+    fn sync_leaves_sessions_alone_when_their_host_is_gone() {
+        let mut f = fixture(&["tmux", "claude"]);
+        let t = f.task(Stack::Backend);
+        f.start(t.id, &["dev:be"]).unwrap();
+        // The host was uninstalled: tms cannot ask it, so it changes nothing.
+        f.shell = FakeShell::with(&["claude"]);
+        assert!(f.with(|l| l.sync()).unwrap().is_empty());
+        assert_eq!(f.w.store.sessions_for(t.id).unwrap()[0].state, SessionState::Starting);
+    }
+
+    #[test]
     fn attach_stop_and_sync() {
         let f = fixture(&["tmux", "claude"]);
         let t = f.task(Stack::FullStack);

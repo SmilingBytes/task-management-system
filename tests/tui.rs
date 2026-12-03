@@ -160,6 +160,20 @@ fn the_tui_runs_in_a_real_terminal() {
     let working = pane.wait("30%");
     assert!(working.contains("In progress  1") && working.contains("▶ dev·be"), "{working}");
 
+    // Effects that leave the UI: clipboard, link opener, attaching.
+    pane.keys(&["y", "y"]);
+    pane.wait("Copied T-1");
+    pane.tms(&["task", "edit", "T-1", "--link", "https://example.test/1"]);
+    pane.wait("In progress  1");
+    pane.keys(&["C-r"]);
+    pane.wait("Refreshed");
+    pane.keys(&["o"]);
+    pane.wait("example.test/1");
+    // This pane has no tmux client, so switching to the agent's session fails;
+    // the UI comes back and says so instead of dying.
+    pane.keys(&["A"]);
+    pane.wait("The session host ended");
+
     // A change made by another process shows up without a key press.
     pane.tms(&["task", "add", "Made elsewhere", "-p", "shop"]);
     pane.wait("Made elsewhere");

@@ -185,9 +185,6 @@ pub fn launched(list: &[Launched], verb: &str) -> String {
         out.push(format!("  attach  {}", l.attach));
         out.push(format!("  brief   {}", l.brief));
     }
-    if list.is_empty() {
-        out.push("Nothing to do.".to_string());
-    }
     out.join("\n")
 }
 
@@ -234,9 +231,6 @@ pub fn diffs(list: &[RepoDiff]) -> String {
 }
 
 pub fn events(list: &[Event]) -> String {
-    if list.is_empty() {
-        return "No events.".to_string();
-    }
     let rows: Vec<Vec<String>> =
         list.iter().map(|e| vec![stamp(e.at), e.actor.clone(), e.kind.clone(), e.detail.replace('\n', " ")]).collect();
     table(&["WHEN (UTC)", "ACTOR", "EVENT", "DETAIL"], &rows)
@@ -477,4 +471,37 @@ pub fn detail(d: &TaskDetail, u: &UsageSummary, now: DateTime<Utc>, lease: Durat
         &events.join("\n"),
     );
     out.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn ages_are_rounded_down_to_one_unit() {
+        let now = Utc.with_ymd_and_hms(2026, 3, 1, 12, 0, 0).unwrap();
+        let back = |secs: i64| ago(now, now - Duration::seconds(secs));
+        assert_eq!(back(0), "just now");
+        assert_eq!(back(59), "just now");
+        assert_eq!(back(60), "1m ago");
+        assert_eq!(back(3599), "59m ago");
+        assert_eq!(back(3600), "1h ago");
+        assert_eq!(back(86_399), "23h ago");
+        assert_eq!(back(86_400 * 3), "3d ago");
+        assert_eq!(back(-30), "just now", "a clock that runs ahead is not an error");
+        assert_eq!(stamp(now), "2026-03-01 12:00");
+    }
+
+    #[test]
+    fn tables_align_on_display_width() {
+        let rows = vec![
+            vec!["T-1".to_string(), "größe".to_string(), "x".to_string()],
+            vec!["T-10".to_string(), "日本".to_string(), String::new()],
+        ];
+        let text = table(&["ID", "NAME", "LAST"], &rows);
+        assert_eq!(text, "ID    NAME   LAST\nT-1   größe  x\nT-10  日本");
+        // A row with more cells than the header keeps its extra cells.
+        assert_eq!(table(&["A"], &[vec!["1".to_string(), "2".to_string()]]), "A\n1  2");
+    }
 }

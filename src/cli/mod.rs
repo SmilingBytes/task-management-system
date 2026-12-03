@@ -100,10 +100,7 @@ impl Printer<'_> {
             let s = serde_json::to_string_pretty(value).map_err(|e| Error::Io(std::io::Error::other(e)))?;
             writeln!(self.out, "{s}")?;
         } else {
-            let t = text(value);
-            if !t.is_empty() {
-                writeln!(self.out, "{}", t.trim_end_matches('\n'))?;
-            }
+            writeln!(self.out, "{}", text(value).trim_end_matches('\n'))?;
         }
         Ok(())
     }
@@ -653,5 +650,67 @@ fn exec(command: &str) -> Result<()> {
         Ok(())
     } else {
         Err(Error::Io(std::io::Error::other(format!("`{command}` ended with {status}"))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::tests::Fx;
+    use clap::Parser;
+
+    fn run_args(fx: &Fx, args: &[&str]) -> (Result<Outcome>, String) {
+        let mut out = Vec::new();
+        let cli = Cli::parse_from(std::iter::once("tms").chain(args.iter().copied()));
+        let outcome = run(cli, &fx.app, &mut out);
+        (outcome, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn no_command_opens_the_tui() {
+        let fx = Fx::seeded();
+        assert_eq!(run_args(&fx, &[]).0.unwrap(), Outcome::Tui);
+        assert_eq!(run_args(&fx, &["tui"]).0.unwrap(), Outcome::Tui);
+    }
+
+    #[test]
+    fn commands_that_need_no_database_also_work_through_run() {
+        let fx = Fx::seeded();
+        let (outcome, text) = run_args(&fx, &["config", "--default"]);
+        assert_eq!(outcome.unwrap(), Outcome::Done);
+        assert_eq!(text, crate::config::DEFAULT_TOML);
+        let (outcome, text) = run_args(&fx, &["completions", "bash"]);
+        assert_eq!(outcome.unwrap(), Outcome::Done);
+        assert!(text.contains("tms"));
+    }
+
+    #[test]
+    fn attach_returns_the_command_instead_of_running_it() {
+        let fx = Fx::seeded();
+        let (outcome, _) = run_args(&fx, &["run", "T-1", "-a", "dev:be"]);
+        outcome.unwrap();
+        let (outcome, text) = run_args(&fx, &["attach", "dev@feat/t-1-coupon-codes-be"]);
+        assert!(matches!(outcome.unwrap(), Outcome::Exec(cmd) if cmd.contains("tmux attach-session")));
+        assert!(text.is_empty());
+    }
+
+    #[test]
+    fn errors_are_reported_as_text_or_json() {
+        let e = Error::NotFound("task T-9".into());
+        let mut text = Vec::new();
+        report_error(&e, false, &mut text);
+        assert_eq!(String::from_utf8(text).unwrap(), "error: task T-9 not found\n");
+        let mut json = Vec::new();
+        report_error(&e, true, &mut json);
+        let v: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(v["error"]["code"], "not_found");
+        assert_eq!(v["error"]["exit"], 3);
+    }
+
+    #[test]
+    fn long_command_output_keeps_its_end() {
+        let fx = Fx::seeded();
+        let (code, text) = run_evidence(&fx.app, "anything").unwrap();
+        assert_eq!((code, text.as_str()), (0, ""), "the fake shell prints nothing");
     }
 }

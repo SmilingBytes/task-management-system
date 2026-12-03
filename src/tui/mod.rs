@@ -7,7 +7,7 @@ pub mod keymap;
 pub mod state;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::io::{IsTerminal, Write};
 use std::process::Command;

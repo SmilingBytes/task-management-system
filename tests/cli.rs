@@ -40,6 +40,10 @@ impl Env {
             .env("GIT_COMMITTER_EMAIL", "ada@example.com")
             .env("TMUX_TMPDIR", self.path("tmux"))
             .current_dir(self.dir.path());
+        // Keep coverage instrumentation working when run under cargo-llvm-cov.
+        if let Ok(profile) = std::env::var("LLVM_PROFILE_FILE") {
+            c.env("LLVM_PROFILE_FILE", profile);
+        }
         c
     }
 
@@ -477,6 +481,9 @@ fn release_gives_the_task_back() {
     assert!(env.ok(&["agents"]).contains("released"));
     assert!(env.ok(&["agents", "--task", "T-1"]).contains(BE));
     assert_eq!(env.json(&["agents"])[0]["status"], "released");
+    // Taking it up again under the same name can switch the model.
+    let again = env.json(&["agent", "claim", "T-1", "--as", BE, "--model", "claude-opus-5-5"]);
+    assert_eq!((again["state"].as_str(), again["model"].as_str()), (Some("active"), Some("claude-opus-5-5")));
 }
 
 #[test]
@@ -774,4 +781,58 @@ fn attach_hands_the_terminal_to_the_host_command() {
     )
     .unwrap();
     assert!(env.fails(&["attach", BE], 1).contains("exit 9"));
+}
+
+#[test]
+fn less_common_outputs() {
+    let env = Env::new();
+    assert!(env.ok(&["agents"]).contains("No agent sessions"));
+    assert!(env.ok(&["usage"]).contains("No token usage recorded yet."));
+    // A project without repositories: planning only.
+    env.ok(&["project", "add", "bare"]);
+    env.ok(&["task", "add", "Plan the launch", "-p", "bare", "--ready"]);
+    assert!(env.ok(&["usage", "T-1"]).contains("T-1: no token usage recorded yet."));
+    assert!(env.ok(&["diff", "T-1"]).contains("no repository"));
+    assert!(env.ok(&["diff", "T-1", "--patch"]).trim().is_empty());
+    let err = env.fails(&["task", "branch", "T-1"], 4);
+    assert!(err.contains("tms project edit bare --backend"), "{err}");
+    env.ok(&["task", "archive", "T-1"]);
+    assert!(env.ok(&["task", "show", "T-1"]).contains("Ready · archived"));
+    env.ok(&["task", "restore", "T-1"]);
+
+    const AGENT: &str = "dev@feat/t-1-plan-the-launch-be";
+    env.ok(&["agent", "claim", "T-1", "--role", "dev", "--stack", "be"]);
+    env.as_agent(AGENT, &["agent", "evidence", "--kind", "note", "--title", "context", "--body", "see the plan"]);
+    env.as_agent(AGENT, &["agent", "evidence", "--title", "lint", "--failed"]);
+    let both: Value = serde_json::from_str(&env.as_agent(
+        AGENT,
+        &["--json", "agent", "evidence", "--title", "streams", "--run", "printf out; printf err >&2"],
+    ))
+    .unwrap();
+    assert_eq!(both["body"], "out\nerr");
+    let long: Value = serde_json::from_str(&env.as_agent(
+        AGENT,
+        &["--json", "agent", "evidence", "--title", "noisy", "--run", "printf xx; yes ü | head -c 39998"],
+    ))
+    .unwrap();
+    let body = long["body"].as_str().unwrap();
+    assert!(body.starts_with("[… 24001 bytes of earlier output left out …]") && body.len() < 16_100, "{}", body.len());
+    let shown = env.ok(&["task", "show", "T-1"]);
+    assert!(shown.contains("note · context · - (reported)") && shown.contains("lint · FAILED (reported)"), "{shown}");
+    env.as_agent(AGENT, &["agent", "submit", "-m", "planned"]);
+    let approved = env.ok(&["approve", "T-1"]);
+    assert_eq!(approved, "Approved T-1: Plan the launch is Done.\n");
+}
+
+#[test]
+fn a_branch_can_be_created_without_checking_it_out() {
+    let env = Env::new();
+    let (be, _) = env.seeded();
+    let out = env.ok(&["task", "branch", "T-1"]);
+    assert!(out.contains("feat/t-1-coupon-codes created") && !out.contains("checked out"), "{out}");
+    assert_eq!(git(&be, &["branch", "--show-current"]).trim(), "main");
+    // The branch exists but has no commits of its own yet.
+    assert!(env.ok(&["diff", "T-1", "--patch"]).trim().is_empty());
+    // On another day the listing shows hours and days.
+    assert!(env.ok(&["diff", "T-1"]).contains("0 commit(s)"));
 }

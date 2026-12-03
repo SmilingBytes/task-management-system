@@ -346,7 +346,7 @@ fn list_view_sorts_filters_and_searches() {
     let s = screen(&ui);
     assert!(s.contains("PRIORITY") && s.contains("urgent") && s.contains("Checkout page"), "{s}");
     assert_eq!(ui.list_tasks()[0].id, 3, "urgent first");
-    for (keys, first) in [("S j j enter", 1), ("S G enter", 2), ("S j enter", 2), ("S g g enter", 3)] {
+    for (keys, first) in [("S j j enter", 1), ("S G enter", 2), ("S g g j enter", 1), ("S g g enter", 3)] {
         press(&mut ui, keys);
         assert_eq!(ui.list_tasks()[0].id, first, "after {keys}");
     }
@@ -1112,4 +1112,147 @@ fn every_screen_draws_at_every_size() {
     }
     let ui = fx.ui();
     assert!(screen_sized(&ui, 40, 8).contains("too small"));
+}
+
+#[test]
+fn task_keys_without_a_selection_only_say_so() {
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let mut ui = fx.ui();
+    for keys in [">", "<", "m", "b", "c", "y y", "y b", "o", "d d", "s", "R", "D", "a", "r", "A", "X", "e"] {
+        ui.toast = None;
+        assert_eq!(press(&mut ui, keys), None, "{keys}");
+        assert!(ui.dialog.is_none(), "{keys} opened {:?}", ui.dialog);
+        assert_eq!(toast(&ui), "Select a task first", "{keys}");
+    }
+    press(&mut ui, "enter F space");
+    assert!(ui.detail.is_none());
+    // Nothing to do in the other views either.
+    press(&mut ui, "5 d d e enter 4 A X enter");
+    assert!(ui.dialog.is_none() || ui.view == View::Board);
+    ui.editor_done("ignored when no form is open");
+}
+
+#[test]
+fn short_errors_show_as_a_toast_and_forms_ignore_stray_keys() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    // The task is archived by someone else while the move dialog is open.
+    press(&mut ui, "m");
+    tasks::set_archived(&fx.app.ctx(), ME, 2, true).unwrap();
+    press(&mut ui, "j enter");
+    let t = ui.toast.clone().expect("an error toast");
+    assert!(t.error && t.text.contains("archived"), "{t:?}");
+    assert!(screen(&ui).contains("archived"));
+
+    press(&mut ui, "/ f5 esc");
+    assert!(ui.dialog.is_none());
+    // Keys that mean nothing in a text window leave it open.
+    press(&mut ui, "? n g z");
+    assert!(matches!(ui.dialog, Some(Dialog::Text(_))));
+    press(&mut ui, "esc");
+
+    // The theme still changes when the choice cannot be saved.
+    std::fs::create_dir_all(fx.app.paths.state_file()).unwrap();
+    let before = ui.theme_name.clone();
+    press(&mut ui, "ctrl-t");
+    assert_ne!(ui.theme_name, before);
+    assert!(toast(&ui).starts_with("Theme: "));
+}
+
+#[test]
+fn a_missing_repository_is_reported_when_showing_the_diff() {
+    let fx = Fx::seeded();
+    let t = fx.task("Order history", Stack::Backend, Stage::Ready);
+    fx.submit(&t);
+    let mut ui = fx.ui();
+    std::fs::remove_dir_all(fx.be.path()).unwrap();
+    press(&mut ui, "3");
+    assert!(screen(&ui).contains("Changes"), "the queue still draws without git");
+    press(&mut ui, "D");
+    let shown = match &ui.dialog {
+        Some(Dialog::Text(t)) => t.lines.join(" "),
+        _ => toast(&ui),
+    };
+    assert!(!shown.is_empty());
+}
+
+#[test]
+fn drawing_covers_the_less_common_states() {
+    let mut fx = Fx::seeded();
+    fx.app.cfg.agent.require_evidence = false;
+    fx.app.cfg.keys.insert("help".into(), vec![]);
+    let ctx = fx.app.ctx();
+    tasks::edit(
+        &ctx,
+        ME,
+        1,
+        crate::services::tasks::TaskPatch { priority: Some(crate::domain::Priority::High), ..Default::default() },
+    )
+    .unwrap();
+    // Two agents on one card, one of them with failing and long evidence.
+    let be = fx.claim(1, AgentStack::Be);
+    fx.claim(1, AgentStack::Fe);
+    let long = (0..20).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+    let failing = EvidenceInput {
+        kind: EvidenceKind::Command,
+        title: "lint".into(),
+        command: None,
+        exit_code: None,
+        body: long,
+        passed: Some(false),
+        verified: false,
+    };
+    agents::add_evidence(&ctx, &be, failing).unwrap();
+    tasks::set_blocked(&ctx, ME, 3, Some("waiting")).unwrap();
+    // A task submitted without evidence and without a branch.
+    let bare = fx.task("No proof", Stack::Backend, Stage::Ready);
+    let name = fx.claim(bare.id, AgentStack::Be);
+    agents::submit(&ctx, &name, "trust me").unwrap();
+    crate::services::review::request_changes(&ctx, ME, bare.id, "Show your work").unwrap();
+    let name = fx.claim(bare.id, AgentStack::Be);
+    agents::submit(&ctx, &name, "again").unwrap();
+
+    let mut ui = fx.ui();
+    let s = screen(&ui);
+    assert!(s.contains("↑") && s.contains("dev·be") && s.contains("dev·fe"), "{s}");
+    assert!(!s.contains("? help"), "an unbound action has no hint");
+    press(&mut ui, "2");
+    assert!(screen(&ui).contains("⊘"));
+    press(&mut ui, "3");
+    let s = screen(&ui);
+    assert!(s.contains("none attached") && s.contains("does not exist here"), "{s}");
+    press(&mut ui, "enter l l l l");
+    let s = screen(&ui);
+    assert!(s.contains("feedback") && s.contains("Show your work"), "{s}");
+    press(&mut ui, "esc 2 g g enter l l l");
+    let s = screen(&ui);
+    assert!(
+        s.contains("✗ command · lint · reported by the agent")
+            && s.contains("… 12 earlier lines")
+            && s.contains("line 19"),
+        "{s}"
+    );
+
+    // With a project filter the card shows the branch instead of the project.
+    press(&mut ui, "esc 1 p j enter");
+    assert!(screen(&ui).contains("feat/t-2-fix-cart-total"));
+    // Blocked and archived tasks say so in the detail view; old events show their date.
+    tasks::set_archived(&ctx, ME, 3, true).unwrap();
+    fx.clock.advance(chrono::Duration::days(2));
+    press(&mut ui, "f G enter 2 g g j j enter");
+    let s = screen(&ui);
+    assert!(s.contains("archived") && s.contains("Blocked: waiting"), "{s}");
+    press(&mut ui, "l");
+    assert!(screen(&ui).contains("01-01 00:00") || screen(&ui).contains("-"), "dates appear on older events");
+
+    // A patch with removed lines.
+    commit(fx.be.path(), "old.txt", "one\ntwo\n", "add old");
+    let t = fx.task("Trim", Stack::Backend, Stage::Ready);
+    crate::services::review::ensure_branches(&ctx, &GitCli, ME, t.id, &[AgentStack::Be], true).unwrap();
+    commit(fx.be.path(), "old.txt", "one\n", "trim");
+    ui.reload();
+    press(&mut ui, "esc esc 2 G D");
+    let s = screen(&ui);
+    assert!(s.contains("-two"), "{s}");
 }

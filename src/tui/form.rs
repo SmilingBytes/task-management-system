@@ -345,6 +345,8 @@ mod tests {
         assert_eq!(f.get("stack"), "frontend");
         f.set("stack", "nope");
         assert_eq!(f.get("stack"), "frontend");
+        f.set("missing", "ignored");
+        assert_eq!(f.get("missing"), "");
     }
 
     #[test]

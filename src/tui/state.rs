@@ -1302,10 +1302,6 @@ impl<'a> Ui<'a> {
                     }
                     _ => match self.nav(key) {
                         Some(Action::Back) => return None,
-                        Some(Action::Open) => {
-                            let value = p.visible().get(p.selected).map(|i| i.value.clone())?;
-                            return self.picked(p.purpose, &value);
-                        }
                         Some(a) => {
                             if let Some(by) = self.scroll_amount(a) {
                                 move_by(&mut p.selected, count, by);

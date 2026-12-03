@@ -1101,11 +1101,8 @@ impl Painter<'_, '_> {
         let t = &self.ui.theme;
         let label_width = form.fields.iter().map(|x| x.label.width()).max().unwrap_or(0);
         let width = 76.min(area.width.saturating_sub(4));
-        let (message, message_color) = match (&form.error, form.focused()) {
-            (Some(e), _) => (e.clone(), t.red),
-            (None, Some(field)) => (field.hint.clone(), t.muted),
-            (None, None) => (String::new(), t.muted),
-        };
+        let message_color = if form.error.is_some() { t.red } else { t.muted };
+        let message = form.error.clone().or_else(|| form.focused().map(|field| field.hint.clone())).unwrap_or_default();
         // Room for the hint or error under the fields: two to six wrapped rows.
         let wrap = (width as usize).saturating_sub(4).max(1);
         let message_rows = message.lines().map(|l| l.width().max(1).div_ceil(wrap)).sum::<usize>().clamp(2, 6) as u16;
@@ -1221,14 +1218,10 @@ impl Painter<'_, '_> {
 
     fn confirm(&self, f: &mut Frame, area: Rect, c: &Confirm) {
         let t = &self.ui.theme;
-        let approve = matches!(c.purpose, ConfirmPurpose::Approve(_));
         let width = 64.min(area.width.saturating_sub(4));
         let mut lines: Vec<Line> = c.lines.iter().map(|l| Line::from(fit(l, width as usize - 4))).collect();
-        if approve {
-            let branch = match &c.purpose {
-                ConfirmPurpose::Approve(id) => self.ui.task(*id).map(|t| t.branch.clone()).unwrap_or_default(),
-                _ => String::new(),
-            };
+        if let ConfirmPurpose::Approve(id) = &c.purpose {
+            let branch = self.ui.task(*id).map(|t| t.branch.clone()).unwrap_or_default();
             lines.push(Line::default());
             lines.push(Line::from(vec![
                 Span::styled(
