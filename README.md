@@ -15,21 +15,21 @@ from one keyboard-driven TUI or a scriptable CLI.
 
 </div>
 
-## Contents
+## 📑 Contents
 
-- [Why TMS](#why-tms)
-- [Features](#features)
-- [Installation](#installation)
-- [Quick start](#quick-start)
-- [How it works](#how-it-works)
-- [Writing tasks with AI](#writing-tasks-with-ai)
-- [Terminal UI](#terminal-ui)
-- [Command line](#command-line)
-- [Working with agents](#working-with-agents)
-- [Configuration](#configuration)
-- [Development](#development)
+- [Why TMS](#-why-tms)
+- [Features](#-features)
+- [Installation](#-installation)
+- [Quick start](#-quick-start)
+- [How it works](#-how-it-works)
+- [Writing tasks with AI](#-writing-tasks-with-ai)
+- [Terminal UI](#-terminal-ui)
+- [Command line](#-command-line)
+- [Working with agents](#-working-with-agents)
+- [Configuration](#-configuration)
+- [Development](#-development)
 
-## Why TMS
+## 💡 Why TMS
 
 - **One place for the work.** Goal, constraints, acceptance criteria and definition of done live on the task, where people and agents read them.
 - **Isolated agents.** Each agent works in its own git worktree of the task branch.
@@ -37,24 +37,22 @@ from one keyboard-driven TUI or a scriptable CLI.
 - **People stay in charge.** Only a person approves a task, and TMS never pushes.
 - **Local and simple.** One Rust binary and one SQLite file. No server, no account.
 
-## Features
+## ✨ Features
 
-| Area | What you get |
-|---|---|
-| **Tasks** | Goal, description, constraints, criteria, definition of done, type, priority, stack, progress, notes, logs and evidence. Duplicate a task or create a linked follow-up. |
-| **AI task writing** | Describe a task in plain words; the configured agent writes the title and all five sections, and the task is created. |
-| **Kanban board** | Backlog → Ready → In progress → Review → Done, plus blocked and archived. |
-| **Agents** | Claim a task, work in a git worktree, report progress and evidence, submit for review. |
-| **Review** | Criteria, verification and the diff side by side. A task reaches Review only with every criterion met; approval can merge the branch locally. |
-| **Audit trail** | Every change by a person or an agent is recorded. |
-| **Cost tracking** | Tokens and estimated cost per task, with cached tokens priced separately. |
-| **Terminal UI** | Keyboard and mouse, Markdown rendering, five themes, rebindable keys. |
-| **Configuration** | A Configuration view lists every setting by category and saves checked changes, keeping your file's comments. |
-| **Date and time** | Your date format, 12- or 24-hour clock and IANA timezone everywhere, daylight saving included. |
-| **Agent teamwork** | Prompts can name the other agents on a task as `@session-name`; each agent can get its own extra prompt. |
-| **CLI** | Every action is scriptable, with `--json` output and stable exit codes. |
+📋&nbsp; **Tasks:** goal, description, constraints, criteria and definition of done, with duplicates and linked follow-ups.\
+🪄&nbsp; **AI task writing:** describe a task in plain words and an agent writes the title and all five sections.\
+🗂️&nbsp; **Kanban board:** Backlog → Ready → In progress → Review → Done, plus blocked and archived.\
+🤖&nbsp; **Agents:** each claims a task, works in its own git worktree and reports progress and evidence.\
+🔍&nbsp; **Review:** criteria, verification and the diff side by side, with optional local merge on approval.\
+🧾&nbsp; **Audit trail:** every change by a person or an agent is recorded.\
+💰&nbsp; **Cost tracking:** tokens and estimated cost per task, with cached tokens priced separately.\
+🖥️&nbsp; **Terminal UI:** keyboard and mouse, Markdown rendering, five themes and rebindable keys.\
+⚙️&nbsp; **Configuration:** every setting by category in the TUI, saved checked and with your comments kept.\
+🕒&nbsp; **Date and time:** your date format, 12- or 24-hour clock and IANA timezone on every screen.\
+🤝&nbsp; **Agent teamwork:** prompts name the other agents on a task, and each agent can get its own extra prompt.\
+⌨️&nbsp; **CLI:** every action is scriptable, with `--json` output and stable exit codes.
 
-## Installation
+## 📦 Installation
 
 ### Requirements
 
@@ -81,7 +79,7 @@ To teach Claude Code agents the TMS workflow (optional):
 cp -r skills/tms ~/.claude/skills/tms
 ```
 
-## Quick start
+## 🚀 Quick start
 
 ### In the TUI
 
@@ -113,7 +111,7 @@ tms attach --task T-1
 tms approve T-1 --merge
 ```
 
-## How it works
+## 🔄 How it works
 
 ```text
  Backlog ──▶ Ready ──▶ In progress ──▶ Review ──▶ Done
@@ -127,7 +125,7 @@ tms approve T-1 --merge
 4. The agent submits. The task moves to **Review** only when its evidence passed and every criterion is met.
 5. A person approves it (**Done**, optionally merged locally) or requests changes.
 
-## Writing tasks with AI
+## 🪄 Writing tasks with AI
 
 ![The new-task form with Rewrite task details on: one free-text field instead of the title and five sections](docs/screenshots/rewrite.png)
 
@@ -143,7 +141,7 @@ Switch it off for the usual fields. Duplicates and follow-ups open with it off, 
 
 The agent, model and prompt are settings (see [Task writing agent](#task-writing-agent)). By default it runs `claude -p --model sonnet`.
 
-## Terminal UI
+## 🖥️ Terminal UI
 
 Run `tms` to open the board.
 
@@ -192,7 +190,7 @@ Press `?` in any view for the full list. Every key can be rebound.
 - **Markdown:** descriptions, goals, notes and agent summaries render headings, lists, task lists, code blocks, tables, quotes and links.
 - **Small terminals:** below about 110 columns the board shows three stages and follows the focus; below about 70, one stage with a strip of all five.
 
-## Command line
+## ⌨️ Command line
 
 ```text
 tms project  add | edit | list | show
@@ -215,7 +213,7 @@ Add `--json` to any command that reports data, and run `tms <command> --help` fo
 | `5` | Claim conflict |
 | `6` | Session host or agent runner missing |
 
-## Working with agents
+## 🤖 Working with agents
 
 ### Sessions
 
@@ -292,7 +290,7 @@ Agree the API shape with {@dev-fe} before you write the endpoint.
 - **Side by side:** a host with `split_start` and `split_add` (tmux has both) opens a `tms-view` session with one pane per agent. Detach one pane with the prefix twice (`ctrl-b ctrl-b d`).
 - **Agents keep running** when the view closes or the next side-by-side attach replaces it.
 
-## Configuration
+## ⚙️ Configuration
 
 - **File:** `~/.config/tms/config.toml`, merged over the built-in defaults. Write only what you change.
 - **Inspect:** `tms config --default` prints every setting with comments; `tms config` prints what TMS actually uses. See also [`config.example.toml`](config.example.toml).
@@ -370,7 +368,7 @@ cache_read = 0.0
 | **Task writing** | Runner, model and prompt under `[rewrite]` |
 | **Pricing** | US dollars per million tokens per model. Costs are estimates, not your invoice. |
 
-## Development
+## 🛠️ Development
 
 ```sh
 cargo fmt --check && cargo clippy --all-targets -- -D warnings
@@ -386,6 +384,6 @@ TMS_SHOTS=/tmp/shots cargo test --lib shots -- --ignored
 python3 docs/render_shots.py /tmp/shots docs/screenshots   # needs Pillow, fontTools and JetBrains Mono
 ```
 
-## License
+## 📄 License
 
 [MIT](LICENSE)

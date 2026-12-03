@@ -366,11 +366,24 @@ fn list_view_sorts_filters_and_searches() {
     let s = screen(&ui);
     assert!(s.contains("PRIORITY") && s.contains("urgent") && s.contains("Checkout page"), "{s}");
     assert_eq!(ui.list_tasks()[0].id, 3, "urgent first");
-    for (keys, first) in [("S j j enter", 1), ("S G enter", 2), ("S g g j enter", 1), ("S g g enter", 3)] {
+    // Every order comes both ways: desc then asc, id asc first.
+    press(&mut ui, "S");
+    assert!(screen(&ui).contains("priority desc") && screen(&ui).contains("progress asc"), "{}", screen(&ui));
+    press(&mut ui, "esc");
+    for (keys, first, last) in [
+        ("S g g j j j j enter", 1, 3),
+        ("S g g j j j j j enter", 3, 1),
+        ("S g g j j j j j j enter", 2, 3),
+        ("S G enter", 1, 2),
+        ("S g g j enter", 1, 3),
+        ("S g g enter", 3, 2),
+    ] {
         press(&mut ui, keys);
-        assert_eq!(ui.list_tasks()[0].id, first, "after {keys}");
+        let ids: Vec<i64> = ui.list_tasks().iter().map(|t| t.id).collect();
+        assert_eq!((ids[0], ids[2]), (first, last), "after {keys}: {ids:?}");
     }
-    assert_eq!(ui.sort, Sort::Priority);
+    assert_eq!((ui.sort, ui.sort_desc), (Sort::Priority, true));
+    assert!(screen(&ui).contains("by priority desc"), "{}", screen(&ui));
 
     press(&mut ui, "/");
     type_text(&mut ui, "cart");

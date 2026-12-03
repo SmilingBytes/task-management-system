@@ -462,7 +462,7 @@ impl Painter<'_, '_> {
                 if ui.show_archived {
                     parts.push("with archived".to_string());
                 }
-                parts.push(format!("by {}", ui.sort.label()));
+                parts.push(format!("by {}", ui.sort_label()));
                 let filtered = !ui.search.is_empty() || ui.stack.is_some() || ui.show_archived;
                 vec![Span::styled(parts.join(" · "), Style::new().fg(if filtered { t.yellow } else { t.muted }))]
             }
@@ -1093,7 +1093,7 @@ impl Painter<'_, '_> {
         let head = Line::from(vec![
             Span::styled(format!(" {dot} "), Style::new().fg(t.magenta)),
             Span::styled("Queue", Style::new().fg(t.text).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("  {} · oldest first", tasks.len()), Style::new().fg(t.faint)),
+            Span::styled(format!("  {} · by {}", tasks.len(), self.ui.sort_label()), Style::new().fg(t.faint)),
         ]);
         f.render_widget(head, Rect { height: 1, ..left });
 

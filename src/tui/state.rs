@@ -347,6 +347,8 @@ pub struct Ui<'a> {
     pub stack: Option<Stack>,
     pub show_archived: bool,
     pub sort: Sort,
+    /// Largest first: highest priority, newest, highest id, most progress.
+    pub sort_desc: bool,
     pub column: usize,
     pub rows: [usize; 5],
     pub list_row: usize,
@@ -408,6 +410,7 @@ impl<'a> Ui<'a> {
             stack: None,
             show_archived: false,
             sort: Sort::Priority,
+            sort_desc: true,
             column: 0,
             rows: [0; 5],
             list_row: 0,
@@ -614,13 +617,23 @@ impl<'a> Ui<'a> {
     // ---- what the views show ---------------------------------------------
 
     fn sorted<'t>(&self, mut tasks: Vec<&'t Task>) -> Vec<&'t Task> {
-        match self.sort {
-            Sort::Priority => tasks.sort_by_key(|t| (-t.priority.weight(), t.id)),
-            Sort::Updated => tasks.sort_by_key(|t| (std::cmp::Reverse(t.updated_at), t.id)),
-            Sort::Id => tasks.sort_by_key(|t| t.id),
-            Sort::Progress => tasks.sort_by_key(|t| (std::cmp::Reverse(t.progress), t.id)),
-        }
+        let key = |t: &Task| match self.sort {
+            Sort::Priority => t.priority.weight(),
+            Sort::Updated => t.updated_at.timestamp_micros(),
+            Sort::Id => t.id,
+            Sort::Progress => i64::from(t.progress),
+        };
+        // Ties keep id order whichever way the key runs.
+        tasks.sort_by(|a, b| {
+            let o = key(a).cmp(&key(b));
+            if self.sort_desc { o.reverse() } else { o }.then(a.id.cmp(&b.id))
+        });
         tasks
+    }
+
+    /// The task order as the views name it: "priority desc".
+    pub fn sort_label(&self) -> String {
+        format!("{} {}", self.sort.label(), if self.sort_desc { "desc" } else { "asc" })
     }
 
     pub fn column_tasks(&self, stage: Stage) -> Vec<&Task> {
@@ -1134,8 +1147,33 @@ impl<'a> Ui<'a> {
                 self.pick("Filter", PickPurpose::Filter, items, selected, false);
             }
             Sort => {
-                let items = self::Sort::ALL.iter().map(|s| PickItem::new(s.label(), "", s.label())).collect();
-                self.pick("Sort tasks by", PickPurpose::Sort, items, self.sort.index(), false);
+                // Every order both ways, its usual direction first.
+                let mut items = Vec::new();
+                let mut at = 0;
+                for s in self::Sort::ALL {
+                    let (desc, asc) = match s {
+                        self::Sort::Priority => ("urgent first", "low first"),
+                        self::Sort::Updated => ("newest first", "oldest first"),
+                        self::Sort::Id => ("highest first", "T-1 first"),
+                        self::Sort::Progress => ("most done first", "least done first"),
+                    };
+                    let mut both = [(true, desc), (false, asc)];
+                    if *s == self::Sort::Id {
+                        both.reverse();
+                    }
+                    for (is_desc, detail) in both {
+                        if *s == self.sort && is_desc == self.sort_desc {
+                            at = items.len();
+                        }
+                        let dir = if is_desc { "desc" } else { "asc" };
+                        items.push(PickItem::new(
+                            format!("{} {dir}", s.label()),
+                            detail,
+                            format!("{}:{dir}", s.label()),
+                        ));
+                    }
+                }
+                self.pick("Sort tasks by", PickPurpose::Sort, items, at, false);
             }
             New => self.new_item(),
             Edit => self.edit_item(),
@@ -2444,7 +2482,10 @@ impl<'a> Ui<'a> {
                 }
             }
             PickPurpose::Sort => {
-                self.sort = Sort::ALL.iter().copied().find(|s| s.label() == value).unwrap_or(self.sort);
+                if let Some((label, dir)) = value.rsplit_once(':') {
+                    self.sort = Sort::ALL.iter().copied().find(|s| s.label() == label).unwrap_or(self.sort);
+                    self.sort_desc = dir == "desc";
+                }
             }
             PickPurpose::Filter => {
                 match value {
