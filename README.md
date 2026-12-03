@@ -73,7 +73,7 @@ The mouse works too: click to select and click again to open, click tabs, footer
 tms project  add | edit | list | show
 tms task     add | edit | list | show | move | block | archive | criterion | note | branch
 tms run | resume | attach | stop | agents | hosts | prompts
-tms diff | approve | reject | audit | usage | brief
+tms diff | approve | reject | feedback | audit | usage | brief
 tms agent    next | claim | progress | log | decide | criterion | evidence | usage | submit | release
 tms config [--default | --keys | --icons]
 ```
@@ -90,6 +90,7 @@ tms config [--default | --keys | --icons]
 - Each repository gets one worktree per task branch, next to it (`~/src/shop-api.feat-t-1-coupon-codes`); the repository itself stays on its branch. Agents on the same side share the worktree.
 - Evidence is run by tms (`tms agent evidence --run "cargo test"`); a failing check blocks submit.
 - A silent agent goes stale after 15 minutes and can be resumed or taken over.
+- Review feedback goes to the agents you pick (the `r` dialog, or `tms reject T-1 -m "…" --resume <session> --restart <session> --new dev:be`). `--stage in-progress` (default) delivers it at once: typed into a still-open terminal (the host's `send` template), resumed into the agent's conversation, or appended to a new agent's starting prompt. `--stage ready|backlog` only saves the choice; run it with `tms feedback T-1 --run` or `R` in the TUI. `tms feedback T-1` shows each dispatch and what happened per agent; a failed one keeps the feedback and retries only the agents not reached. Until the next submit, every agent started or resumed on the task gets the open feedback in its prompt.
 - Agent skill: [`skills/tms/SKILL.md`](skills/tms/SKILL.md) (copy to `~/.claude/skills/tms`).
 
 ## Worktrees and Worktrunk

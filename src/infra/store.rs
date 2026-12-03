@@ -14,12 +14,27 @@ use rusqlite::types::Type;
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::domain::{
-    AgentStack, Criterion, Event, Evidence, LogEntry, Note, Priority, Project, Session, Stack, Stage, Task, TaskId,
-    TokenCounts,
+    AgentStack, Criterion, Dispatch, Event, Evidence, LogEntry, Note, Priority, Project, Session, Stack, Stage, Task,
+    TaskId, TokenCounts,
 };
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
+
+/// Added in schema 4: review feedback and the agents chosen to act on it.
+const DISPATCHES: &str = r#"
+CREATE TABLE dispatches (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id     INTEGER NOT NULL REFERENCES tasks(id),
+    note_id     INTEGER NOT NULL REFERENCES notes(id),
+    author      TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    targets     TEXT NOT NULL,
+    status      TEXT NOT NULL,
+    finished_at TEXT
+);
+CREATE INDEX dispatches_by_task ON dispatches(task_id, id);
+"#;
 
 const SCHEMA: &str = r#"
 CREATE TABLE projects (
@@ -303,6 +318,26 @@ fn criterion_row(row: &Row<'_>) -> rusqlite::Result<Criterion> {
     })
 }
 
+const DISPATCH_COLS: &str = "id, task_id, note_id, author, created_at, targets, status, finished_at";
+
+fn targets_json(d: &Dispatch) -> String {
+    serde_json::to_string(&d.targets).unwrap_or_else(|_| "[]".into())
+}
+
+fn dispatch_row(row: &Row<'_>) -> rusqlite::Result<Dispatch> {
+    let targets: String = row.get(5)?;
+    Ok(Dispatch {
+        id: row.get(0)?,
+        task_id: row.get(1)?,
+        note_id: row.get(2)?,
+        author: row.get(3)?,
+        created_at: get_ts(row, 4)?,
+        targets: serde_json::from_str(&targets).map_err(|e| conv_err(5, e))?,
+        status: get_enum(row, 6)?,
+        finished_at: get_opt_ts(row, 7)?,
+    })
+}
+
 fn event_row(row: &Row<'_>) -> rusqlite::Result<Event> {
     Ok(Event {
         id: row.get(0)?,
@@ -345,14 +380,18 @@ impl Store {
             match version {
                 0 => {
                     s.conn.execute_batch(SCHEMA)?;
+                    s.conn.execute_batch(DISPATCHES)?;
                     s.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                     Ok(())
                 }
-                1 | 2 => {
+                1..=3 => {
                     if version == 1 {
                         s.conn.execute_batch("ALTER TABLE tasks ADD COLUMN parent_id INTEGER REFERENCES tasks(id)")?;
                     }
-                    s.conn.execute_batch("ALTER TABLE projects ADD COLUMN worktrunk INTEGER")?;
+                    if version <= 2 {
+                        s.conn.execute_batch("ALTER TABLE projects ADD COLUMN worktrunk INTEGER")?;
+                    }
+                    s.conn.execute_batch(DISPATCHES)?;
                     s.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                     Ok(())
                 }
@@ -828,6 +867,49 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
+    // ---- feedback dispatches -------------------------------------------
+
+    pub fn insert_dispatch(&self, d: &Dispatch) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO dispatches (task_id, note_id, author, created_at, targets, status, finished_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                d.task_id,
+                d.note_id,
+                d.author,
+                ts(d.created_at),
+                targets_json(d),
+                d.status.as_str(),
+                opt_ts(d.finished_at)
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Saves the targets, status and finish time.
+    pub fn update_dispatch(&self, d: &Dispatch) -> Result<()> {
+        self.conn.execute(
+            "UPDATE dispatches SET targets=?2, status=?3, finished_at=?4 WHERE id=?1",
+            params![d.id, targets_json(d), d.status.as_str(), opt_ts(d.finished_at)],
+        )?;
+        Ok(())
+    }
+
+    pub fn dispatch(&self, id: i64) -> Result<Dispatch> {
+        self.conn
+            .query_row(&format!("SELECT {DISPATCH_COLS} FROM dispatches WHERE id=?1"), [id], dispatch_row)
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("feedback dispatch {id}")))
+    }
+
+    /// A task's dispatches, oldest first.
+    pub fn dispatches(&self, task_id: TaskId) -> Result<Vec<Dispatch>> {
+        let mut stmt =
+            self.conn.prepare(&format!("SELECT {DISPATCH_COLS} FROM dispatches WHERE task_id=?1 ORDER BY id"))?;
+        let rows = stmt.query_map([task_id], dispatch_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn notes(&self, task_id: TaskId) -> Result<Vec<Note>> {
         let mut stmt =
             self.conn.prepare("SELECT id, task_id, at, author, kind, body FROM notes WHERE task_id=?1 ORDER BY id")?;
@@ -1256,6 +1338,7 @@ pub(crate) mod tests {
         let parent = s.insert_task(&task(pid, "one")).unwrap();
         let child = s.insert_task(&Task { parent_id: Some(parent), ..task(pid, "two") }).unwrap();
         assert_eq!(s.task(child).unwrap().parent_id, Some(parent));
+        assert!(s.dispatches(child).unwrap().is_empty(), "schema 4 adds the dispatches table");
         let version: i64 = s.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, SCHEMA_VERSION);
     }

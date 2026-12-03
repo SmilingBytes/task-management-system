@@ -16,7 +16,7 @@ use serde_json::json;
 use crate::config::{Config, Paths};
 use crate::domain::project::{parse_meta, parse_worktrunk};
 use crate::domain::task::{format_id, parse_id};
-use crate::domain::{AgentSpec, NoteKind, TokenCounts};
+use crate::domain::{AgentSpec, DispatchStatus, FeedbackAction, FeedbackTarget, NoteKind, Stage, TokenCounts};
 use crate::error::{Error, Result};
 use crate::infra::store::{Store, TaskFilter};
 use crate::infra::transcript::expand_home;
@@ -249,15 +249,57 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
                 format!("Approved {}: {} is Done.{merged}", a.task.key(), a.task.title)
             })?;
         }
-        Command::Reject { task, message } => {
-            let t = review::request_changes(&ctx, &me, parse_id(&task)?, &message)?;
-            p.emit(&t, |t| {
-                format!(
-                    "Sent {} back to In progress with your feedback. Resume its agents with `tms resume {}`.",
-                    t.key(),
-                    t.key()
-                )
+        Command::Reject { task, message, stage, resume, restart, new_agents } => {
+            let stage: Stage = stage.parse()?;
+            let targets: Vec<FeedbackTarget> = [
+                (FeedbackAction::Resume, resume),
+                (FeedbackAction::Restart, restart),
+                (FeedbackAction::New, new_agents),
+            ]
+            .into_iter()
+            .flat_map(|(action, names)| names.into_iter().map(move |n| FeedbackTarget::new(action, &n)))
+            .collect();
+            let (t, saved) = review::send_back(&ctx, &me, parse_id(&task)?, &message, stage, targets)?;
+            // In progress means "go": the chosen agents get the feedback now. Failures stay on the dispatch.
+            let dispatch = match saved {
+                Some(d) if stage == Stage::InProgress => Some(app.launcher(&ctx).dispatch(&me, d.id).map_err(|e| {
+                    Error::NotAllowed(format!(
+                        "{e}\n  The feedback is saved as dispatch #{}; retry with `tms feedback T-{} --run`.",
+                        d.id, d.task_id
+                    ))
+                })?),
+                other => other,
+            };
+            let out = serde_json::json!({ "task": t, "dispatch": dispatch });
+            p.emit(&out, |_| {
+                let key = t.key();
+                let head = format!("Sent {key} back to {} with your feedback.", t.stage.label());
+                match &dispatch {
+                    None => format!("{head} Resume its agents with `tms resume {key}`."),
+                    Some(d) if d.status == DispatchStatus::Pending => format!(
+                        "{head}\n{}\nNothing was started. Run `tms feedback {key} --run` when it should begin.",
+                        render::dispatch(d)
+                    ),
+                    Some(d) => format!("{head}\n{}", render::dispatch(d)),
+                }
             })?;
+        }
+        Command::Feedback { task, run } => {
+            let id = parse_id(&task)?;
+            if run {
+                let open = review::open_dispatch(&ctx, id)?
+                    .ok_or_else(|| Error::NotAllowed(format!("T-{id} has no saved feedback waiting for its agents")))?;
+                let d = app.launcher(&ctx).dispatch(&me, open.id)?;
+                p.emit(&d, render::dispatch)?;
+            } else {
+                let all = app.store.dispatches(app.store.task(id)?.id)?;
+                p.emit(&all, |all| {
+                    if all.is_empty() {
+                        return format!("T-{id} has no feedback dispatches");
+                    }
+                    all.iter().map(render::dispatch).collect::<Vec<_>>().join("\n\n")
+                })?;
+            }
         }
         Command::Audit { task } => {
             let events = app.store.events(app.store.task(parse_id(&task)?)?.id)?;

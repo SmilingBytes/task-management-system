@@ -878,6 +878,34 @@ fn start_dialog_launches_agents_in_the_chosen_host() {
 }
 
 #[test]
+fn sending_back_chooses_agents_and_a_stage() {
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let name = fx.submit(&t);
+    let mut ui = fx.ui();
+    press(&mut ui, "3 r");
+    let s = screen(&ui);
+    assert!(s.contains("send to") && s.contains("new agent") && s.contains(&format!("{name} (submitted)")), "{s}");
+    type_text(&mut ui, "Handle expired codes");
+    // Stage: Ready. The earlier agent: resume with the feedback.
+    press(&mut ui, "tab l tab l enter");
+    assert_eq!(toast(&ui), "Sent T-1 back to Ready; agents start when you resume it");
+    assert!(fx.shell.lines().iter().all(|l| !l.contains("new-session")), "nothing started");
+    let d = crate::services::review::open_dispatch(&fx.app.ctx(), t.id).unwrap().unwrap();
+    assert_eq!(d.targets, vec![crate::domain::FeedbackTarget::new(crate::domain::FeedbackAction::Resume, &name)]);
+
+    // Resume offers the saved feedback first and runs it.
+    press(&mut ui, "1 h h h h l R");
+    assert!(screen(&ui).contains("Saved review feedback #1"), "{}", screen(&ui));
+    press(&mut ui, "enter");
+    assert_eq!(toast(&ui), "feedback #1 done: 1/1 agents reached");
+    let line = fx.shell.lines().into_iter().find(|l| l.contains("new-session")).unwrap();
+    assert!(line.contains("Handle expired codes"), "{line}");
+    assert_eq!(fx.app.store.task(t.id).unwrap().stage, Stage::InProgress);
+}
+
+#[test]
 fn missing_runner_is_explained_in_the_dialog() {
     let fx = Fx::empty(&["tmux"]);
     fx.project("shop");

@@ -14,6 +14,9 @@ pub mod usage;
 pub use agent::{AgentSpec, AgentStack, AgentStatus, Session, SessionState};
 pub use naming::SessionName;
 pub use project::Project;
-pub use records::{Criterion, Event, Evidence, EvidenceKind, LogEntry, LogLevel, Note, NoteKind};
+pub use records::{
+    Criterion, Dispatch, DispatchStatus, Event, Evidence, EvidenceKind, FeedbackAction, FeedbackTarget, LogEntry,
+    LogLevel, Note, NoteKind,
+};
 pub use task::{Priority, Stack, Stage, Task, TaskId, TaskType};
 pub use usage::{Price, TokenCounts, UsageRow, UsageSummary};

@@ -12,13 +12,15 @@ use serde::Serialize;
 /// How long a session that tms is starting may be without a terminal
 /// before a sync treats it as ended.
 const STARTING_GRACE_SECS: i64 = 30;
-
 use super::agents::{self, ClaimRequest, LaunchInfo};
 use super::review::Checkout;
 use super::template::{fill_text, render, sanitize, shell_quote};
 use super::{brief, review, Ctx};
 use crate::config::{Config, HostConfig, RunnerConfig};
-use crate::domain::{AgentSpec, AgentStack, Project, Session, SessionState, Task, TaskId};
+use crate::domain::{
+    AgentSpec, AgentStack, Dispatch, DispatchStatus, FeedbackAction, FeedbackTarget, NoteKind, Project, Session,
+    SessionState, Task, TaskId,
+};
 use crate::error::{Error, Result};
 use crate::ports::{Git, Shell};
 
@@ -151,7 +153,7 @@ impl<'a> Launcher<'a> {
         let resume = start_prompt.is_none();
         let brief_file = self.write_brief(task, &session.name)?;
         let key = task.key();
-        let prompt = match start_prompt {
+        let mut prompt = match start_prompt {
             Some(template) => {
                 let project = self.ctx.store.project(task.project_id)?;
                 fill_text(template, &self.prompt_vars(task, &project, session, &brief_file))?
@@ -161,6 +163,9 @@ impl<'a> Launcher<'a> {
                 name = session.name
             ),
         };
+        if let Some(feedback) = self.open_feedback(task.id)? {
+            prompt.push_str(&format!("\n\n## Review feedback to address\n\n{feedback}\n"));
+        }
         let vars = BTreeMap::from([
             ("model", session.model.clone().unwrap_or_default()),
             ("conversation", session.conversation.clone().unwrap_or_default()),
@@ -347,43 +352,166 @@ impl<'a> Launcher<'a> {
                 task.key()
             )));
         }
-        let mut resumed = Vec::new();
-        for old in targets {
-            let host_name =
-                old.host.clone().or(task.host.clone()).unwrap_or_else(|| self.cfg.agent.default_host.clone());
-            let runner_name =
-                old.runner.clone().or(task.runner.clone()).unwrap_or_else(|| self.cfg.agent.default_runner.clone());
-            let host = self.require_host(&host_name)?;
-            let runner = self.require_runner(&runner_name)?;
-            if self.alive(host, &old.name)? == Some(true) {
-                return Err(Error::NotAllowed(format!(
-                    "'{}' is still running in {host_name}; attach to it instead (tms attach '{}')",
-                    old.name, old.name
-                )));
-            }
-            let trees =
-                review::ensure_branches(ctx, self.git, actor, task.id, &[old.stack], Checkout::Worktree(self.shell))?;
-            // Keep the conversation when the runner can resume it; otherwise start a fresh one.
-            let keep = runner.resume.is_some() && old.conversation.is_some();
-            let info = LaunchInfo {
-                host: Some(host_name),
-                runner: Some(runner_name),
-                conversation: if keep { old.conversation.clone() } else { Some(uuid::Uuid::new_v4().to_string()) },
-                workdir: trees.into_iter().next().and_then(|r| r.worktree),
-            };
-            let claim = ClaimRequest { name: Some(old.name.clone()), ..Default::default() };
-            let session = agents::register_launch(ctx, actor, task.id, claim, info)?;
-            // A fresh conversation is a new agent: it gets the default starting prompt.
-            let fresh = if keep { None } else { Some(self.cfg.prompt(&self.cfg.agent.default_prompt)?) };
-            match self.spawn(host, runner, &task, &session, fresh) {
-                Ok(l) => resumed.push(l),
-                Err(e) => {
-                    let _ = agents::stop(ctx, "system", &session.name, "failed to resume");
-                    return Err(e);
-                }
+        targets.iter().map(|old| self.relaunch(actor, &task, old, false)).collect()
+    }
+
+    /// The host and runner a session ran with, falling back to the task's
+    /// and then the configured defaults.
+    fn host_runner_of(&self, task: &Task, s: &Session) -> (String, String) {
+        let host = s.host.clone().or(task.host.clone()).unwrap_or_else(|| self.cfg.agent.default_host.clone());
+        let runner = s.runner.clone().or(task.runner.clone()).unwrap_or_else(|| self.cfg.agent.default_runner.clone());
+        (host, runner)
+    }
+
+    /// Starts a stopped session again under its own name. It keeps its
+    /// conversation when the runner can resume it, unless `fresh`.
+    fn relaunch(&self, actor: &str, task: &Task, old: &Session, fresh: bool) -> Result<Launched> {
+        let ctx = self.ctx;
+        let (host_name, runner_name) = self.host_runner_of(task, old);
+        let host = self.require_host(&host_name)?;
+        let runner = self.require_runner(&runner_name)?;
+        if self.alive(host, &old.name)? == Some(true) {
+            return Err(Error::NotAllowed(format!(
+                "'{}' is still running in {host_name}; attach to it instead (tms attach '{}')",
+                old.name, old.name
+            )));
+        }
+        let trees =
+            review::ensure_branches(ctx, self.git, actor, task.id, &[old.stack], Checkout::Worktree(self.shell))?;
+        // Keep the conversation when the runner can resume it; otherwise start a fresh one.
+        let keep = !fresh && runner.resume.is_some() && old.conversation.is_some();
+        let info = LaunchInfo {
+            host: Some(host_name),
+            runner: Some(runner_name),
+            conversation: if keep { old.conversation.clone() } else { Some(uuid::Uuid::new_v4().to_string()) },
+            workdir: trees.into_iter().next().and_then(|r| r.worktree),
+        };
+        let claim = ClaimRequest { name: Some(old.name.clone()), ..Default::default() };
+        let session = agents::register_launch(ctx, actor, task.id, claim, info)?;
+        // A fresh conversation is a new agent: it gets the default starting prompt.
+        let start = if keep { None } else { Some(self.cfg.prompt(&self.cfg.agent.default_prompt)?) };
+        self.spawn(host, runner, task, &session, start).inspect_err(|_| {
+            let _ = agents::stop(ctx, "system", &session.name, "failed to resume");
+        })
+    }
+
+    /// Review feedback the agents have not handed work in for yet: every
+    /// feedback note after the latest submit, oldest first.
+    pub fn open_feedback(&self, task: TaskId) -> Result<Option<String>> {
+        let notes = self.ctx.store.notes(task)?;
+        let since = notes.iter().rposition(|n| n.kind == NoteKind::Note && n.body.starts_with(agents::SUBMIT_NOTE));
+        let open: Vec<&str> = notes[since.map_or(0, |i| i + 1)..]
+            .iter()
+            .filter(|n| n.kind == NoteKind::Feedback)
+            .map(|n| n.body.as_str())
+            .collect();
+        Ok((!open.is_empty()).then(|| open.join("\n\n")))
+    }
+
+    /// Hands the feedback to one agent. Returns what was done.
+    fn deliver(&self, actor: &str, task: &Task, target: &FeedbackTarget) -> Result<String> {
+        if target.action == FeedbackAction::New {
+            let spec = AgentSpec::parse(&target.agent)?;
+            let l = self.start(actor, StartRequest { task: task.id, agents: vec![spec], ..Default::default() })?;
+            return Ok(l.iter().map(|l| format!("started {}", l.session.name)).collect::<Vec<_>>().join(", "));
+        }
+        let old = self.ctx.store.session(&target.agent)?;
+        if old.task_id != task.id {
+            return Err(Error::Invalid(format!("session '{}' does not belong to {}", old.name, task.key())));
+        }
+        let (host_name, _) = self.host_runner_of(task, &old);
+        let host = self.require_host(&host_name)?;
+        let running = self.alive(host, &old.name)? == Some(true);
+        if running && target.action == FeedbackAction::Resume {
+            if let Some(send) = &host.send {
+                return self.send_feedback(actor, task, &old, host, send);
             }
         }
-        Ok(resumed)
+        if running {
+            // Restart, or a host that cannot type into the session: end it first.
+            let stop = host.stop.as_ref().ok_or_else(|| {
+                Error::NotAllowed(format!(
+                    "'{}' is still running and {host_name} cannot stop it; stop it by hand",
+                    old.name
+                ))
+            })?;
+            self.shell.run(&render(stop, &self.host_vars(host, &old.name))?, None, &BTreeMap::new())?;
+        }
+        if old.state.holds_claim() {
+            agents::stop(self.ctx, actor, &old.name, "restarted with review feedback")?;
+        }
+        let old = self.ctx.store.session(&old.name)?;
+        let l = self.relaunch(actor, task, &old, target.action == FeedbackAction::Restart)?;
+        let verb = if target.action == FeedbackAction::Restart { "restarted" } else { "resumed" };
+        Ok(format!("{verb} {}", l.session.name))
+    }
+
+    /// Types the feedback into an agent's open terminal and registers the
+    /// session as starting again, so its next `tms agent claim` takes over.
+    fn send_feedback(&self, actor: &str, task: &Task, old: &Session, host: &HostConfig, send: &str) -> Result<String> {
+        let key = task.key();
+        let feedback = self.open_feedback(task.id)?.unwrap_or_default();
+        let text = format!(
+            "Review feedback on {key}: {} -- Run `tms agent claim {key}` to take the task again, address the feedback (`tms brief {key}` has it in full), then submit again.",
+            feedback.split_whitespace().collect::<Vec<_>>().join(" ")
+        );
+        if !old.is_live(self.ctx.now(), self.ctx.lease) {
+            let info = LaunchInfo {
+                host: old.host.clone(),
+                runner: old.runner.clone(),
+                conversation: old.conversation.clone(),
+                workdir: old.workdir.clone(),
+            };
+            let claim = ClaimRequest { name: Some(old.name.clone()), ..Default::default() };
+            agents::register_launch(self.ctx, actor, task.id, claim, info)?;
+        }
+        let mut vars = self.host_vars(host, &old.name);
+        vars.insert("text", text);
+        let line = render(send, &vars)?;
+        let out = self.shell.run(&line, None, &BTreeMap::new())?;
+        if !out.ok() {
+            let why = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+            return Err(Error::Io(std::io::Error::other(format!(
+                "could not type the feedback into '{}' (exit {}): {why}",
+                old.name, out.code
+            ))));
+        }
+        Ok(format!("sent to the running session {}", old.name))
+    }
+
+    /// Runs a saved feedback dispatch: every agent not yet reached gets the
+    /// feedback. Failures are recorded per agent and leave the dispatch
+    /// `failed`, so running it again retries only those.
+    pub fn dispatch(&self, actor: &str, id: i64) -> Result<Dispatch> {
+        let ctx = self.ctx;
+        self.sync()?;
+        // shortcut: a process killed mid-run leaves the dispatch `running`; add a reset command if that happens.
+        let mut d = ctx.store.tx(|s| {
+            let mut d = s.dispatch(id)?;
+            if !matches!(d.status, DispatchStatus::Pending | DispatchStatus::Failed) {
+                return Err(Error::NotAllowed(format!("feedback dispatch #{id} is already {}", d.status)));
+            }
+            s.task(d.task_id)?.check_claimable()?;
+            d.status = DispatchStatus::Running;
+            s.update_dispatch(&d)?;
+            Ok(d)
+        })?;
+        let task = ctx.store.task(d.task_id)?;
+        for t in d.targets.iter_mut().filter(|t| !t.ok) {
+            let (kind, outcome) = match self.deliver(actor, &task, t) {
+                Ok(done) => {
+                    t.ok = true;
+                    ("feedback.delivered", done)
+                }
+                Err(e) => ("feedback.failed", e.to_string()),
+            };
+            ctx.audit(Some(task.id), actor, kind, format!("#{id} {} {}: {outcome}", t.action, t.agent))?;
+            t.outcome = Some(outcome);
+        }
+        d.status = if d.targets.iter().all(|t| t.ok) { DispatchStatus::Done } else { DispatchStatus::Failed };
+        d.finished_at = Some(ctx.now());
+        ctx.store.update_dispatch(&d)?;
+        Ok(d)
     }
 
     /// Attaches to several running agents at once: a view session of the
@@ -516,7 +644,7 @@ impl<'a> Launcher<'a> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::domain::{SessionState, Stack, Stage};
+    use crate::domain::{NoteKind, SessionState, Stack, Stage};
     use crate::infra::git::tests::repo;
     use crate::infra::git::GitCli;
     use crate::ports::{Clock, CmdOutput};
@@ -840,7 +968,11 @@ pub(crate) mod tests {
         let view: Vec<&String> = lines.iter().filter(|x| x.contains("tms-view")).collect();
         assert!(view[0].starts_with("tmux kill-session -t =tms-view"), "an old view is replaced");
         assert!(view[1].starts_with("tmux new-session -d -s tms-view") && view[1].contains(&names[0]), "{}", view[1]);
-        assert!(view[2].starts_with("tmux split-window -h -t =tms-view: ") && view[2].contains(&names[1]), "{}", view[2]);
+        assert!(
+            view[2].starts_with("tmux split-window -h -t =tms-view: ") && view[2].contains(&names[1]),
+            "{}",
+            view[2]
+        );
         assert!(view[1].contains("env -u TMUX sh -c"));
         // One name is a plain attach; a host without split templates says so.
         assert!(f.with(|l| l.attach_split(&names[..1])).unwrap().contains(&names[0]));
@@ -1081,6 +1213,168 @@ pub(crate) mod tests {
         assert_ne!(again.conversation, first.conversation);
         let line = f.shell.lines().into_iter().rev().find(|l| l.contains("new-session")).unwrap();
         assert!(line.contains("--session-id") && line.contains("Read your brief at"), "{line}");
+    }
+
+    impl Fixture {
+        /// Every session of the task checks in, attaches evidence and submits.
+        fn submit_all(&self, task: TaskId) {
+            let ctx = self.w.ctx();
+            for s in self.w.store.sessions_for(task).unwrap() {
+                agents::claim(&ctx, task, ClaimRequest { name: Some(s.name.clone()), ..Default::default() }).unwrap();
+                let ev = agents::EvidenceInput {
+                    kind: crate::domain::EvidenceKind::Note,
+                    title: "checked by hand".into(),
+                    command: None,
+                    exit_code: None,
+                    body: String::new(),
+                    passed: None,
+                    verified: false,
+                };
+                agents::add_evidence(&ctx, &s.name, ev).unwrap();
+                agents::submit(&ctx, &s.name, "done").unwrap();
+            }
+            assert_eq!(self.w.store.task(task).unwrap().stage, Stage::Review);
+        }
+
+        fn reject(&self, task: TaskId, stage: Stage, targets: &[(FeedbackAction, &str)]) -> Dispatch {
+            let targets = targets.iter().map(|(a, n)| FeedbackTarget::new(*a, n)).collect();
+            review::send_back(&self.w.ctx(), ME, task, "Expired codes still apply", stage, targets).unwrap().1.unwrap()
+        }
+
+        fn dispatch(&self, id: i64) -> Result<Dispatch> {
+            self.with(|l| l.dispatch(ME, id))
+        }
+    }
+
+    #[test]
+    fn feedback_reaches_each_chosen_agent_in_its_own_way() {
+        let f = fixture(&["tmux", "claude"]);
+        let t = f.task(Stack::FullStack);
+        let l = f.start(t.id, &["dev:be", "dev:fe", "qa:be"]).unwrap();
+        let (be, fe, qa) = (&l[0].session, &l[1].session, &l[2].session);
+        f.submit_all(t.id);
+        // The terminals are still open after the submit.
+        let d = f.reject(
+            t.id,
+            Stage::InProgress,
+            &[(FeedbackAction::Resume, &be.name), (FeedbackAction::Restart, &fe.name), (FeedbackAction::New, "dev:be")],
+        );
+        assert_eq!(d.status, DispatchStatus::Pending);
+        let before = f.shell.lines().len();
+        let d = f.dispatch(d.id).unwrap();
+        assert_eq!(d.status, DispatchStatus::Done, "{:?}", d.targets);
+        assert!(d.targets.iter().all(|t| t.ok));
+        let lines = f.shell.lines()[before..].to_vec();
+
+        // Resume into an open terminal: the feedback is typed into it.
+        let sent: Vec<&String> = lines.iter().filter(|l| l.contains("send-keys")).collect();
+        assert_eq!(sent.len(), 1, "{lines:#?}");
+        assert!(sent[0].contains(&be.name) && sent[0].contains("Expired codes still apply"), "{}", sent[0]);
+        assert!(sent[0].contains("tms agent claim T-1"));
+        let be_now = f.w.store.session(&be.name).unwrap();
+        assert_eq!((be_now.state, &be_now.conversation), (SessionState::Starting, &be.conversation));
+
+        // Restart: the old terminal ends and a fresh conversation starts with the feedback.
+        let fe_kill = lines.iter().position(|l| l.contains("kill-session") && l.contains(&fe.name)).unwrap();
+        let fe_start = lines.iter().position(|l| l.contains("new-session") && l.contains(&fe.name)).unwrap();
+        assert!(fe_kill < fe_start);
+        assert!(
+            lines[fe_start].contains("Expired codes still apply") && lines[fe_start].contains("Read your brief at")
+        );
+        assert_ne!(f.w.store.session(&fe.name).unwrap().conversation, fe.conversation);
+
+        // New agent: the configured prompt template plus the feedback.
+        let started: Vec<&String> =
+            lines.iter().filter(|l| l.contains("new-session") && !l.contains(&fe.name)).collect();
+        assert_eq!(started.len(), 1, "{lines:#?}");
+        assert!(started[0].contains("working on task T-1 (Coupon codes)"), "{}", started[0]);
+        assert!(started[0].contains("Review feedback to address") && started[0].contains("Expired codes still apply"));
+        assert!(started[0].contains("-s dev@feat/t-1-coupon-codes-be-2 "), "a new name: {}", started[0]);
+
+        // The agent nobody chose is left alone.
+        assert!(!lines.iter().any(|l| l.contains(&qa.name)));
+        assert_eq!(f.w.store.session(&qa.name).unwrap().state, SessionState::Stopped);
+
+        // Traceable, and never run twice.
+        let kinds = f.w.kinds(t.id);
+        assert_eq!(kinds.iter().filter(|k| *k == "feedback.delivered").count(), 3);
+        assert!(kinds.contains(&"feedback.saved".to_string()));
+        let again = f.dispatch(d.id).unwrap_err();
+        assert!(again.to_string().contains("already done"), "{again}");
+        assert_eq!(f.w.store.dispatch(d.id).unwrap().status, DispatchStatus::Done);
+    }
+
+    #[test]
+    fn ready_saves_the_choice_and_runs_only_by_hand() {
+        let f = fixture(&["tmux", "claude"]);
+        let t = f.task(Stack::Backend);
+        let be = f.start(t.id, &["dev:be"]).unwrap().remove(0).session;
+        f.submit_all(t.id);
+        f.shell.sessions.borrow_mut().clear(); // the agent's terminal has ended
+        let before = f.shell.lines().len();
+        let d = f.reject(t.id, Stage::Ready, &[(FeedbackAction::Resume, &be.name)]);
+        assert_eq!(f.shell.lines().len(), before, "nothing runs for Ready");
+        assert_eq!(f.w.store.task(t.id).unwrap().stage, Stage::Ready);
+        assert_eq!(review::open_dispatch(&f.w.ctx(), t.id).unwrap().map(|d| d.id), Some(d.id));
+
+        let d = f.dispatch(d.id).unwrap();
+        assert_eq!(d.status, DispatchStatus::Done, "{:?}", d.targets);
+        assert_eq!(d.targets[0].outcome.as_deref(), Some(format!("resumed {}", be.name).as_str()));
+        let line = f.shell.lines().into_iter().rev().find(|l| l.contains("new-session")).unwrap();
+        let conv = be.conversation.as_deref().unwrap();
+        assert!(line.contains(&format!("claude --resume {conv}")), "the conversation is kept: {line}");
+        assert!(line.contains("Expired codes still apply"), "{line}");
+        assert_eq!(f.w.store.task(t.id).unwrap().stage, Stage::InProgress);
+        assert_eq!(review::open_dispatch(&f.w.ctx(), t.id).unwrap(), None);
+
+        // A plain resume later still carries the open feedback.
+        f.with(|l| l.stop(ME, &be.name, "")).unwrap();
+        f.with(|l| l.resume(ME, t.id, &[])).unwrap();
+        let line = f.shell.lines().into_iter().rev().find(|l| l.contains("new-session")).unwrap();
+        assert!(line.contains("Expired codes still apply"), "{line}");
+    }
+
+    #[test]
+    fn backlog_waits_and_failures_keep_the_feedback() {
+        let f = fixture(&["tmux", "claude"]);
+        let t = f.task(Stack::Backend);
+        f.start(t.id, &["dev:be"]).unwrap();
+        f.submit_all(t.id);
+        let d = f.reject(t.id, Stage::Backlog, &[(FeedbackAction::New, "qa:be")]);
+        let refused = f.dispatch(d.id).unwrap_err();
+        assert!(refused.to_string().contains("in Backlog"), "{refused}");
+        assert_eq!(f.w.store.dispatch(d.id).unwrap().status, DispatchStatus::Pending, "still waiting");
+
+        tasks::move_to(&f.w.ctx(), ME, t.id, Stage::Ready).unwrap();
+        *f.shell.fail_start.borrow_mut() = Some("qa@".into());
+        let failed = f.dispatch(d.id).unwrap();
+        assert_eq!(failed.status, DispatchStatus::Failed);
+        assert!(!failed.targets[0].ok);
+        assert!(failed.targets[0].outcome.as_deref().unwrap().contains("refused to start"), "{failed:?}");
+        assert!(f.w.kinds(t.id).contains(&"feedback.failed".to_string()));
+        let notes = f.w.store.notes(t.id).unwrap();
+        assert!(notes.iter().any(|n| n.kind == NoteKind::Feedback && n.body == "Expired codes still apply"));
+
+        *f.shell.fail_start.borrow_mut() = None;
+        let retried = f.dispatch(d.id).unwrap();
+        assert_eq!(retried.status, DispatchStatus::Done);
+        assert!(retried.targets[0].outcome.as_deref().unwrap().starts_with("started qa@"));
+    }
+
+    #[test]
+    fn open_feedback_ends_with_the_next_submit() {
+        let f = fixture(&["tmux", "claude"]);
+        let t = f.task(Stack::Backend);
+        f.start(t.id, &["dev:be"]).unwrap();
+        assert_eq!(f.with(|l| l.open_feedback(t.id)).unwrap(), None);
+        f.submit_all(t.id);
+        review::request_changes(&f.w.ctx(), ME, t.id, "One").unwrap();
+        assert_eq!(f.with(|l| l.open_feedback(t.id)).unwrap().as_deref(), Some("One"));
+        f.shell.sessions.borrow_mut().clear();
+        f.with(|l| l.resume(ME, t.id, &[])).unwrap();
+        f.w.clock.advance(chrono::Duration::seconds(5));
+        f.submit_all(t.id);
+        assert_eq!(f.with(|l| l.open_feedback(t.id)).unwrap(), None, "addressed by the new submit");
     }
 
     #[test]
