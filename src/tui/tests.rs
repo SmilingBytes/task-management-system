@@ -1454,28 +1454,33 @@ fn shots() {
     let Ok(dir) = std::env::var("TMS_SHOTS") else { return };
     let fx = Fx::seeded();
     let ctx = fx.app.ctx();
-    for (title, stack, stage) in [
-        ("Wishlist sharing", Stack::Frontend, Stage::Backlog),
-        ("Rate-limit login", Stack::Backend, Stage::Backlog),
-        ("Extract price formatter", Stack::Frontend, Stage::Ready),
-        ("Webhook retries", Stack::Backend, Stage::Ready),
-    ] {
-        fx.task(title, stack, stage);
+    // A full board: at least three cards per stage, in different states.
+    for (title, stack) in [("Wishlist sharing", Stack::Frontend), ("Rate-limit login", Stack::Backend)] {
+        fx.task(title, stack, Stage::Backlog);
     }
-    let review = fx.task("Order history page", Stack::Backend, Stage::Ready);
-    fx.submit(&review);
-    // Every stage has a card in the board shot.
-    for (title, stack) in [("Product search", Stack::Backend), ("Dark mode", Stack::Frontend)] {
+    let blocked = fx.task("Webhook retries", Stack::Backend, Stage::Ready);
+    tasks::set_blocked(&ctx, ME, blocked.id, Some("waiting for API keys")).unwrap();
+    for (title, stack, pct, note) in [
+        ("Extract price formatter", Stack::Frontend, 40, "wiring the coupon field into the cart"),
+        ("Payment webhooks", Stack::Backend, 70, "writing the idempotency test"),
+    ] {
+        let t = fx.task(title, stack, Stage::Ready);
+        let name = fx.claim(t.id, if stack == Stack::Frontend { AgentStack::Fe } else { AgentStack::Be });
+        agents::progress(&ctx, &name, pct, Some(note)).unwrap();
+    }
+    // Paused: in progress with nobody working on it.
+    let paused = fx.task("Address autocomplete", Stack::Frontend, Stage::InProgress);
+    tasks::set_progress(&ctx, ME, paused.id, 20).unwrap();
+    for title in ["Order history page", "Invoice PDFs", "Stock alerts"] {
+        let t = fx.task(title, Stack::Backend, Stage::Ready);
+        fx.submit(&t);
+    }
+    for (title, stack) in
+        [("Product search", Stack::Backend), ("Dark mode", Stack::Frontend), ("Guest checkout", Stack::Backend)]
+    {
         let t = fx.task(title, stack, Stage::Ready);
         fx.submit(&t);
         crate::services::review::approve(&ctx, &GitCli, ME, t.id, None, false).unwrap();
-    }
-    for (n, stack, pct, note) in [
-        (6, Stack::Frontend, 40, "wiring the coupon field into the cart"),
-        (7, Stack::Backend, 70, "writing the idempotency test"),
-    ] {
-        let name = fx.claim(n, if stack == Stack::Frontend { AgentStack::Fe } else { AgentStack::Be });
-        agents::progress(&fx.app.ctx(), &name, pct, Some(note)).unwrap();
     }
     // Readable paths instead of temp dirs: the repositories are copied to a
     // directory literally named `~` in a stage dir that becomes the working
@@ -1523,7 +1528,7 @@ fn shots() {
     press(&mut ui, "l l");
     press(&mut ui, "enter");
     dump(&ui, "detail");
-    press(&mut ui, "esc 4 S j enter j space space");
+    press(&mut ui, "esc 4 S j enter G k space space");
     dump(&ui, "agents");
     press(&mut ui, "esc S enter");
     press(&mut ui, "1 h h h h l s tab tab tab tab tab l");
