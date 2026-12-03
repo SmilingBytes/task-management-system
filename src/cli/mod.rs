@@ -52,6 +52,7 @@ impl<'a> App<'a> {
             clock: self.clock,
             lease: Duration::seconds(self.cfg.agent.lease_secs),
             require_evidence: self.cfg.agent.require_evidence,
+            time: self.cfg.time.clone(),
         }
     }
 

@@ -228,8 +228,9 @@ fn engage(
                 SessionState::Starting if !launched => {}
                 SessionState::Starting | SessionState::Active if old.is_live(now, ctx.lease) => {
                     return Err(Error::Conflict(format!(
-                        "'{full}' is already claimed by a live agent (last seen {}); pick another role, stack or number",
-                        old.last_seen().format("%H:%M:%S UTC")
+                        "'{full}' is already claimed by a live agent (last seen {} {}); pick another role, stack or number",
+                        ctx.time.stamp(old.last_seen()),
+                        ctx.time.zone(old.last_seen())
                     )));
                 }
                 SessionState::Starting | SessionState::Active => event = "agent.reclaimed",
@@ -701,6 +702,10 @@ mod tests {
         let conflict = claim(&w.ctx(), t.id, by_name(&name)).unwrap_err();
         assert_eq!(conflict.exit_code(), 5);
         assert!(conflict.to_string().contains("already claimed by a live agent"));
+        let mut tokyo = w.ctx();
+        tokyo.time.timezone = "Asia/Tokyo".into();
+        let e = claim(&tokyo, t.id, by_name(&name)).unwrap_err().to_string();
+        assert!(e.contains("last seen 2026-01-01 09:00 JST"), "{e}");
 
         w.clock.advance(Duration::seconds(61));
         let taken = claim(&w.ctx(), t.id, by_name(&name)).unwrap();

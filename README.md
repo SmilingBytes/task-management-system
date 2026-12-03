@@ -281,7 +281,7 @@ Read {brief}, run `tms agent claim {task}`, keep commits small and explain each 
 
 ### Date and time
 
-Times are stored in UTC. The `[time]` table only changes how they are shown, everywhere: board, list, task detail, agents, `tms task show`, `tms audit`.
+Times are stored in UTC. The `[time]` table only changes how they are shown, everywhere: board, list, task detail, agents, `tms task show`, `tms audit`, task briefs and error messages.
 
 ```toml
 [time]

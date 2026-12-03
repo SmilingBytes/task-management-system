@@ -17,6 +17,13 @@ pub struct TimeConfig {
     pub timezone: String,
 }
 
+/// The shipped defaults (see `default.toml`): ISO dates, 24-hour clock, UTC.
+impl Default for TimeConfig {
+    fn default() -> Self {
+        TimeConfig { date_format: "%Y-%m-%d".into(), time_format: "24h".into(), timezone: "UTC".into() }
+    }
+}
+
 impl TimeConfig {
     pub fn validate(&self) -> Result<(), String> {
         let bad_pattern = StrftimeItems::new(&self.date_format).any(|i| matches!(i, Item::Error));
