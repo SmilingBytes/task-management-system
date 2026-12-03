@@ -13,7 +13,7 @@ use super::action::Action;
 use super::form::{Field, Form, FormEvent, TextInput};
 use super::keymap::{seq_to_string, Key, Keymap, Lookup};
 use crate::cli::{render, App};
-use crate::config::edit::{self as config_edit, SETTINGS};
+use crate::config::edit::{self as config_edit, Setting};
 use crate::config::icons::{IconSet, Icons};
 use crate::config::theme::Theme;
 use crate::config::{Config, State as Remembered};
@@ -278,17 +278,9 @@ pub struct Preview {
 /// Key of the configuration view's row for the whole file.
 pub const CONFIG_FILE_ROW: &str = "config.toml";
 
-/// One row of the configuration view.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigRow {
-    pub key: String,
-    pub value: String,
-    pub about: String,
-}
-
 fn template_hint() -> String {
     let vars: Vec<String> = crate::services::template::PROMPT_VARS.iter().map(|v| format!("{{{v}}}")).collect();
-    format!("ctrl-e opens your editor · placeholders: {}", vars.join(" "))
+    format!("ctrl-e opens your editor · placeholders: {} · {{@dev-be}} names that agent as @session", vars.join(" "))
 }
 
 /// How far a task in review is checked: criteria met of total, evidence
@@ -1024,6 +1016,14 @@ impl<'a> Ui<'a> {
                         d.scroll = 0;
                     }
                     None if self.view == View::Board => move_by(&mut self.column, Stage::ALL.len(), by),
+                    None if self.view == View::Config => {
+                        // Jump to the first row of the previous or next category.
+                        let rows = self.config_rows();
+                        let starts: Vec<usize> =
+                            (0..rows.len()).filter(|&i| i == 0 || rows[i].group != rows[i - 1].group).collect();
+                        let at = starts.iter().rposition(|&s| s <= self.config_row).unwrap_or(0) as isize;
+                        self.config_row = starts[(at + by).clamp(0, starts.len() as isize - 1) as usize];
+                    }
                     None => {}
                 }
             }
@@ -2018,31 +2018,20 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// The rows of the configuration view: every setting, every starting
-    /// prompt template, then the file itself for everything else.
-    pub fn config_rows(&self) -> Vec<ConfigRow> {
+    /// The rows of the configuration view: every setting by category, then
+    /// the file itself for what is not listed (theme colours).
+    pub fn config_rows(&self) -> Vec<Setting> {
         let cfg = &self.app.cfg;
         let now = self.app.clock.now();
-        let mut rows: Vec<ConfigRow> = SETTINGS
-            .iter()
-            .map(|(key, about)| {
-                let about = if key.starts_with("time.") {
-                    format!("now {} · {about}", cfg.time.stamp(now))
-                } else {
-                    about.to_string()
-                };
-                ConfigRow { key: key.to_string(), value: cfg.get(key).unwrap_or_default(), about }
-            })
-            .collect();
-        rows.extend(cfg.prompts.iter().map(|(name, text)| ConfigRow {
-            key: format!("prompts.{name}"),
-            value: text.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().to_string(),
-            about: "Starting prompt template".to_string(),
-        }));
-        rows.push(ConfigRow {
+        let mut rows = cfg.settings();
+        for r in rows.iter_mut().filter(|r| r.group == "time") {
+            r.about = format!("now {} · {}", cfg.time.stamp(now), r.about);
+        }
+        rows.push(Setting {
+            group: "file",
             key: CONFIG_FILE_ROW.to_string(),
             value: self.app.paths.config_file.display().to_string(),
-            about: "The whole file: hosts, runners, keys, icons, pricing, themes".to_string(),
+            about: "The whole file, theme colours included".to_string(),
         });
         rows
     }

@@ -4,11 +4,18 @@
 
 use std::path::Path;
 
+use super::icons::TABLE as ICONS;
 use super::{Config, Paths};
 use crate::error::{Error, Result};
+use crate::tui::action::Action;
+use crate::tui::keymap::Keymap;
 
-/// Settings that are changed one at a time, with what each one means.
-pub const SETTINGS: &[(&str, &str)] = &[
+/// Categories of settings, in the order they are listed. Theme colours are
+/// left to the file: there are too many to list one by one.
+pub const GROUPS: &[&str] = &["ui", "time", "agent", "hosts", "runners", "keys", "icons", "prompts", "pricing"];
+
+/// What the plain settings mean.
+const ABOUT: &[(&str, &str)] = &[
     ("ui.theme", "Colour theme"),
     ("ui.icons", "auto, nerd, unicode or ascii"),
     ("ui.refresh_ms", "How often the TUI looks for changes, in ms (at least 100)"),
@@ -21,17 +28,117 @@ pub const SETTINGS: &[(&str, &str)] = &[
     ("time.date_format", "strftime date pattern: %Y-%m-%d, %d/%m/%Y, %m/%d/%Y, %d %b %Y"),
     ("time.time_format", "24h (14:05) or 12h (2:05 PM)"),
     ("time.timezone", "IANA timezone: UTC, Europe/Berlin, America/New_York, Asia/Dhaka"),
+    // Fields of every host, runner and price, by their last name.
+    ("bin", "Program looked up on PATH"),
+    ("start", "Command that starts it: {session} {dir} {command} / {model} {prompt} …"),
+    ("attach", "Command that attaches to {session}"),
+    ("alive", "Command that checks {session} still runs"),
+    ("stop", "Command that stops {session}"),
+    ("split_start", "Opens a side-by-side view running {command}"),
+    ("split_add", "Adds a pane running {command} to the view"),
+    ("send", "Types {text} into a running {session} (review feedback)"),
+    ("install_hint", "Shown when the program is missing"),
+    ("untested", "Preset not yet run against the real tool"),
+    ("models", "Models offered when starting (comma separated)"),
+    ("resume", "Command that resumes {conversation}"),
+    ("usage", "How token usage is read: claude-transcript"),
+    ("transcripts", "Where the runner keeps its transcripts"),
+    ("input", "USD per million input tokens"),
+    ("output", "USD per million output tokens"),
+    ("cache_write", "USD per million tokens written to the cache"),
+    ("cache_write_1h", "USD per million tokens written to the 1-hour cache"),
+    ("cache_read", "USD per million tokens read from the cache"),
 ];
 
-impl Config {
-    /// The current value of `section.name` as text, `prompts.<name>` included.
-    pub fn get(&self, key: &str) -> Option<String> {
-        let (section, name) = key.split_once('.')?;
-        let all = toml::Value::try_from(self).ok()?;
-        match all.get(section)?.get(name)? {
-            toml::Value::String(s) => Some(s.clone()),
-            other => Some(other.to_string()),
+/// One setting as the configuration view and `tms config get` show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setting {
+    pub group: &'static str,
+    /// Dotted key, quoted where TOML needs it: `pricing."model-4.5".input`.
+    pub key: String,
+    /// Lists are joined with `, `; templates are their whole text.
+    pub value: String,
+    pub about: String,
+}
+
+fn dotted(path: &[&str]) -> String {
+    path.iter().map(|p| toml_edit::Key::new(*p).display_repr().into_owned()).collect::<Vec<_>>().join(".")
+}
+
+fn text(v: &toml::Value) -> String {
+    match v {
+        toml::Value::String(s) => s.clone(),
+        toml::Value::Array(items) => items.iter().map(text).collect::<Vec<_>>().join(", "),
+        other => other.to_string(),
+    }
+}
+
+fn about(path: &[&str]) -> String {
+    let full = path.join(".");
+    let field = if path[0] == "hosts" && path.get(2) == Some(&"replace") { "replace" } else { path[path.len() - 1] };
+    match ABOUT.iter().find(|(k, _)| *k == full || *k == field) {
+        Some((_, a)) => a.to_string(),
+        None if field == "replace" => "Replaces this character in session names".to_string(),
+        None => String::new(),
+    }
+}
+
+/// Adds a row per leaf value under `value`.
+fn leaves(group: &'static str, path: &mut Vec<String>, value: &toml::Value, out: &mut Vec<Setting>) {
+    if let toml::Value::Table(t) = value {
+        for (k, v) in t {
+            path.push(k.clone());
+            leaves(group, path, v, out);
+            path.pop();
         }
+    } else {
+        let p: Vec<&str> = path.iter().map(String::as_str).collect();
+        out.push(Setting { group, key: dotted(&p), value: text(value), about: about(&p) });
+    }
+}
+
+impl Config {
+    /// Every setting, grouped by [`GROUPS`].
+    pub fn settings(&self) -> Vec<Setting> {
+        let all = toml::Value::try_from(self).unwrap_or(toml::Value::Table(Default::default()));
+        let mut out = Vec::new();
+        for group in GROUPS {
+            match *group {
+                "keys" => {
+                    let keymap = Keymap::new(&self.keys).unwrap_or_else(|_| Keymap::new(&Default::default()).unwrap());
+                    out.extend(Action::ALL.iter().map(|a| Setting {
+                        group,
+                        key: dotted(&["keys", a.name()]),
+                        value: keymap.keys_for(*a).join(", "),
+                        about: format!("{} (comma separated; empty: the default)", a.description()),
+                    }));
+                }
+                "icons" => out.extend(ICONS.iter().map(|(name, nerd, unicode, ascii)| Setting {
+                    group,
+                    key: dotted(&["icons", name]),
+                    value: self.icons.get(*name).cloned().unwrap_or_default(),
+                    about: format!("Built in: {nerd}  {unicode}  {ascii} (empty: the built-in glyph)"),
+                })),
+                "prompts" => out.extend(self.prompts.iter().map(|(name, text)| Setting {
+                    group,
+                    key: dotted(&["prompts", name]),
+                    value: text.clone(),
+                    about: "Starting prompt template".to_string(),
+                })),
+                _ => {
+                    if let Some(v) = all.get(group) {
+                        leaves(group, &mut vec![group.to_string()], v, &mut out);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The current value of a setting, by its dotted key.
+    pub fn get(&self, key: &str) -> Option<String> {
+        let key = normalize(key).ok()?;
+        self.settings().into_iter().find(|s| s.key == key).map(|s| s.value)
     }
 
     /// The values a setting can take, for settings that are a choice.
@@ -41,31 +148,66 @@ impl Config {
         match key {
             "ui.theme" => keys(self.themes.keys().collect()),
             "ui.icons" => fixed(&["auto", "nerd", "unicode", "ascii"]),
-            "agent.require_evidence" => fixed(&["true", "false"]),
             "agent.default_host" => keys(self.hosts.keys().collect()),
             "agent.default_runner" => keys(self.runners.keys().collect()),
             "agent.default_prompt" => keys(self.prompts.keys().collect()),
             "time.time_format" => fixed(&["24h", "12h"]),
-            _ => None,
+            _ => match self.get(key).as_deref() {
+                Some("true" | "false") => fixed(&["true", "false"]),
+                _ => None,
+            },
         }
     }
 }
 
-/// Sets one of [`SETTINGS`] or the template `prompts.<name>` and returns the
-/// configuration as it now is. A template that lives in
-/// `templates/<name>.md` is written back to that file, since it wins.
+fn parse_path(key: &str) -> Result<Vec<String>> {
+    let path: Vec<String> = toml_edit::Key::parse(key)
+        .map_err(|_| Error::Config(format!("'{key}' is not a setting name such as time.timezone")))?
+        .iter()
+        .map(|k| k.get().to_string())
+        .collect();
+    Ok(path)
+}
+
+fn normalize(key: &str) -> Result<String> {
+    let path = parse_path(key)?;
+    Ok(dotted(&path.iter().map(String::as_str).collect::<Vec<_>>()))
+}
+
+/// The value at `path` in the defaults, or in a built-in sibling with the
+/// same field, to learn what type a setting takes.
+fn default_type(path: &[String]) -> Option<toml::Value> {
+    let all = toml::Value::try_from(Config::defaults()).ok()?;
+    let exact = path.iter().try_fold(&all, |v, k| v.get(k));
+    if let Some(v) = exact {
+        return Some(v.clone());
+    }
+    let field = path.last()?;
+    match path[0].as_str() {
+        "keys" => Some(toml::Value::Array(vec![])),
+        "pricing" => Some(toml::Value::Float(0.0)),
+        "hosts" | "runners" => all.get(&path[0])?.as_table()?.values().find_map(|t| t.get(field)).cloned(),
+        _ => None,
+    }
+}
+
+/// Sets one setting (`ui.theme`, `keys.quit`, `pricing.<model>.input`, …)
+/// or the template `prompts.<name>` and returns the configuration as it now
+/// is. An empty value removes the setting, so its default applies again. A
+/// template that lives in `templates/<name>.md` is written back to that file.
 pub fn set(paths: &Paths, key: &str, value: &str) -> Result<Config> {
-    let known = SETTINGS.iter().any(|(k, _)| *k == key);
-    let Some((section, name)) = key.split_once('.').filter(|(s, n)| known || (*s == "prompts" && !n.is_empty())) else {
-        let all: Vec<&str> = SETTINGS.iter().map(|(k, _)| *k).collect();
+    let path = parse_path(key)?;
+    if path.len() < 2 || !GROUPS.contains(&path[0].as_str()) {
         return Err(Error::Config(format!(
-            "{key} cannot be set here (settable: {}, prompts.<name>); edit {} for everything else",
-            all.join(", "),
+            "{key} cannot be set here (settable: {}); edit {} for everything else",
+            GROUPS.iter().map(|g| format!("{g}.…")).collect::<Vec<_>>().join(", "),
             paths.config_file.display()
         )));
-    };
-    if section == "prompts" {
-        if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+    }
+    let prompt = path[0] == "prompts";
+    if prompt {
+        let name = &path[1];
+        if path.len() != 2 || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             return Err(Error::Config(format!("template name '{name}' may only use letters, digits, - and _")));
         }
         let file = paths.templates_dir().join(format!("{name}.md"));
@@ -77,23 +219,50 @@ pub fn set(paths: &Paths, key: &str, value: &str) -> Result<Config> {
             });
         }
     }
-    let item = match Config::defaults().get(key).as_deref() {
-        _ if section == "prompts" => toml_edit::value(value),
-        Some("true" | "false") => toml_edit::value(
-            value.trim().parse::<bool>().map_err(|_| Error::Config(format!("{key} must be true or false")))?,
-        ),
-        Some(d) if d.parse::<i64>().is_ok() => toml_edit::value(
-            value.trim().parse::<i64>().map_err(|_| Error::Config(format!("{key} must be a whole number")))?,
-        ),
-        _ => toml_edit::value(value.trim()),
+    let raw = value.trim();
+    let item = match default_type(&path) {
+        _ if prompt => Some(toml_edit::value(value)),
+        _ if raw.is_empty() => None,
+        Some(toml::Value::Boolean(_)) => Some(toml_edit::value(
+            raw.parse::<bool>().map_err(|_| Error::Config(format!("{key} must be true or false")))?,
+        )),
+        Some(toml::Value::Integer(_)) => Some(toml_edit::value(
+            raw.parse::<i64>().map_err(|_| Error::Config(format!("{key} must be a whole number")))?,
+        )),
+        Some(toml::Value::Float(_)) => {
+            Some(toml_edit::value(raw.parse::<f64>().map_err(|_| Error::Config(format!("{key} must be a number")))?))
+        }
+        // shortcut: a list item cannot contain a comma, write the file for that.
+        Some(toml::Value::Array(_)) => Some(toml_edit::value(
+            raw.split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<toml_edit::Array>(),
+        )),
+        _ => Some(toml_edit::value(raw)),
     };
     let mut doc: toml_edit::DocumentMut = Config::read_user(paths)?
         .parse()
         .map_err(|e| Error::Config(format!("{}: {e}", paths.config_file.display())))?;
-    if !doc.contains_key(section) {
-        doc[section] = toml_edit::table();
+    let (last, parents) = path.split_last().expect("at least two parts");
+    let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
+    for (i, seg) in parents.iter().enumerate() {
+        if table.get(seg).is_none() {
+            let mut t = toml_edit::Table::new();
+            // Only the innermost table gets a [header]; the ones above stay implicit.
+            t.set_implicit(i + 1 < parents.len());
+            table.insert(seg, toml_edit::Item::Table(t));
+        }
+        table = table
+            .get_mut(seg)
+            .and_then(toml_edit::Item::as_table_like_mut)
+            .ok_or_else(|| Error::Config(format!("{} is a value, not a table", dotted(&[seg]))))?;
     }
-    doc[section][name] = item;
+    match item {
+        Some(item) => {
+            table.insert(last, item);
+        }
+        None => {
+            table.remove(last);
+        }
+    }
     save(paths, &doc.to_string())
 }
 
@@ -157,8 +326,8 @@ mod tests {
             ("agent.require_evidence", "maybe", "true or false"),
             ("ui.theme", "nope", "theme 'nope'"),
             ("agent.default_prompt", "gone", "default_prompt"),
-            ("hosts.tmux", "x", "cannot be set here"),
-            ("prompts.bad name", "x", "letters, digits"),
+            ("hosts.tmux", "x", "invalid type"),
+            ("prompts.\"bad name\"", "x", "letters, digits"),
             ("prompts.x", "{tsk}", "unknown placeholder"),
             ("prompts.x", "  ", "must not be empty"),
         ] {
@@ -193,11 +362,69 @@ mod tests {
     }
 
     #[test]
+    fn every_category_is_listed_in_order() {
+        let c = Config::defaults();
+        let all = c.settings();
+        let mut groups: Vec<&str> = all.iter().map(|s| s.group).collect();
+        groups.dedup();
+        assert_eq!(groups, GROUPS, "each category appears once, in order");
+        let get = |k: &str| c.get(k).unwrap_or_else(|| panic!("{k} missing"));
+        assert_eq!(get("ui.theme"), "tokyo-night");
+        assert_eq!(get("keys.down"), "j, down");
+        assert_eq!(get("icons.done"), "", "no override");
+        assert_eq!(get("hosts.tmux.bin"), "tmux");
+        assert_eq!(get("hosts.tmux.replace.\".\""), "_");
+        assert_eq!(get("runners.claude.models"), "sonnet, opus, haiku, fable");
+        assert!(get("prompts.default").contains("{brief}"), "templates are whole");
+        let price = all.iter().find(|s| s.group == "pricing").unwrap();
+        assert!(price.key.starts_with("pricing.") && price.about.contains("USD"), "{price:?}");
+        let silent: Vec<&str> = all.iter().filter(|s| s.about.is_empty()).map(|s| s.key.as_str()).collect();
+        assert!(silent.is_empty(), "every row says what it is: {silent:?}");
+        assert_eq!(c.choices("hosts.herdr.untested").unwrap(), vec!["true", "false"]);
+    }
+
+    #[test]
+    fn nested_settings_are_typed_and_an_empty_value_restores_the_default() {
+        let (_d, p) = paths();
+        let c = set(&p, "keys.quit", "ctrl-c, Z Z").unwrap();
+        assert_eq!(c.keys["quit"], vec!["ctrl-c", "Z Z"]);
+        set(&p, "icons.done", "D").unwrap();
+        set(&p, "hosts.tmux.install_hint", "ask ops").unwrap();
+        // A model id with a dot needs quotes, as in TOML.
+        std::fs::write(
+            &p.config_file,
+            std::fs::read_to_string(&p.config_file).unwrap()
+                + "[pricing.\"my-model-4.5\"]\ninput = 1.0\noutput = 2.0\n",
+        )
+        .unwrap();
+        let c = set(&p, "pricing.\"my-model-4.5\".output", "10").unwrap();
+        assert_eq!((c.icons["done"].as_str(), c.hosts["tmux"].install_hint.as_str()), ("D", "ask ops"));
+        assert_eq!((c.pricing["my-model-4.5"].input, c.pricing["my-model-4.5"].output), (1.0, 10.0));
+        assert!(c.get("pricing.\"my-model-4.5\".output").is_some());
+        assert!(c.hosts["tmux"].start.contains("new-session"), "the rest of the preset stays");
+        let text = std::fs::read_to_string(&p.config_file).unwrap();
+        assert!(text.contains("[pricing.\"my-model-4.5\"]") && text.contains("[hosts.tmux]"), "{text}");
+        assert!(!text.contains("[pricing]\n") && !text.contains("[hosts]\n"), "parents stay implicit: {text}");
+        assert!(set(&p, "keys.quit", "ctrl-q").unwrap().get("keys.quit").unwrap() == "ctrl-q");
+        let c = set(&p, "keys.quit", "").unwrap();
+        assert!(!c.keys.contains_key("quit") && c.get("keys.quit").unwrap() == "ctrl-c", "back to the default");
+        for (key, value, expect) in [
+            ("keys.fly", "x", "keys.fly is not an action"),
+            ("icons.sparkle", "*", "icons.sparkle"),
+            ("pricing.m.input", "cheap", "must be a number"),
+            ("hosts.tmux.untested", "maybe", "true or false"),
+            ("themes.mine.accent", "#fff", "cannot be set here"),
+            ("ui", "x", "cannot be set here"),
+            ("ui..theme", "x", "not a setting name"),
+        ] {
+            let e = set(&p, key, value).unwrap_err().to_string();
+            assert!(e.contains(expect), "{key}: {e}");
+        }
+    }
+
+    #[test]
     fn values_and_choices_for_the_settings() {
         let c = Config::defaults();
-        for (key, _) in SETTINGS {
-            assert!(c.get(key).is_some(), "{key} has a value");
-        }
         assert_eq!(c.get("agent.lease_secs").as_deref(), Some("900"));
         assert_eq!(c.get("nope"), None);
         assert_eq!(c.choices("time.time_format").unwrap(), vec!["24h", "12h"]);

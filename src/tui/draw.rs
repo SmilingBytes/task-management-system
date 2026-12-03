@@ -1279,18 +1279,25 @@ impl Painter<'_, '_> {
     fn config(&self, f: &mut Frame, area: Rect) {
         let ui = self.ui;
         let t = &ui.theme;
-        let defaults = crate::config::Config::defaults();
+        let defaults: std::collections::BTreeMap<String, String> =
+            crate::config::Config::defaults().settings().into_iter().map(|s| (s.key, s.value)).collect();
         let rows = ui.config_rows();
         let count = rows.len();
+        let group = rows.get(ui.config_row).map_or("", |r| r.group);
+        let mut last = "";
         let table_rows = rows
             .into_iter()
             .map(|r| {
                 // Settings the user changed stand out from the defaults.
-                let changed = defaults.get(&r.key).is_none_or(|d| d != r.value);
+                let changed = r.group != "file" && defaults.get(&r.key).is_none_or(|d| *d != r.value);
                 let value = Style::new().fg(if changed { t.accent } else { t.text });
+                let head = if r.group == last { String::new() } else { r.group.to_string() };
+                last = r.group;
+                let shown = r.value.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().to_string();
                 Row::new(vec![
+                    Cell::from(Span::styled(head, Style::new().fg(t.accent).add_modifier(Modifier::BOLD))),
                     Cell::from(Span::styled(r.key, Style::new().fg(t.blue))),
-                    Cell::from(Span::styled(r.value, value)),
+                    Cell::from(Span::styled(shown, value)),
                     Cell::from(Span::styled(r.about, Style::new().fg(t.muted))),
                 ])
             })
@@ -1299,9 +1306,9 @@ impl Painter<'_, '_> {
         self.table(
             f,
             area,
-            &format!("Configuration · {count}"),
-            &["SETTING", "VALUE", "ABOUT"],
-            &[Length(24), Percentage(30), Min(10)],
+            &format!("Configuration · {group} · {count} settings · h/l jumps between categories"),
+            &["GROUP", "SETTING", "VALUE", "ABOUT"],
+            &[Length(8), Length(34), Percentage(28), Min(10)],
             table_rows,
             ui.config_row,
         );

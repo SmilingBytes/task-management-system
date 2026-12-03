@@ -1742,17 +1742,20 @@ fn config_view_validates_and_saves_settings_and_templates() {
         press(&mut ui, "6");
         assert_eq!(ui.view, View::Config);
         let s = screen(&ui);
-        for part in [
-            " Config ",
-            "Configuration",
-            "time.timezone",
-            "UTC",
-            "prompts.bugfix",
-            "config.toml",
-            "now 2026-01-01 00:00",
-        ] {
+        for part in [" Config ", "Configuration", "GROUP", "time.timezone", "UTC", "now 2026-01-01 00:00"] {
             assert!(s.contains(part), "config view lacks {part:?}:\n{s}");
         }
+        // h and l jump between categories.
+        let group = |ui: &Ui| ui.config_rows()[ui.config_row].group;
+        for g in ["time", "agent", "hosts", "runners", "keys", "icons", "prompts", "pricing", "file", "file"] {
+            press(&mut ui, "l");
+            assert_eq!(group(&ui), g);
+        }
+        press(&mut ui, "h");
+        assert_eq!(group(&ui), "pricing");
+        assert!(screen(&ui).contains("pricing") && screen(&ui).contains("USD per million"), "{}", screen(&ui));
+        press(&mut ui, "h h h");
+        assert!(screen(&ui).contains("prompts.bugfix") || ui.config_rows().iter().any(|r| r.key == "prompts.bugfix"));
 
         // A free-text setting: a bad value is explained and nothing is written.
         config_row(&mut ui, "time.timezone");
@@ -1791,8 +1794,8 @@ fn config_view_validates_and_saves_settings_and_templates() {
     {
         let mut ui = fx.ui();
         press(&mut ui, "6");
-        config_row(&mut ui, "prompts.hotfix");
         assert!(screen(&ui).contains("now 2026-01-01 9:00 AM"), "{}", screen(&ui));
+        config_row(&mut ui, "prompts.hotfix");
         press(&mut ui, "enter");
         ui.editor_done("Hotfix {task} quickly");
         assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved template hotfix".into())));
