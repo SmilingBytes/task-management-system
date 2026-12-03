@@ -327,7 +327,7 @@ fn movement_keys_walk_the_board_and_the_views() {
     press(&mut ui, "ctrl-u h h h h");
     assert_eq!((ui.rows[1], ui.column), (0, 0));
     press(&mut ui, "l l l l l l");
-    assert_eq!(ui.column, 4);
+    assert_eq!(ui.column, 1, "empty stages are skipped, so Ready is the last stop");
     // An unfinished sequence followed by an unbound key is dropped.
     press(&mut ui, "g z");
     assert_eq!(ui.pending_text(), "");
@@ -503,7 +503,9 @@ fn task_form_creates_and_edits_tasks() {
     press(&mut ui, "tab tab tab");
     assert_eq!(press(&mut ui, "ctrl-e"), Some(Effect::Editor(String::new())));
     ui.editor_done("Lists persist\n\nLists are private\n");
-    assert!(screen(&ui).contains("Lists persist ⏎"));
+    // Multi-line fields show their lines in a text box, not joined with ⏎.
+    let s = screen(&ui);
+    assert!(s.contains("Lists are private") && !s.contains("⏎"), "{s}");
     press(&mut ui, "ctrl-s");
     assert_eq!(toast(&ui), "Created T-4");
     assert_eq!((ui.column, ui.selected_task_id()), (1, Some(4)), "the new task is selected");
@@ -1597,6 +1599,8 @@ fn dragging_selects_text_and_copies_it() {
 #[test]
 fn narrow_boards_show_fewer_stages() {
     let fx = Fx::seeded();
+    let review = fx.task("Order history", Stack::Backend, Stage::Ready);
+    fx.submit(&review);
     let mut ui = fx.ui();
     let wide = screen_sized(&ui, 130, 30);
     assert!(wide.contains("Backlog") && wide.contains("Done"));
@@ -1606,7 +1610,61 @@ fn narrow_boards_show_fewer_stages() {
     let mid = screen_sized(&ui, 90, 30);
     assert!(mid.contains("Done") && !mid.contains("Backlog"), "the window follows the focus:\n{mid}");
     let narrow = screen_sized(&ui, 62, 30);
-    assert!(narrow.contains("Done  0") && !narrow.contains("Ready  2"), "{narrow}");
+    assert!(narrow.contains("Review  1") && !narrow.contains("Ready  2"), "{narrow}");
+}
+
+#[test]
+fn h_and_l_skip_empty_stages() {
+    let fx = Fx::seeded();
+    let review = fx.task("Order history", Stack::Backend, Stage::Ready);
+    fx.submit(&review);
+    let mut ui = fx.ui();
+    assert_eq!(ui.column, 0);
+    press(&mut ui, "l");
+    assert_eq!(ui.column, 1, "Backlog → Ready");
+    press(&mut ui, "l");
+    assert_eq!(ui.column, 3, "In progress is empty, so Ready → Review");
+    press(&mut ui, "l");
+    assert_eq!(ui.column, 3, "Done is empty: stay");
+    press(&mut ui, "h");
+    assert_eq!(ui.column, 1, "and back over the empty stages");
+}
+
+#[test]
+fn active_tabs_are_underlined_and_pills_are_rounded() {
+    let fx = Fx::seeded();
+    let ui = Ui::new(&fx.app, IconSet::Nerd, false).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(130, 36)).unwrap();
+    terminal.draw(|f| draw(f, &ui)).unwrap();
+    let buf = terminal.backend().buffer().clone();
+    let row = |y: u16| (0..130).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
+    // Row two holds the view tabs: the active one is underlined in the accent colour, with no fill.
+    let x = row(1).find("Board").map(|b| row(1)[..b].chars().count() as u16).unwrap();
+    let cell = &buf[(x, 1)];
+    assert!(cell.modifier.contains(ratatui::style::Modifier::UNDERLINED));
+    assert_eq!((cell.fg, cell.underline_color), (ui.theme.accent, ui.theme.accent));
+    assert_eq!(cell.bg, ui.theme.bg, "no faded background");
+    // The footer's key caps end in rounded half circles.
+    assert!(row(35).contains('\u{e0b6}') && row(35).contains('\u{e0b4}'), "{}", row(35));
+}
+
+#[test]
+fn every_view_draws_at_every_size_and_icon_tier() {
+    let fx = Fx::seeded();
+    for set in [IconSet::Nerd, IconSet::Unicode, IconSet::Ascii] {
+        let mut ui = Ui::new(&fx.app, set, false).unwrap();
+        for keys in ["1", "2", "3", "4", "5", "6", "1 enter", "esc n", "esc 1 s"] {
+            press(&mut ui, keys);
+            for (w, h) in [(60, 12), (80, 24), (100, 30), (130, 36), (200, 60)] {
+                let s = screen_sized(&ui, w, h);
+                assert!(!s.trim().is_empty(), "{keys} at {w}×{h}");
+                if set != IconSet::Nerd {
+                    assert!(!s.contains('\u{e0b6}'), "rounded caps need a Nerd Font: {keys} {w}×{h}");
+                }
+            }
+        }
+        press(&mut ui, "esc");
+    }
 }
 
 #[test]

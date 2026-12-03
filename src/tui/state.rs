@@ -1018,7 +1018,17 @@ impl<'a> Ui<'a> {
                         d.tab = d.tab.step(by);
                         d.scroll = 0;
                     }
-                    None if self.view == View::Board => move_by(&mut self.column, Stage::ALL.len(), by),
+                    None if self.view == View::Board => {
+                        // Skip empty stages; stay put when nothing lies that way.
+                        let mut i = self.column as isize + by;
+                        while let Some(stage) = usize::try_from(i).ok().and_then(|i| Stage::ALL.get(i)) {
+                            if !self.column_tasks(*stage).is_empty() {
+                                self.column = stage.index();
+                                break;
+                            }
+                            i += by;
+                        }
+                    }
                     None if self.view == View::Config => {
                         // Jump to the first row of the previous or next category.
                         let rows = self.config_rows();

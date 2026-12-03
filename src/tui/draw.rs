@@ -86,6 +86,42 @@ fn add_cost(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     }
 }
 
+/// Nerd Font half circles that round the ends of a filled pill.
+const ROUND_LEFT: &str = "\u{e0b6}";
+const ROUND_RIGHT: &str = "\u{e0b4}";
+
+/// Rows of a multi-line text box in a form.
+const TEXT_BOX_ROWS: u16 = 4;
+
+/// Splits `text` into rows of at most `width` columns, at newlines and at the
+/// width, and finds the row and column of the character index `cursor`.
+// shortcut: breaks inside words; switch to word wrap if long descriptions read badly.
+pub fn wrap_text(text: &str, width: usize, cursor: usize) -> (Vec<String>, (usize, usize)) {
+    let width = width.max(1);
+    let mut rows = vec![String::new()];
+    let mut used = 0;
+    let mut at = None;
+    for (i, c) in text.chars().enumerate() {
+        let w = c.width().unwrap_or(0);
+        if c != '\n' && used + w > width {
+            rows.push(String::new());
+            used = 0;
+        }
+        if i == cursor {
+            at = Some((rows.len() - 1, used));
+        }
+        if c == '\n' {
+            rows.push(String::new());
+            used = 0;
+        } else {
+            rows.last_mut().expect("never empty").push(c);
+            used += w;
+        }
+    }
+    let at = at.unwrap_or((rows.len() - 1, used));
+    (rows, at)
+}
+
 struct Section {
     title: String,
     lines: Vec<Line<'static>>,
@@ -273,6 +309,42 @@ impl Painter<'_, '_> {
         }
     }
 
+    /// An active tab is accent text with an accent underline; others are muted.
+    fn tab_style(&self, active: bool) -> Style {
+        let t = &self.ui.theme;
+        if active {
+            Style::new().fg(t.accent).add_modifier(Modifier::BOLD | Modifier::UNDERLINED).underline_color(t.accent)
+        } else {
+            Style::new().fg(t.muted)
+        }
+    }
+
+    /// A filled pill such as ` key `: in the Nerd tier its end spaces become
+    /// rounded caps in the fill colour, so the width stays the same.
+    fn pill(&self, padded: String, style: Style) -> Vec<Span<'static>> {
+        let inner = padded.strip_prefix(' ').and_then(|s| s.strip_suffix(' '));
+        match (style.bg, inner) {
+            (Some(bg), Some(inner)) if self.ui.icons.set == IconSet::Nerd => vec![
+                Span::styled(ROUND_LEFT, Style::new().fg(bg)),
+                Span::styled(inner.to_string(), style),
+                Span::styled(ROUND_RIGHT, Style::new().fg(bg)),
+            ],
+            _ => vec![Span::styled(padded, style)],
+        }
+    }
+
+    /// Rounds the two end cells of a one-row highlight filled with `fill` on `under`.
+    fn round_ends(&self, f: &mut Frame, rect: Rect, fill: Color, under: Color) {
+        if self.ui.icons.set != IconSet::Nerd || rect.width < 2 {
+            return;
+        }
+        for (x, glyph) in [(rect.x, ROUND_LEFT), (rect.right() - 1, ROUND_RIGHT)] {
+            if let Some(cell) = f.buffer_mut().cell_mut((x, rect.y)) {
+                cell.set_symbol(glyph).set_fg(fill).set_bg(under);
+            }
+        }
+    }
+
     fn header(&self, f: &mut Frame, area: Rect) {
         let ui = self.ui;
         let t = &ui.theme;
@@ -350,17 +422,14 @@ impl Painter<'_, '_> {
                 _ => 0,
             };
             let active = *view == ui.view;
-            let pill = if active {
-                Style::new().bg(t.selection).fg(t.text).add_modifier(Modifier::BOLD)
-            } else {
-                Style::new().fg(t.muted)
-            };
+            let pill = self.tab_style(active);
             let start = spans.len();
-            spans.push(Span::styled(format!(" {}", view.label()), pill));
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(view.label(), pill));
             if count > 0 {
                 spans.push(Span::styled(format!(" {count}"), pill.fg(t.magenta).add_modifier(Modifier::BOLD)));
             }
-            spans.push(Span::styled(" ", pill));
+            spans.push(Span::raw(" "));
             let width: u16 = spans[start..].iter().map(|s| s.content.width() as u16).sum();
             ui.hit(Rect { x, y: tabs.y, width, height: 1 }, Hit::View(*view));
             x += width + 1;
@@ -529,15 +598,15 @@ impl Painter<'_, '_> {
             if keys.is_empty() {
                 continue;
             }
-            let cap = Span::styled(format!(" {} ", keys.join(" ")), Style::new().bg(t.selection).fg(t.text));
+            let cap = self.pill(format!(" {} ", keys.join(" ")), Style::new().bg(t.selection).fg(t.text));
             let text = Span::styled(format!("{label}   "), Style::new().fg(t.muted));
-            let width = (cap.content.width() + text.content.width()) as u16;
+            let width = (cap.iter().map(|s| s.content.width()).sum::<usize>() + text.content.width()) as u16;
             if x + width > area.right() {
                 break;
             }
             ui.hit(Rect { x, y: area.y, width: width.saturating_sub(3), height: 1 }, Hit::Action(actions[0]));
             x += width;
-            spans.push(cap);
+            spans.extend(cap);
             spans.push(text);
         }
         let used: usize = spans.iter().map(|s| s.content.width()).sum();
@@ -555,19 +624,16 @@ impl Painter<'_, '_> {
             Style::new().fg(t.muted),
         );
         let right = if let Some(toast) = &ui.toast {
-            Span::styled(
-                format!(" {} ", toast.text),
-                Style::new().fg(t.bg).bg(if toast.error { t.red } else { t.green }),
-            )
+            self.pill(format!(" {} ", toast.text), Style::new().fg(t.bg).bg(if toast.error { t.red } else { t.green }))
         } else if !ui.pending.is_empty() {
-            Span::styled(format!(" {} … ", ui.pending_text()), Style::new().fg(t.yellow))
+            vec![Span::styled(format!(" {} … ", ui.pending_text()), Style::new().fg(t.yellow))]
         } else {
-            match self.status_line() {
+            vec![match self.status_line() {
                 Some(s) if s.content.width() <= room => s,
                 _ => cost,
-            }
+            }]
         };
-        let width = (right.content.width() as u16).min(area.width);
+        let width = (right.iter().map(|s| s.content.width()).sum::<usize>() as u16).min(area.width);
         let slot = Rect { x: area.x + area.width - width, width, ..area };
         f.render_widget(Clear, slot);
         f.render_widget(Line::from(right).style(Style::new().bg(t.bg)), slot);
@@ -627,7 +693,7 @@ impl Painter<'_, '_> {
                 let width = pill.width() as u16;
                 ui.hit(Rect { x, y: area.y, width, height: 1 }, Hit::Column(i));
                 x += width + 1;
-                strip.push(Span::styled(pill, style.fg(if on { t.text } else { self.stage_color(*stage) })));
+                strip.extend(self.pill(pill, style.fg(if on { t.text } else { self.stage_color(*stage) })));
                 strip.push(Span::raw(" "));
             }
             f.render_widget(Line::from(strip), Rect { height: 1, ..area });
@@ -645,7 +711,9 @@ impl Painter<'_, '_> {
             let focused = i == ui.column;
             let mut title = Style::new().fg(t.text);
             if focused {
-                title = title.add_modifier(Modifier::BOLD);
+                // The stage h/l moved to: bold, underlined in its colour.
+                title =
+                    title.add_modifier(Modifier::BOLD | Modifier::UNDERLINED).underline_color(self.stage_color(stage));
             }
             let head = Line::from(vec![
                 Span::styled(format!(" {} ", self.dot(stage.as_str())), Style::new().fg(self.stage_color(stage))),
@@ -844,8 +912,11 @@ impl Painter<'_, '_> {
     ) {
         let t = &self.ui.theme;
         let head = Row::new(header.iter().map(|h| Cell::from(h.to_string())))
-            .style(Style::new().fg(t.faint).add_modifier(Modifier::BOLD));
+            .style(Style::new().fg(t.faint).add_modifier(Modifier::BOLD))
+            .bottom_margin(1);
         let count = rows.len();
+        // A blank line under every row keeps long tables readable.
+        let rows: Vec<Row> = rows.into_iter().map(|r| r.bottom_margin(1)).collect();
         let table = Table::new(rows, widths.to_vec())
             .header(head)
             .column_spacing(2)
@@ -855,9 +926,9 @@ impl Painter<'_, '_> {
         let inner = block.inner(area);
         f.render_widget(block, area);
         f.render_stateful_widget(table, inner, &mut state);
-        let room = inner.height.saturating_sub(1) as usize;
+        let room = inner.height.saturating_sub(2).div_ceil(2) as usize;
         for (row, index) in (state.offset()..count).take(room).enumerate() {
-            let y = inner.y + 1 + row as u16;
+            let y = inner.y + 2 + 2 * row as u16;
             self.ui.hit(Rect { x: inner.x, y, width: inner.width, height: 1 }, Hit::Row(index));
         }
     }
@@ -1341,6 +1412,10 @@ impl Painter<'_, '_> {
                 list.push(Section { title: r.group.to_string(), lines: Vec::new(), accent: false, hits: Vec::new() });
             }
             let s = list.last_mut().expect("pushed above");
+            if !s.lines.is_empty() {
+                s.lines.push(Line::default());
+                y += 1;
+            }
             let selected = index == ui.config_row;
             // Settings the user changed stand out from the defaults.
             let changed = r.group != "file" && defaults.get(&r.key).is_none_or(|d| *d != r.value);
@@ -1662,20 +1737,17 @@ impl Painter<'_, '_> {
                 Tab::Notes => Some(data.notes.len()),
             };
             let active = *tab == d.tab;
-            let pill = if active {
-                Style::new().bg(t.selection).fg(t.text).add_modifier(Modifier::BOLD)
-            } else {
-                Style::new().fg(t.muted)
-            };
+            let pill = self.tab_style(active);
             let start = tab_spans.len();
-            tab_spans.push(Span::styled(format!(" {}", tab.label()), pill));
+            tab_spans.push(Span::raw(" "));
+            tab_spans.push(Span::styled(tab.label(), pill));
             if let Some(n) = count.filter(|n| *n > 0) {
                 tab_spans.push(Span::styled(
                     format!(" {n}"),
                     if active { pill.fg(t.muted) } else { Style::new().fg(t.faint) },
                 ));
             }
-            tab_spans.push(Span::styled(" ", pill));
+            tab_spans.push(Span::raw(" "));
             let width: u16 = tab_spans[start..].iter().map(|s| s.content.width() as u16).sum();
             ui.hit(Rect { x, y: tabs.y, width, height: 1 }, Hit::Tab(*tab));
             x += width + 1;
@@ -1855,7 +1927,7 @@ impl Painter<'_, '_> {
         for (n, part) in parts.iter().enumerate() {
             let (key, label) = part.split_once(' ').unwrap_or((part, ""));
             let gap = if n + 1 == parts.len() { " " } else { "   " };
-            spans.push(Span::styled(format!(" {key} "), Style::new().bg(t.selection).fg(t.text)));
+            spans.extend(self.pill(format!(" {key} "), Style::new().bg(t.selection).fg(t.text)));
             spans.push(Span::styled(format!("{label}{gap}"), Style::new().fg(t.muted)));
         }
         spans
@@ -1867,15 +1939,15 @@ impl Painter<'_, '_> {
         let y = inner.y + inner.height.saturating_sub(1);
         // Each cap is clickable and acts like its key.
         let mut x = (inner.x + inner.width).saturating_sub(total).max(inner.x);
-        for (pair, part) in spans.chunks(2).zip(text.split(" · ")) {
-            let width: u16 = pair.iter().map(|s| s.content.width() as u16).sum();
-            let key = part.split_once(' ').map_or(part, |(k, _)| k);
+        let parts: Vec<&str> = text.split(" · ").collect();
+        for (n, part) in parts.iter().enumerate() {
+            // Same widths as `caps`: the cap is the key plus two, then the label and its gap.
+            let (key, label) = part.split_once(' ').unwrap_or((part, ""));
+            let (cap, label) = (key.width() as u16 + 2, label.width() as u16);
             if let Ok(key) = Key::parse(key) {
-                let label = pair.get(1).map_or(0, |s| s.content.trim_end().width() as u16);
-                let cap = pair[0].content.width() as u16;
                 self.ui.hit(Rect { x, y, width: cap + label, height: 1 }, Hit::Press(key));
             }
-            x += width;
+            x += cap + label + if n + 1 == parts.len() { 1 } else { 3 };
         }
         f.render_widget(Line::from(spans).alignment(Alignment::Right), Rect { y, height: 1, ..inner });
     }
@@ -1898,8 +1970,31 @@ impl Painter<'_, '_> {
         };
         let head_rows: u16 = if form.subtitle.is_some() { 2 } else { 0 };
         let table_rows: u16 = if table { agents as u16 + 2 } else { 0 };
-        let room = area.height.saturating_sub(message_rows + head_rows + table_rows + 8);
-        let visible = (plain.len() as u16).min(room).max(1);
+        let room = area.height.saturating_sub(message_rows + head_rows + table_rows + 8).max(1);
+        // Multi-line fields get a text box and fields a blank line between them; on short
+        // screens the gaps go first, then the boxes shrink, down to the compact one-row form.
+        let layout = |rows: u16, gap: u16| {
+            let heights: Vec<u16> = plain.iter().map(|(_, x)| if x.is_multiline() { rows } else { 1 }).collect();
+            let all = heights.iter().sum::<u16>() + gap * heights.len().saturating_sub(1) as u16;
+            (heights, gap, all)
+        };
+        let (heights, gap, _) = [(TEXT_BOX_ROWS, 1), (3, 1), (2, 1), (3, 0), (2, 0), (1, 1)]
+            .into_iter()
+            .map(|(rows, gap)| layout(rows, gap))
+            .find(|(.., all)| *all <= room)
+            .unwrap_or_else(|| layout(1, 0));
+        let span = |from: usize, to: usize| heights[from..=to].iter().sum::<u16>() + gap * (to - from) as u16;
+        let focus_pos = plain.iter().position(|(i, _)| *i == form.focus).unwrap_or(0);
+        // Show the fields around the focus: as many before it as fit, then after it.
+        let mut first = focus_pos;
+        while first > 0 && span(first - 1, focus_pos) <= room {
+            first -= 1;
+        }
+        let mut last = focus_pos;
+        while last + 1 < plain.len() && span(first, last + 1) <= room {
+            last += 1;
+        }
+        let visible = if plain.is_empty() { 1 } else { span(first, last).min(room) };
         let inner = self.popup(f, area, &form.title, width, head_rows + visible + table_rows + message_rows + 5);
         let mut y = inner.y;
         let row_rect = |y: u16| Rect { y, height: 1, ..inner };
@@ -1914,13 +2009,12 @@ impl Painter<'_, '_> {
         }
 
         // Label and value rows.
-        let focus_pos = plain.iter().position(|(i, _)| *i == form.focus).unwrap_or(0);
-        let first = focus_pos.saturating_sub(visible as usize - 1);
         let value_width = (inner.width as usize).saturating_sub(label_width + 6);
-        for (row, (i, field)) in plain.iter().skip(first).take(visible as usize).enumerate() {
+        let mut ry = y;
+        for (n, (i, field)) in plain.iter().enumerate().take(last + 1).skip(first) {
             let focused = *i == form.focus;
-            let ry = y + row as u16;
-            self.ui.hit(row_rect(ry), Hit::Field(*i));
+            let height = heights[n];
+            self.ui.hit(Rect { y: ry, height, ..inner }, Hit::Field(*i));
             let mut spans = vec![Span::styled(
                 format!(" {:<label_width$}  ", field.label.to_lowercase()),
                 Style::new().fg(if focused { t.text } else { t.muted }),
@@ -1946,7 +2040,7 @@ impl Painter<'_, '_> {
                         let width = label.width() as u16 + 2;
                         self.ui.hit(Rect { x, width, ..row_rect(ry) }, Hit::Choice(*i, n));
                         x += width + 1;
-                        spans.push(Span::styled(format!(" {label} "), style));
+                        spans.extend(self.pill(format!(" {label} "), style));
                         spans.push(Span::raw(" "));
                     }
                 }
@@ -1964,6 +2058,27 @@ impl Painter<'_, '_> {
                         }
                     }
                 }
+                FieldKind::Text { input, multiline: true } => {
+                    // A text box under the value column, filled darker like an input well.
+                    let x = inner.x + label_width as u16 + 3;
+                    let well = Rect { x, y: ry, width: (inner.x + inner.width).saturating_sub(x + 1), height };
+                    let (rows, (row, col)) =
+                        wrap_text(&input.value(), well.width.saturating_sub(1) as usize, input.cursor());
+                    let top = if focused { row.saturating_sub(height as usize - 1) } else { 0 };
+                    let lines: Vec<Line> = if rows.iter().all(String::is_empty) && !focused {
+                        vec![Line::from(Span::styled("-", Style::new().fg(t.faint)))]
+                    } else {
+                        rows.into_iter().skip(top).map(Line::from).collect()
+                    };
+                    let fill = if focused { t.selection } else { t.bg };
+                    f.render_widget(Paragraph::new(Line::from(spans)).style(Style::new().bg(t.panel)), row_rect(ry));
+                    f.render_widget(Paragraph::new(lines).style(Style::new().bg(fill).fg(t.text)), well);
+                    if focused {
+                        f.set_cursor_position(Position::new(x + col as u16, ry + (row - top) as u16));
+                    }
+                    ry += height + gap;
+                    continue;
+                }
                 FieldKind::Text { input, .. } => {
                     let (piece, col) = self.text_window(field, input, focused, value_width);
                     if piece.is_empty() && !focused {
@@ -1978,6 +2093,10 @@ impl Painter<'_, '_> {
             }
             let bg = if focused { t.selection } else { t.panel };
             f.render_widget(Paragraph::new(Line::from(spans)).style(Style::new().bg(bg)), row_rect(ry));
+            if focused {
+                self.round_ends(f, row_rect(ry), bg, t.panel);
+            }
+            ry += height + gap;
         }
         y += visible;
 
@@ -2074,13 +2193,14 @@ impl Painter<'_, '_> {
         // Bottom line: the primary button on the left, key caps on the right.
         let last = inner.y + inner.height.saturating_sub(1);
         if let Some(label) = &form.button {
-            let btn =
-                Span::styled(format!(" {label} "), Style::new().bg(t.accent).fg(t.bg).add_modifier(Modifier::BOLD));
-            let width = btn.content.width() as u16;
+            let btn = self.pill(format!(" {label} "), Style::new().bg(t.accent).fg(t.bg).add_modifier(Modifier::BOLD));
+            let width = btn.iter().map(|s| s.content.width() as u16).sum();
             if let Ok(save) = Key::parse("ctrl-s") {
                 self.ui.hit(Rect { x: inner.x + 1, y: last, width, height: 1 }, Hit::Press(save));
             }
-            f.render_widget(Line::from(vec![Span::raw(" "), btn]), Rect { y: last, height: 1, ..inner });
+            let mut line = vec![Span::raw(" ")];
+            line.extend(btn);
+            f.render_widget(Line::from(line), Rect { y: last, height: 1, ..inner });
         }
         self.keys_line(f, inner, &form.footer);
     }
@@ -2207,5 +2327,22 @@ impl Painter<'_, '_> {
         } else {
             Line::from(line.to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod wrap_tests {
+    use super::wrap_text;
+
+    #[test]
+    fn wraps_at_newlines_and_width_and_tracks_the_cursor() {
+        let (rows, at) = wrap_text("abcdef\ngh", 4, 5);
+        assert_eq!(rows, ["abcd", "ef", "gh"]);
+        assert_eq!(at, (1, 1));
+        assert_eq!(wrap_text("abcdef\ngh", 4, 9).1, (2, 2), "at the end, on the last row");
+        assert_eq!(wrap_text("abcd", 4, 4).1, (0, 4), "at the end of a full row");
+        assert_eq!(wrap_text("ab\n", 4, 3), (vec!["ab".to_string(), String::new()], (1, 0)));
+        assert_eq!(wrap_text("", 0, 0), (vec![String::new()], (0, 0)));
+        assert_eq!(wrap_text("日本語", 4, 2).0, ["日本", "語"], "wide characters count double");
     }
 }
