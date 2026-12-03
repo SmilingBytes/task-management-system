@@ -1235,9 +1235,10 @@ fn drawing_covers_the_less_common_states() {
         "{s}"
     );
 
-    // With a project filter the card shows the branch instead of the project.
+    // With a project filter the card leaves the project name out.
     press(&mut ui, "esc 1 p j enter");
-    assert!(screen(&ui).contains("feat/t-2-fix-cart-total"));
+    let s = screen(&ui);
+    assert!(s.contains("T-2 · feat · be") && !s.contains("feat · be · "), "{s}");
     // Blocked and archived tasks say so in the detail view; old events show their date.
     tasks::set_archived(&ctx, ME, 3, true).unwrap();
     fx.clock.advance(chrono::Duration::days(2));

@@ -14,7 +14,7 @@ use super::form::{FieldKind, Form};
 use super::state::{Confirm, ConfirmPurpose, Detail, Dialog, Picker, Tab, TextView, Ui, View};
 use crate::cli::render::ago;
 use crate::config::icons::IconSet;
-use crate::domain::agent::combined_progress;
+use crate::domain::agent::{combined_progress, is_paused};
 use crate::domain::naming::short_name;
 use crate::domain::usage::{format_cost, format_tokens};
 use crate::domain::{AgentStatus, LogLevel, NoteKind, Priority, Session, Stage, Task, TokenCounts};
@@ -64,7 +64,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         return;
     }
     let [head, body, foot] =
-        Layout::vertical([Constraint::Length(1), Constraint::Min(0), Constraint::Length(1)]).areas(area);
+        Layout::vertical([Constraint::Length(2), Constraint::Min(0), Constraint::Length(1)]).areas(area);
     p.header(f, head);
     let body = Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body };
     match (&ui.detail, &ui.data.detail) {
@@ -127,12 +127,22 @@ impl Painter<'_, '_> {
 
     /// A progress bar of `width` cells followed by the percentage.
     fn bar(&self, pct: u8, width: usize, color: Color) -> Vec<Span<'static>> {
-        let (full, empty) = if self.ui.icons.set == IconSet::Ascii { ("=", "-") } else { ("━", "─") };
+        let (full, empty) = if self.ui.icons.set == IconSet::Ascii { ("=", "-") } else { ("━", "━") };
         let filled = (usize::from(pct.min(100)) * width).div_ceil(100).min(width);
         vec![
             Span::styled(full.repeat(filled), Style::new().fg(color)),
             Span::styled(empty.repeat(width - filled), Style::new().fg(self.ui.theme.faint)),
             Span::styled(format!(" {pct:>3}%"), Style::new().fg(self.ui.theme.muted)),
+        ]
+    }
+
+    /// A bar without the percentage.
+    fn bar_plain(&self, pct: u8, width: usize, color: Color) -> Vec<Span<'static>> {
+        let (full, empty) = if self.ui.icons.set == IconSet::Ascii { ("=", "-") } else { ("━", "━") };
+        let filled = (usize::from(pct.min(100)) * width).div_ceil(100).min(width);
+        vec![
+            Span::styled(full.repeat(filled), Style::new().fg(color)),
+            Span::styled(empty.repeat(width - filled), Style::new().fg(self.ui.theme.faint)),
         ]
     }
 
@@ -171,15 +181,47 @@ impl Painter<'_, '_> {
 
     // ---- frame -----------------------------------------------------------
 
+    fn paused(&self, id: i64) -> bool {
+        let sessions: Vec<Session> = self.ui.sessions_of(id).into_iter().cloned().collect();
+        is_paused(&sessions, self.now, self.ui.app.ctx().lease)
+    }
+
     fn header(&self, f: &mut Frame, area: Rect) {
         let ui = self.ui;
         let t = &ui.theme;
-        let mut spans = vec![
-            Span::styled(" tms ", Style::new().bg(t.accent).fg(t.bg).add_modifier(Modifier::BOLD)),
-            Span::raw(" "),
-        ];
+        let [top, tabs] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
         let ctx = ui.app.ctx();
+
+        // Row one: who and where, and the state of the work at a glance.
+        let project = ui.project.map_or("all projects", |id| ui.project_name(id));
+        let left = vec![
+            Span::styled(" tms ", Style::new().bg(t.accent).fg(t.bg).add_modifier(Modifier::BOLD)),
+            Span::styled(format!("  {} {project}", self.icon("project")), Style::new().fg(t.muted)),
+        ];
+        f.render_widget(Line::from(left), top);
+
         let live = ui.data.sessions.iter().filter(|s| s.is_live(self.now, ctx.lease)).count();
+        let paused = ui.data.tasks.iter().filter(|x| x.stage == Stage::InProgress && self.paused(x.id)).count();
+        let total = ui.data.tasks.len();
+        let done = ui.data.tasks.iter().filter(|x| x.stage == Stage::Done).count();
+        let mut right = Vec::new();
+        if live > 0 {
+            right.push(Span::styled(format!("{} ", self.icon("working")), Style::new().fg(t.green)));
+            right.push(Span::styled(format!("{live} running   "), Style::new().fg(t.muted)));
+        }
+        if paused > 0 {
+            right.push(Span::styled(format!("{} ", self.icon("paused")), Style::new().fg(t.yellow)));
+            right.push(Span::styled(format!("{paused} paused   "), Style::new().fg(t.muted)));
+        }
+        if total > 0 {
+            let pct = (done * 100).checked_div(total).unwrap_or(0) as u8;
+            right.extend(self.bar_plain(pct, 14, t.green));
+            right.push(Span::styled(format!("  {done} of {total} done "), Style::new().fg(t.muted)));
+        }
+        f.render_widget(Line::from(right).alignment(Alignment::Right), top);
+
+        // Row two: view tabs as pills, filters on the right.
+        let mut spans = vec![Span::raw(" ")];
         for (i, view) in View::ALL.iter().enumerate() {
             let count = match view {
                 View::Review => ui.review_tasks().len(),
@@ -187,17 +229,20 @@ impl Painter<'_, '_> {
                 _ => 0,
             };
             let active = *view == ui.view;
-            let style =
-                if active { Style::new().fg(t.accent).add_modifier(Modifier::BOLD) } else { Style::new().fg(t.muted) };
-            spans.push(Span::styled(format!(" {} ", i + 1), Style::new().fg(if active { t.accent } else { t.faint })));
-            spans.push(Span::styled(view.label(), style));
+            let pill = if active {
+                Style::new().bg(t.selection).fg(t.text).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().fg(t.muted)
+            };
+            spans.push(Span::styled(format!(" {} {}", i + 1, view.label()), pill));
             if count > 0 {
                 let color = if *view == View::Review { t.magenta } else { t.green };
-                spans.push(Span::styled(format!(" {count}"), Style::new().fg(color).add_modifier(Modifier::BOLD)));
+                spans.push(Span::styled(format!(" {count}"), pill.fg(color).add_modifier(Modifier::BOLD)));
             }
+            spans.push(Span::styled(" ", pill));
             spans.push(Span::raw(" "));
         }
-        f.render_widget(Line::from(spans), area);
+        f.render_widget(Line::from(spans), tabs);
 
         let mut right = Vec::new();
         if !ui.search.is_empty() {
@@ -209,9 +254,7 @@ impl Painter<'_, '_> {
         if ui.show_archived {
             right.push(Span::styled("+archived   ", Style::new().fg(t.muted)));
         }
-        let project = ui.project.map_or("all projects", |id| ui.project_name(id));
-        right.push(Span::styled(format!("{} {project} ", self.icon("project")), Style::new().fg(t.blue)));
-        f.render_widget(Line::from(right).alignment(Alignment::Right), area);
+        f.render_widget(Line::from(right).alignment(Alignment::Right), tabs);
     }
 
     fn hints(&self) -> Vec<(Action, &'static str)> {
@@ -269,8 +312,8 @@ impl Painter<'_, '_> {
             if key.is_empty() {
                 continue;
             }
-            spans.push(Span::styled(key, Style::new().fg(t.accent)));
-            spans.push(Span::styled(format!(" {label}   "), Style::new().fg(t.muted)));
+            spans.push(Span::styled(format!(" {key} "), Style::new().bg(t.selection).fg(t.text)));
+            spans.push(Span::styled(format!("{label}   "), Style::new().fg(t.muted)));
         }
         f.render_widget(Line::from(spans), area);
         let right = if let Some(toast) = &ui.toast {
@@ -323,108 +366,147 @@ impl Painter<'_, '_> {
         if let Some(msg) = self.nothing_yet() {
             return self.empty(f, area, &msg);
         }
-        let columns = Layout::horizontal([Constraint::Ratio(1, 5); 5]).spacing(1).split(area);
+        let columns = Layout::horizontal([Constraint::Ratio(1, 5); 5]).spacing(2).split(area);
         for (i, stage) in Stage::ALL.iter().enumerate() {
             let col = columns[i];
             let tasks = ui.column_tasks(*stage);
             let focused = i == ui.column;
             let color = self.stage_color(*stage);
-            let mut title = Style::new().fg(color);
+            let mut title = Style::new().fg(if focused { t.text } else { t.muted });
             if focused {
                 title = title.add_modifier(Modifier::BOLD);
             }
+            let dot = if self.ui.icons.set == IconSet::Ascii { self.icon(stage.as_str()) } else { "●" };
             let head = Line::from(vec![
-                Span::styled(format!(" {} {}", self.icon(stage.as_str()), stage.label()), title),
+                Span::styled(format!(" {dot} "), Style::new().fg(color)),
+                Span::styled(stage.label().to_string(), title),
                 Span::styled(format!("  {}", tasks.len()), Style::new().fg(t.faint)),
             ]);
             f.render_widget(head, Rect { height: 1, ..col });
-            let rule = if self.ui.icons.set == IconSet::Ascii { "-" } else { "─" };
-            let rule_style = Style::new().fg(if focused { color } else { t.border });
-            f.render_widget(
-                Span::styled(rule.repeat(col.width as usize), rule_style),
-                Rect { y: col.y + 1, height: 1, ..col },
-            );
 
+            // Cards have different heights, so work out how many fit and
+            // slide the window until the selected one is inside it.
             let cards = Rect { y: col.y + 2, height: col.height.saturating_sub(2), ..col };
-            let capacity = (cards.height as usize / 4).max(1);
-            let offset = ui.rows[i].saturating_sub(capacity - 1);
-            for (slot, task) in tasks.iter().skip(offset).take(capacity).enumerate() {
-                let rect = Rect {
-                    y: cards.y + (slot * 4) as u16,
-                    height: 3.min(cards.height.saturating_sub((slot * 4) as u16)),
-                    ..cards
-                };
-                self.card(f, rect, task, focused && slot + offset == ui.rows[i]);
+            let rendered: Vec<Vec<Line<'static>>> =
+                tasks.iter().map(|task| self.card_lines(task, cards.width.saturating_sub(4) as usize)).collect();
+            let heights: Vec<u16> = rendered.iter().map(|l| l.len() as u16 + 2).collect();
+            let total: u16 = heights.iter().sum();
+            let room = if total > cards.height { cards.height.saturating_sub(1) } else { cards.height };
+            let selected = if focused { ui.rows[i].min(tasks.len().saturating_sub(1)) } else { 0 };
+            let mut first = 0;
+            if focused {
+                while first < selected && heights[first..=selected].iter().sum::<u16>() > room {
+                    first += 1;
+                }
             }
-            if tasks.len() > offset + capacity {
-                let more = format!(" +{} more", tasks.len() - offset - capacity);
+            let mut y = cards.y;
+            let mut shown = first;
+            for n in first..tasks.len() {
+                if y + heights[n] > cards.y + room {
+                    break;
+                }
+                let rect = Rect { y, height: heights[n], ..cards };
+                self.card(f, rect, rendered[n].clone(), focused && n == selected);
+                y += heights[n];
+                shown = n + 1;
+            }
+            if shown < tasks.len() {
+                let more = format!(" +{} more", tasks.len() - shown);
                 let y = cards.y + cards.height.saturating_sub(1);
                 f.render_widget(Span::styled(more, Style::new().fg(t.faint)), Rect { y, height: 1, ..cards });
             }
         }
     }
 
-    fn card(&self, f: &mut Frame, area: Rect, task: &Task, selected: bool) {
+    /// The text inside a card: title, one line of facts, then whatever is
+    /// going on (progress, agents, paused, blocked, ready to start).
+    fn card_lines(&self, task: &Task, width: usize) -> Vec<Line<'static>> {
         let ui = self.ui;
         let t = &ui.theme;
-        let width = area.width as usize;
-        let bg = if selected { t.selection } else { t.bg };
-        let marker = if selected {
-            Span::styled(if ui.icons.set == IconSet::Ascii { ">" } else { "▌" }, Style::new().fg(t.accent))
-        } else {
-            Span::raw(" ")
-        };
-        let key = task.key();
-        let title_width = width.saturating_sub(key.width() + 5);
-        let mut title_style = Style::new().fg(t.text);
-        if selected {
-            title_style = title_style.add_modifier(Modifier::BOLD);
+        let quiet = matches!(task.stage, Stage::Backlog | Stage::Done) || task.archived;
+        let mut title_spans = Vec::new();
+        if matches!(task.priority, Priority::Urgent | Priority::High) {
+            title_spans.push(self.priority_span(task.priority));
+            title_spans.push(Span::raw(" "));
         }
+        let used: usize = title_spans.iter().map(|s| s.content.width()).sum();
+        let mut title_style = Style::new().fg(if quiet { t.muted } else { t.text });
         if task.archived {
             title_style = Style::new().fg(t.faint).add_modifier(Modifier::CROSSED_OUT);
         }
-        let line1 = Line::from(vec![
-            marker.clone(),
-            Span::styled(key, Style::new().fg(self.stage_color(task.stage))),
-            Span::raw(" "),
-            self.priority_span(task.priority),
-            Span::raw(" "),
-            Span::styled(fit(&task.title, title_width), title_style),
-        ]);
-        let mut line2 = vec![
-            marker.clone(),
-            Span::styled(format!("{} · {} ", task.kind.branch_prefix(), task.stack.short()), Style::new().fg(t.muted)),
-        ];
-        let bar_width = width.saturating_sub(line2[1].content.width() + 8).clamp(4, 12);
-        line2.extend(self.bar(self.task_progress(task), bar_width, self.stage_color(task.stage)));
+        title_spans.push(Span::styled(fit(&task.title, width.saturating_sub(used)), title_style));
 
-        let mut line3 = vec![marker];
-        if task.blocked {
-            let why = task.blocked_reason.as_deref().unwrap_or("blocked");
-            line3.push(Span::styled(
-                fit(&format!("{} {why}", self.icon("blocked")), width.saturating_sub(2)),
-                Style::new().fg(t.red),
-            ));
-        } else {
-            let agents = self.agent_spans(task.id);
-            let has_agents = !agents.is_empty();
-            line3.extend(agents);
-            if let Some(cost) = self.cost_of(task.id) {
-                line3.push(Span::styled(
-                    format!("{}{cost}", if has_agents { "  " } else { "" }),
-                    Style::new().fg(t.faint),
-                ));
-            } else if !has_agents {
-                let hint = if ui.project.is_none() {
-                    ui.project_name(task.project_id).to_string()
-                } else {
-                    task.branch.clone()
-                };
-                line3.push(Span::styled(fit(&hint, width.saturating_sub(2)), Style::new().fg(t.faint)));
+        let mut meta = format!("{} · {} · {}", task.key(), task.kind.branch_prefix(), task.stack.short());
+        if ui.project.is_none() {
+            // Only when it fits whole; a cut-off name is worse than none.
+            let with_project = format!("{meta} · {}", ui.project_name(task.project_id));
+            if with_project.width() <= width {
+                meta = with_project;
             }
         }
-        let text = Paragraph::new(vec![line1, Line::from(line2), Line::from(line3)]).style(Style::new().bg(bg));
-        f.render_widget(text, area);
+        let mut lines =
+            vec![Line::from(title_spans), Line::from(Span::styled(fit(&meta, width), Style::new().fg(t.muted)))];
+
+        if task.blocked {
+            let why = task.blocked_reason.as_deref().unwrap_or("blocked");
+            lines.push(Line::from(Span::styled(
+                fit(&format!("{} {why}", self.icon("blocked")), width),
+                Style::new().fg(t.red),
+            )));
+            return lines;
+        }
+        let agents = self.agent_spans(task.id);
+        match task.stage {
+            Stage::Backlog | Stage::Done => {}
+            Stage::Ready if agents.is_empty() => {
+                lines.push(Line::from(Span::styled(
+                    format!("{} ready to start", self.icon("working")),
+                    Style::new().fg(t.blue),
+                )));
+            }
+            _ => {
+                lines.push(Line::from(self.bar(
+                    self.task_progress(task),
+                    width.saturating_sub(5).clamp(4, 16),
+                    self.stage_color(task.stage),
+                )));
+                let mut row = agents;
+                if row.is_empty() && task.stage == Stage::InProgress && self.paused(task.id) {
+                    let last = ui.sessions_of(task.id).iter().map(|s| s.last_seen()).max();
+                    let when = last.map(|at| format!(" · {}", ago(self.now, at))).unwrap_or_default();
+                    row.push(Span::styled(
+                        fit(&format!("{} paused{when}", self.icon("paused")), width),
+                        Style::new().fg(t.yellow),
+                    ));
+                }
+                if let Some(cost) = self.cost_of(task.id) {
+                    row.push(Span::styled(
+                        format!("{}{cost}", if row.is_empty() { "" } else { "  " }),
+                        Style::new().fg(t.faint),
+                    ));
+                }
+                if !row.is_empty() {
+                    lines.push(Line::from(row));
+                }
+            }
+        }
+        lines
+    }
+
+    fn card(&self, f: &mut Frame, area: Rect, lines: Vec<Line<'static>>, selected: bool) {
+        let t = &self.ui.theme;
+        let mut title_lines = lines;
+        if selected {
+            if let Some(first) = title_lines.first_mut() {
+                first.spans.iter_mut().for_each(|s| s.style = s.style.add_modifier(Modifier::BOLD));
+            }
+        }
+        let block = self
+            .bordered()
+            .border_style(Style::new().fg(if selected { t.accent } else { t.border }))
+            .padding(Padding::horizontal(1))
+            .style(Style::new().bg(if selected { t.panel } else { t.bg }));
+        f.render_widget(Paragraph::new(title_lines).block(block), area);
     }
 
     fn table<'r>(
@@ -502,11 +584,27 @@ impl Painter<'_, '_> {
         );
     }
 
+    /// A rounded box, or a `+ - |` one in the ASCII tier.
+    fn bordered(&self) -> Block<'static> {
+        if self.ui.icons.set == IconSet::Ascii {
+            Block::bordered().border_set(ratatui::symbols::border::Set {
+                top_left: "+",
+                top_right: "+",
+                bottom_left: "+",
+                bottom_right: "+",
+                vertical_left: "|",
+                vertical_right: "|",
+                horizontal_top: "-",
+                horizontal_bottom: "-",
+            })
+        } else {
+            Block::bordered().border_type(BorderType::Rounded)
+        }
+    }
+
     fn panel(&self, title: &str, focused: bool) -> Block<'static> {
         let t = &self.ui.theme;
-        let border = if self.ui.icons.set == IconSet::Ascii { BorderType::Plain } else { BorderType::Rounded };
-        Block::bordered()
-            .border_type(border)
+        self.bordered()
             .border_style(Style::new().fg(if focused { t.focus } else { t.border }))
             .title(Span::styled(format!(" {title} "), Style::new().fg(if focused { t.accent } else { t.muted })))
             .padding(Padding::horizontal(1))
@@ -780,7 +878,10 @@ impl Painter<'_, '_> {
     fn tab_lines(&self, d: &Detail, data: &TaskDetail) -> Vec<Line<'static>> {
         let t = &self.ui.theme;
         let head = |text: &str| {
-            Line::from(Span::styled(text.to_string(), Style::new().fg(t.accent).add_modifier(Modifier::BOLD)))
+            Line::from(vec![
+                Span::styled("▎ ", Style::new().fg(t.faint)),
+                Span::styled(text.to_string(), Style::new().fg(t.cyan).add_modifier(Modifier::BOLD)),
+            ])
         };
         let faint = |text: String| Line::from(Span::styled(text, Style::new().fg(t.faint)));
         let mut lines = Vec::new();
@@ -947,7 +1048,7 @@ impl Painter<'_, '_> {
         f.render_widget(Line::from(spans), title);
         let pill = Line::from(Span::styled(
             format!("{} {} ", self.icon(task.stage.as_str()), task.stage.label()),
-            Style::new().fg(stage),
+            Style::new().fg(stage).add_modifier(Modifier::BOLD),
         ))
         .alignment(Alignment::Right);
         f.render_widget(pill, title);
@@ -966,16 +1067,20 @@ impl Painter<'_, '_> {
                 Tab::Notes => Some(data.notes.len()),
             };
             let active = *tab == d.tab;
-            let style = if active {
-                Style::new().fg(t.accent).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            let pill = if active {
+                Style::new().bg(t.selection).fg(t.text).add_modifier(Modifier::BOLD)
             } else {
                 Style::new().fg(t.muted)
             };
-            tab_spans.push(Span::styled(tab.label(), style));
+            tab_spans.push(Span::styled(format!(" {}", tab.label()), pill));
             if let Some(n) = count.filter(|n| *n > 0) {
-                tab_spans.push(Span::styled(format!(" {n}"), Style::new().fg(t.faint)));
+                tab_spans.push(Span::styled(
+                    format!(" {n}"),
+                    if active { pill.fg(t.muted) } else { Style::new().fg(t.faint) },
+                ));
             }
-            tab_spans.push(Span::raw("   "));
+            tab_spans.push(Span::styled(" ", pill));
+            tab_spans.push(Span::raw(" "));
         }
         if d.tab == Tab::Logs && d.follow {
             tab_spans.push(Span::styled("following", Style::new().fg(t.green)));
@@ -997,7 +1102,7 @@ impl Painter<'_, '_> {
         let task = &data.task;
         let agents_height = (data.agents.len() as u16 * 2 + 2).clamp(3, 12);
         let [details, agents, usage] =
-            Layout::vertical([Constraint::Length(11), Constraint::Length(agents_height), Constraint::Min(7)])
+            Layout::vertical([Constraint::Length(11), Constraint::Length(agents_height), Constraint::Length(8)])
                 .areas(area);
         let width = details.width.saturating_sub(4) as usize;
         let row = |icon: &str, label: &str, value: String| {
