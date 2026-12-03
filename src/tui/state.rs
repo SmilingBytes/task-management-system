@@ -553,8 +553,17 @@ impl<'a> Ui<'a> {
         let now = ctx.now();
         let busy: Vec<TaskId> = match app.store.sessions() {
             Ok(all) => {
-                let mut ids: Vec<TaskId> =
-                    all.iter().filter(|s| s.is_live(now, ctx.lease)).map(|s| s.task_id).collect();
+                // Submitted agents too, while their task is open: they may be asked for more.
+                let open = |id: TaskId| self.data.tasks.iter().any(|t| t.id == id && t.stage != Stage::Done);
+                let mut ids: Vec<TaskId> = all
+                    .iter()
+                    .filter(|s| {
+                        s.is_live(now, ctx.lease)
+                            || (s.state == crate::domain::SessionState::Submitted && open(s.task_id))
+                    })
+                    .map(|s| s.task_id)
+                    .collect();
+                ids.sort_unstable();
                 ids.dedup();
                 ids
             }

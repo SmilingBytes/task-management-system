@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::Ctx;
 use crate::config::Config;
-use crate::domain::{Price, TaskId, TokenCounts, UsageSummary};
+use crate::domain::{Price, SessionState, TaskId, TokenCounts, UsageSummary};
 use crate::error::Result;
 use crate::infra::transcript;
 
@@ -34,6 +34,14 @@ fn import_transcript(ctx: &Ctx, root: &Path, id: TaskId, session: &str, conversa
     ctx.store.tx(|s| {
         for r in &records {
             s.upsert_usage(id, session, &r.model, &r.message_id, &r.tokens, r.at.unwrap_or_else(|| ctx.now()))?;
+        }
+        // A submitted agent cannot report any more, so its transcript is how we see it working again.
+        let latest = records.iter().filter_map(|r| r.at).max();
+        if let (Some(mut sess), Some(at)) = (s.find_session(session)?, latest) {
+            if sess.state == SessionState::Submitted && sess.heartbeat_at.is_none_or(|h| at > h) {
+                sess.heartbeat_at = Some(at);
+                s.update_session(&sess)?;
+            }
         }
         Ok(records.len())
     })
@@ -84,6 +92,27 @@ mod tests {
             workdir: None,
         };
         agents::register_launch(&w.ctx(), ME, id, req, info).unwrap().name
+    }
+
+    #[test]
+    fn transcript_activity_after_submitting_counts_as_seen() {
+        let w = World::new();
+        let cfg = Config::defaults();
+        let t = w.task("Coupon codes", Stack::Backend, Stage::Ready);
+        let name = launch(&w, t.id, AgentStack::Be, "claude", "conv-be");
+        let ended = chrono::DateTime::parse_from_rfc3339("2026-12-02T19:00:00Z").unwrap().to_utc();
+        let mut s = w.ctx().store.find_session(&name).unwrap().unwrap();
+        (s.state, s.ended_at, s.heartbeat_at) = (SessionState::Submitted, Some(ended), Some(ended));
+        w.ctx().store.update_session(&s).unwrap();
+
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".claude/projects/-srv-shop-api");
+        std::fs::create_dir_all(&dir).unwrap();
+        // `line` stamps its record 2026-12-02T19:15:38.983Z, a quarter hour after submitting.
+        std::fs::write(dir.join("conv-be.jsonl"), line("m1", "claude-opus-5-5", 10, 10, 0, 0, 0)).unwrap();
+        collect(&w.ctx(), &cfg, home.path().to_str(), t.id).unwrap();
+        let seen = w.ctx().store.find_session(&name).unwrap().unwrap().heartbeat_at.unwrap();
+        assert_eq!(seen.to_rfc3339(), "2026-12-02T19:15:38.983+00:00");
     }
 
     #[test]
