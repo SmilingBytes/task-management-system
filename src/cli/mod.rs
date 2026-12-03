@@ -160,6 +160,7 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
                         stack: *s,
                         model: None,
                         prompt: None,
+                        extra: None,
                     })
                     .collect()
             } else {
@@ -170,7 +171,7 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
             p.emit(&launched, |l| render::launched(l, "Started"))?;
         }
         Command::Resume { task, sessions } => {
-            let launched = app.launcher(&ctx).resume(&me, parse_id(&task)?, &sessions)?;
+            let launched = app.launcher(&ctx).resume(&me, parse_id(&task)?, &sessions, &BTreeMap::new())?;
             p.emit(&launched, |l| render::launched(l, "Resumed"))?;
         }
         Command::Attach { sessions, task } => {

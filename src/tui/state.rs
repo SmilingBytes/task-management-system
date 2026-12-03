@@ -17,6 +17,7 @@ use crate::config::edit::{self as config_edit, Setting};
 use crate::config::icons::{IconSet, Icons};
 use crate::config::theme::Theme;
 use crate::config::{Config, State as Remembered};
+use crate::domain::naming::short_name;
 use crate::domain::project::{parse_meta, parse_worktrunk, worktrunk_label};
 use crate::domain::task::format_id;
 use crate::domain::AgentStatus;
@@ -139,6 +140,8 @@ pub enum FormPurpose {
     Template(Option<String>),
     /// The whole configuration file.
     ConfigFile,
+    /// Resume these sessions, each with an optional extra prompt.
+    Resume(TaskId, Vec<String>),
 }
 
 /// How the agents view groups its rows.
@@ -1202,6 +1205,7 @@ impl<'a> Ui<'a> {
                                 s.as_str().to_string(),
                                 t.model.clone().unwrap_or_default(),
                                 self.app.cfg.agent.default_prompt.clone(),
+                                String::new(),
                             )
                         })
                         .collect();
@@ -1719,7 +1723,7 @@ impl<'a> Ui<'a> {
             Field::choice("runner", "Agent runner", runners, runner).hint("The agent program. Saved on the task"),
         ];
         debug_assert_eq!(fields.len(), START_HEAD);
-        for (i, (role, side, model, prompt)) in rows.iter().enumerate() {
+        for (i, (role, side, model, prompt, extra)) in rows.iter().enumerate() {
             let n = i + 1;
             fields.push(
                 Field::text(&format!("role.{i}"), &format!("Agent {n} role"), role)
@@ -1733,6 +1737,7 @@ impl<'a> Ui<'a> {
             fields.push(Field::pick(&format!("prompt.{i}"), &format!("Agent {n} prompt"), &prompts, prompt).hint(
                 "The first message this agent gets: a template from templates/ or [prompts]. `tms prompts` lists them",
             ));
+            fields.push(Field::long(&format!("extra.{i}"), &format!("Agent {n} extra prompt"), extra).hint(EXTRA_HINT));
         }
         let mut form = Form::new(&format!("Start agents on {}", task.key()), fields);
         form.focus = focus.min(form.fields.len().saturating_sub(1));
@@ -1803,7 +1808,7 @@ impl<'a> Ui<'a> {
             .take_while(|i| form.fields.iter().any(|f| f.key == format!("role.{i}")))
             .map(|i| {
                 let get = |k: &str| form.get(&format!("{k}.{i}"));
-                (get("role"), get("side"), get("model"), get("prompt"))
+                (get("role"), get("side"), get("model"), get("prompt"), get("extra"))
             })
             .collect()
     }
@@ -1995,6 +2000,7 @@ impl<'a> Ui<'a> {
                     side,
                     task.model.clone().unwrap_or_default(),
                     prompt,
+                    String::new(),
                 ));
                 START_HEAD + (rows.len() - 1) * START_ROW
             }
@@ -2201,10 +2207,11 @@ impl<'a> Ui<'a> {
             FormPurpose::Start(id) => {
                 let agents = Ui::start_rows(form)
                     .into_iter()
-                    .map(|(role, side, model, prompt)| {
+                    .map(|(role, side, model, prompt, extra)| {
                         let model = Some(model.trim().to_string()).filter(|m| !m.is_empty());
                         let prompt = Some(prompt).filter(|p| !p.is_empty());
-                        Ok(AgentSpec { role: role.trim().to_string(), stack: side.parse()?, model, prompt })
+                        let extra = Some(extra).filter(|e| !e.trim().is_empty());
+                        Ok(AgentSpec { role: role.trim().to_string(), stack: side.parse()?, model, prompt, extra })
                     })
                     .collect::<Result<Vec<_>>>()?;
                 let request = StartRequest {
@@ -2216,6 +2223,12 @@ impl<'a> Ui<'a> {
                 };
                 let started = app.launcher(&ctx).start(&me, request)?;
                 format!("Started {}", started.iter().map(|l| l.session.name.as_str()).collect::<Vec<_>>().join(", "))
+            }
+            FormPurpose::Resume(id, names) => {
+                let extra =
+                    names.iter().enumerate().map(|(i, n)| (n.clone(), form.get(&format!("extra.{i}")))).collect();
+                let l = app.launcher(&ctx).resume(&me, *id, names, &extra)?;
+                format!("Resumed {}", l.iter().map(|x| x.session.name.as_str()).collect::<Vec<_>>().join(", "))
             }
             FormPurpose::Feedback(id) => {
                 let stage: Stage = form.get("stage").parse()?;
@@ -2273,11 +2286,21 @@ impl<'a> Ui<'a> {
                 self.change(r, dispatch_summary);
             }
             PickPurpose::Resume(id) => {
-                let names: Vec<String> = if value == "*" { Vec::new() } else { vec![value.to_string()] };
-                let r = app.launcher(&app.ctx()).resume(&self.me, id, &names);
-                self.change(r, |l| {
-                    format!("Resumed {}", l.iter().map(|x| x.session.name.as_str()).collect::<Vec<_>>().join(", "))
-                });
+                // Ask for an optional extra prompt per agent before resuming.
+                let names: Vec<String> = match value {
+                    "*" => app.launcher(&app.ctx()).resumable(id).map(|l| l.into_iter().map(|s| s.name).collect()),
+                    one => Ok(vec![one.to_string()]),
+                }
+                .unwrap_or_default();
+                let fields = names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| Field::long(&format!("extra.{i}"), &short_name(n), "").hint(EXTRA_HINT))
+                    .collect();
+                let mut form = Form::new(&format!("Resume {}", format_id(id)), fields);
+                form.button = Some(format!("Resume {} agent{}", names.len(), if names.len() == 1 { "" } else { "s" }));
+                form.footer = "enter resume · tab next · ctrl-e editor · esc cancel".to_string();
+                self.form(FormPurpose::Resume(id, names), form);
             }
             PickPurpose::Attach | PickPurpose::Stop => return self.session_chosen(&purpose, value),
             PickPurpose::Sort => {
@@ -2346,9 +2369,12 @@ impl<'a> Ui<'a> {
 /// Fields before the agent rows in the start dialog: host, runner.
 const START_HEAD: usize = 2;
 /// Fields per agent row: role, side, model, prompt.
-const START_ROW: usize = 4;
+const START_ROW: usize = 5;
 /// One agent row of the start dialog: role, side, model, prompt.
-type StartRow = (String, String, String, String);
+type StartRow = (String, String, String, String, String);
+
+const EXTRA_HINT: &str =
+    "Optional. Added after this agent's prompt: what to focus on, who to talk to. ctrl-e opens your editor";
 
 fn project_form(title: &str, p: Option<&Project>, wt_installed: bool) -> Form {
     let meta = p

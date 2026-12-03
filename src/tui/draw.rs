@@ -53,7 +53,7 @@ fn short_model(model: &str) -> String {
 }
 
 fn is_agent_cell(key: &str) -> bool {
-    ["role.", "side.", "model.", "prompt."].iter().any(|p| key.starts_with(p))
+    ["role.", "side.", "model.", "prompt.", "extra."].iter().any(|p| key.starts_with(p))
 }
 
 /// A rectangle of at most `w` × `h` in the middle of `area`.
@@ -1827,9 +1827,9 @@ impl Painter<'_, '_> {
         let t = &self.ui.theme;
         let table = form.fields.iter().any(|x| x.key == "role.0");
         let plain: Vec<(usize, &super::form::Field)> =
-            form.fields.iter().enumerate().filter(|(_, x)| !is_agent_cell(&x.key)).collect();
+            form.fields.iter().enumerate().filter(|(_, x)| !(table && is_agent_cell(&x.key))).collect();
         let label_width = plain.iter().map(|(_, x)| x.label.width()).max().unwrap_or(0);
-        let width = (if table { 92 } else { 76 }).min(area.width.saturating_sub(4));
+        let width = (if table { 112 } else { 76 }).min(area.width.saturating_sub(4));
         let message_color = if form.error.is_some() { t.red } else { t.muted };
         let message = form.error.clone().or_else(|| form.focused().map(|field| field.hint.clone())).unwrap_or_default();
         let wrap = (width as usize).saturating_sub(4).max(1);
@@ -1927,20 +1927,22 @@ impl Painter<'_, '_> {
         // Agents as one table: role, side, model and the session name that follows.
         if table {
             y += 1;
-            let cols = [4u16, 12, 8, 14, 16];
+            let cols = [4u16, 12, 8, 14, 16, 22];
             let head = Line::from(Span::styled(
                 format!(
-                    " {:<c0$}{:<c1$}{:<c2$}{:<c3$}{:<c4$}SESSION NAME",
+                    " {:<c0$}{:<c1$}{:<c2$}{:<c3$}{:<c4$}{:<c5$}SESSION NAME",
                     "#",
                     "ROLE",
                     "SIDE",
                     "MODEL",
                     "PROMPT",
+                    "EXTRA PROMPT",
                     c0 = cols[0] as usize,
                     c1 = cols[1] as usize,
                     c2 = cols[2] as usize,
                     c3 = cols[3] as usize,
-                    c4 = cols[4] as usize
+                    c4 = cols[4] as usize,
+                    c5 = cols[5] as usize
                 ),
                 Style::new().fg(t.faint).add_modifier(Modifier::BOLD),
             ));
@@ -1956,7 +1958,7 @@ impl Painter<'_, '_> {
                     Rect { x, width: cols[0], ..row_rect(ry) },
                 );
                 x += cols[0];
-                for (k, key) in ["role", "side", "model", "prompt"].iter().enumerate() {
+                for (k, key) in ["role", "side", "model", "prompt", "extra"].iter().enumerate() {
                     let id = format!("{key}.{n}");
                     let Some(index) = form.fields.iter().position(|x| x.key == id) else { continue };
                     let field = &form.fields[index];
@@ -1980,8 +1982,9 @@ impl Painter<'_, '_> {
                         }
                         FieldKind::Text { input, .. } => {
                             let (piece, col) = self.text_window(field, input, focused, w as usize - 2);
-                            if piece.is_empty() && !focused && *key == "model" {
-                                let hint = Span::styled(" default", Style::new().fg(t.faint).bg(t.panel));
+                            if piece.is_empty() && !focused && matches!(*key, "model" | "extra") {
+                                let shown = if *key == "model" { " default" } else { " -" };
+                                let hint = Span::styled(shown, Style::new().fg(t.faint).bg(t.panel));
                                 f.render_widget(Paragraph::new(Line::from(hint)).style(style), cell);
                             } else {
                                 f.render_widget(Paragraph::new(format!(" {piece}")).style(style), cell);

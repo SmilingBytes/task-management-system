@@ -286,6 +286,9 @@ pub fn move_to(ctx: &Ctx, actor: &str, id: TaskId, to: Stage) -> Result<Task> {
         }
         let holding = s.sessions_for(id)?.iter().filter(|a| a.state.holds_claim()).count();
         t.stage.check_human_move(to, holding)?;
+        if to == Stage::Review {
+            crate::services::agents::check_criteria_met(s, &t)?;
+        }
         let from = t.stage;
         t.stage = to;
         t.updated_at = ctx.now();

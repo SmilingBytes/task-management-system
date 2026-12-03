@@ -412,11 +412,15 @@ fn agent_protocol_from_claim_to_merge() {
         ],
     );
 
+    // Review needs every acceptance criterion met.
+    let err = env.tms().env("TMS_AGENT", BE).args(["agent", "submit", "-m", "Coupons work"]).output().unwrap();
+    assert_eq!(err.status.code(), Some(4));
+    let err = String::from_utf8_lossy(&err.stderr);
+    assert!(err.contains("1 of 2 acceptance criteria are not met (2. Expired codes are refused)"), "{err}");
+    env.fails(&["task", "move", "T-1", "review"], 4);
+    env.as_agent(BE, &["agent", "criterion", "2"]);
     let submitted = env.as_agent(BE, &["agent", "submit", "-m", "Coupons work"]);
-    assert!(
-        submitted.contains("now in Review") && submitted.contains("1 acceptance criteria are still unticked"),
-        "{submitted}"
-    );
+    assert!(submitted.contains("now in Review") && !submitted.contains("unticked"), "{submitted}");
     // After submitting, the agent no longer holds the task.
     env.tms().env("TMS_AGENT", BE).args(["agent", "progress", "70"]).assert().code(5);
 
@@ -424,7 +428,7 @@ fn agent_protocol_from_claim_to_merge() {
     for part in [
         "stage     Review",
         "[x] 1.",
-        "[ ] 2.",
+        "[x] 2.",
         "unit tests · passed (ran by tms)",
         "unit tests · FAILED (ran by tms)",
         "preview · passed (reported)",
@@ -623,7 +627,9 @@ fn configuration_commands_and_errors() {
     assert!(env.ok(&["audit", "T-1"]).contains("WHEN (Asia/Dhaka)"));
     env.ok(&["config", "set", "prompts.hotfix", "Fix {task} fast"]);
     assert_eq!(env.ok(&["config", "get", "prompts.hotfix"]), "Fix {task} fast\n");
-    assert!(env.fails(&["config", "set", "hosts.tmux", "x"], 2).contains("cannot be set here"));
+    assert!(env.fails(&["config", "set", "themes.mine.accent", "x"], 2).contains("cannot be set here"));
+    env.ok(&["config", "set", "keys.quit", "ctrl-c, Z Z"]);
+    assert_eq!(env.ok(&["config", "get", "keys.quit"]), "ctrl-c, Z Z\n");
     std::fs::write(env.path("config.toml"), "[keys]\nfly = [\"f\"]\n").unwrap();
 
     let err = env.fails(&["--config", "missing.toml", "project", "list"], 2);
@@ -899,6 +905,8 @@ fn evidence_must_pass_and_be_fresh_before_submitting() {
     assert!(String::from_utf8_lossy(&err.stderr).contains("evidence 'unit tests' failed"));
     // A passing run under the same title clears it.
     env.as_agent(BE, &["agent", "evidence", "--title", "unit tests", "--run", "true"]);
+    env.as_agent(BE, &["agent", "criterion", "1"]);
+    env.as_agent(BE, &["agent", "criterion", "2"]);
     env.as_agent(BE, &["agent", "submit", "-m", "done"]);
 
     // A task in Review is decided by review, not moved by hand.

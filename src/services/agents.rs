@@ -492,6 +492,22 @@ fn check_evidence(s: &Store, task: &Task, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// A task enters Review only with every acceptance criterion met.
+pub(crate) fn check_criteria_met(s: &Store, task: &Task) -> Result<()> {
+    let all = s.criteria(task.id)?;
+    let open: Vec<String> = all.iter().filter(|c| !c.done).map(|c| format!("{}. {}", c.position, c.text)).collect();
+    if open.is_empty() {
+        return Ok(());
+    }
+    Err(Error::NotAllowed(format!(
+        "{} cannot go to review: {} of {} acceptance criteria are not met ({}). Tick each one once it is met: `tms agent criterion <n>`",
+        task.key(),
+        open.len(),
+        all.len(),
+        open.join("; ")
+    )))
+}
+
 /// How an agent's submit note starts; review feedback after it is open.
 pub(crate) const SUBMIT_NOTE: &str = "Submitted for review:";
 
@@ -527,6 +543,7 @@ pub fn submit(ctx: &Ctx, name: &str, summary: &str) -> Result<SubmitOutcome> {
             s.sessions_for(task.id)?.into_iter().filter(|a| a.state.holds_claim()).map(|a| a.name).collect();
         let in_review = waiting_on.is_empty();
         if in_review {
+            check_criteria_met(s, &task)?;
             task.stage = Stage::Review;
             ctx.audit(Some(task.id), name, "task.moved", "in-progress -> review")?;
         }
@@ -562,7 +579,7 @@ fn end_session(
         let holding = rest.iter().any(|a| a.state.holds_claim());
         let submitted = rest.iter().any(|a| a.state == SessionState::Submitted);
         let paused = rest.iter().any(|a| a.state == SessionState::Stopped);
-        if !holding && submitted && !paused {
+        if !holding && submitted && !paused && check_criteria_met(s, &task).is_ok() {
             task.stage = Stage::Review;
             ctx.audit(Some(task.id), actor, "task.moved", "in-progress -> review")?;
         } else if !holding && !submitted && !paused {
