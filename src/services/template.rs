@@ -18,12 +18,24 @@ pub fn shell_quote(value: &str) -> String {
     }
 }
 
+/// Appends template text, squeezing runs of whitespace into one space.
+/// Only the template's own text goes through here, never a value.
+fn push_text(out: &mut String, text: &str) {
+    for c in text.chars() {
+        if !c.is_whitespace() {
+            out.push(c);
+        } else if !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+}
+
 fn fill(segment: &str, vars: &BTreeMap<&str, String>, template: &str) -> Result<(String, bool)> {
     let mut out = String::new();
     let mut all_set = true;
     let mut rest = segment;
     while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
+        push_text(&mut out, &rest[..open]);
         let after = &rest[open + 1..];
         let close =
             after.find('}').ok_or_else(|| Error::Config(format!("unclosed '{{' in command template: {template}")))?;
@@ -40,29 +52,36 @@ fn fill(segment: &str, vars: &BTreeMap<&str, String>, template: &str) -> Result<
         }
         rest = &after[close + 1..];
     }
-    out.push_str(rest);
+    push_text(&mut out, rest);
     Ok((out, all_set))
 }
 
-/// Renders a template into a shell command line.
+/// Renders a template into a shell command line. Whitespace in the
+/// template is normalised; values are inserted byte for byte.
 pub fn render(template: &str, vars: &BTreeMap<&str, String>) -> Result<String> {
     let mut out = String::new();
+    // Appends a filled piece: its text is literal template text around
+    // quoted values, so it is copied as is except for the joining space.
+    fn join(out: &mut String, piece: &str) {
+        let piece = if out.is_empty() || out.ends_with(' ') { piece.trim_start() } else { piece };
+        out.push_str(piece);
+    }
     let mut rest = template;
     while let Some(open) = rest.find('[') {
         let (text, _) = fill(&rest[..open], vars, template)?;
-        out.push_str(&text);
+        join(&mut out, &text);
         let after = &rest[open + 1..];
         let close =
             after.find(']').ok_or_else(|| Error::Config(format!("unclosed '[' in command template: {template}")))?;
         let (group, all_set) = fill(&after[..close], vars, template)?;
         if all_set {
-            out.push_str(&group);
+            join(&mut out, &group);
         }
         rest = &after[close + 1..];
     }
     let (text, _) = fill(rest, vars, template)?;
-    out.push_str(&text);
-    Ok(out.split_whitespace().collect::<Vec<_>>().join(" "))
+    join(&mut out, &text);
+    Ok(out.trim_end().to_string())
 }
 
 /// Rewrites characters a host does not accept in session names.
@@ -73,6 +92,13 @@ pub fn sanitize(name: &str, replace: &BTreeMap<String, String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn values_keep_their_whitespace_while_the_template_is_normalised() {
+        let v = vars(&[("dir", "/srv/be  repo\tx"), ("model", ""), ("cmd", "a\n b")]);
+        let line = render("cd   {dir}  &&\n  run [--model {model}]  {cmd} ", &v).unwrap();
+        assert_eq!(line, "cd '/srv/be  repo\tx' && run 'a\n b'");
+    }
 
     fn vars(pairs: &[(&'static str, &str)]) -> BTreeMap<&'static str, String> {
         pairs.iter().map(|(k, v)| (*k, v.to_string())).collect()

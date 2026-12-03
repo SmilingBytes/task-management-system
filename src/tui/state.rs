@@ -1101,7 +1101,10 @@ impl<'a> Ui<'a> {
     }
 
     fn task_form(&self, title: &str, task: Option<&Task>, project: &str) -> Form {
-        let names: Vec<&str> = self.data.projects.iter().map(|p| p.name.as_str()).collect();
+        let mut names: Vec<&str> = self.data.projects.iter().map(|p| p.name.as_str()).collect();
+        if !project.is_empty() && !names.contains(&project) {
+            names.push(project);
+        }
         let text = |f: fn(&Task) -> &str| task.map(f).unwrap_or("").to_string();
         let mut fields = vec![
             Field::pick("project", "Project", &names, project),

@@ -300,11 +300,7 @@ mod tests {
         .unwrap()
     }
 
-    fn submit(w: &World, id: TaskId, stack: AgentStack) -> String {
-        let name =
-            agents::claim(&w.ctx(), id, ClaimRequest { role: "dev".into(), stack: Some(stack), ..Default::default() })
-                .unwrap()
-                .name;
+    fn evidence(w: &World, name: &str) {
         let ev = EvidenceInput {
             kind: EvidenceKind::Note,
             title: "checked by hand".into(),
@@ -314,7 +310,15 @@ mod tests {
             passed: None,
             verified: false,
         };
-        agents::add_evidence(&w.ctx(), &name, ev).unwrap();
+        agents::add_evidence(&w.ctx(), name, ev).unwrap();
+    }
+
+    fn submit(w: &World, id: TaskId, stack: AgentStack) -> String {
+        let name =
+            agents::claim(&w.ctx(), id, ClaimRequest { role: "dev".into(), stack: Some(stack), ..Default::default() })
+                .unwrap()
+                .name;
+        evidence(w, &name);
         agents::submit(&w.ctx(), &name, "done").unwrap();
         name
     }
@@ -496,6 +500,12 @@ mod tests {
         let again =
             agents::claim(&w.ctx(), t.id, ClaimRequest { name: Some(name.clone()), ..Default::default() }).unwrap();
         assert_eq!(again.state, SessionState::Active);
+        // Evidence from before the feedback does not count for the new round.
+        let stale = agents::submit(&w.ctx(), &name, "fixed").unwrap_err();
+        assert_eq!(stale.exit_code(), 4);
+        assert!(stale.to_string().contains("new evidence for the requested changes"), "{stale}");
+        w.clock.advance(chrono::Duration::seconds(60));
+        evidence(&w, &name);
         assert!(agents::submit(&w.ctx(), &name, "fixed").unwrap().in_review);
         assert_eq!(request_changes(&w.ctx(), ME, 99, "x").unwrap_err().exit_code(), 3);
     }

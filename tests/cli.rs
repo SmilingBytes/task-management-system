@@ -819,6 +819,9 @@ fn less_common_outputs() {
     assert!(body.starts_with("[… 24001 bytes of earlier output left out …]") && body.len() < 16_100, "{}", body.len());
     let shown = env.ok(&["task", "show", "T-1"]);
     assert!(shown.contains("note · context · - (reported)") && shown.contains("lint · FAILED (reported)"), "{shown}");
+    // The failed check has to be redone before the hand-over.
+    env.tms().env("TMS_AGENT", AGENT).args(["agent", "submit", "-m", "planned"]).assert().code(4);
+    env.as_agent(AGENT, &["agent", "evidence", "--title", "lint", "--passed"]);
     env.as_agent(AGENT, &["agent", "submit", "-m", "planned"]);
     let approved = env.ok(&["approve", "T-1"]);
     assert_eq!(approved, "Approved T-1: Plan the launch is Done.\n");
@@ -835,4 +838,136 @@ fn a_branch_can_be_created_without_checking_it_out() {
     assert!(env.ok(&["diff", "T-1", "--patch"]).trim().is_empty());
     // On another day the listing shows hours and days.
     assert!(env.ok(&["diff", "T-1"]).contains("0 commit(s)"));
+}
+
+#[test]
+fn evidence_must_pass_and_be_fresh_before_submitting() {
+    let env = Env::new();
+    env.seeded();
+    env.ok(&["agent", "claim", "T-1", "--role", "dev", "--stack", "be"]);
+
+    // A failing run is recorded, and blocks the hand-over.
+    env.as_agent(BE, &["agent", "evidence", "--title", "unit tests", "--run", "false"]);
+    let err = env.tms().env("TMS_AGENT", BE).args(["agent", "submit", "-m", "done"]).output().unwrap();
+    assert_eq!(err.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&err.stderr).contains("evidence 'unit tests' failed"));
+    // A passing run under the same title clears it.
+    env.as_agent(BE, &["agent", "evidence", "--title", "unit tests", "--run", "true"]);
+    env.as_agent(BE, &["agent", "submit", "-m", "done"]);
+
+    // A task in Review is decided by review, not moved by hand.
+    for to in ["in-progress", "ready", "backlog"] {
+        assert!(env.fails(&["task", "move", "T-1", to], 4).contains("tms reject"));
+    }
+
+    // After feedback, the old evidence no longer counts.
+    env.ok(&["reject", "T-1", "-m", "expired codes still apply"]);
+    env.ok(&["agent", "claim", "T-1", "--as", BE]);
+    let err = env.tms().env("TMS_AGENT", BE).args(["agent", "submit", "-m", "again"]).output().unwrap();
+    assert_eq!(err.status.code(), Some(4));
+    assert!(String::from_utf8_lossy(&err.stderr).contains("new evidence for the requested changes"));
+    std::thread::sleep(Duration::from_millis(20));
+    env.as_agent(BE, &["agent", "evidence", "--title", "unit tests", "--run", "true"]);
+    env.as_agent(BE, &["agent", "submit", "-m", "again"]);
+    assert_eq!(env.json(&["task", "show", "T-1"])["task"]["stage"], "review");
+}
+
+#[test]
+fn branches_stay_unique_and_archived_projects_are_frozen() {
+    let env = Env::new();
+    env.seeded();
+    env.ok(&["project", "add", "blog", "--backend", "be"]);
+
+    // Restoring a task whose branch was taken meanwhile is refused.
+    env.ok(&["task", "add", "one", "-p", "shop", "--branch", "shared"]);
+    env.ok(&["task", "archive", "T-2"]);
+    env.ok(&["task", "add", "two", "-p", "shop", "--branch", "shared"]);
+    assert!(env.fails(&["task", "restore", "T-2"], 2).contains("branch 'shared' is already used"));
+    // So is moving a task to a project where its branch is taken.
+    env.ok(&["task", "add", "three", "-p", "blog", "--branch", "shared"]);
+    assert!(env.fails(&["task", "edit", "T-4", "-p", "shop"], 2).contains("branch 'shared' is already used"));
+
+    // Titles are found whatever their case, beyond ASCII too.
+    env.ok(&["task", "add", "Écran d'accueil", "-p", "shop"]);
+    for needle in ["Écran", "écran", "ÉCRAN", "t-5"] {
+        assert!(env.ok(&["task", "list", "--search", needle]).contains("T-5"), "{needle}");
+    }
+    assert!(env.ok(&["task", "list", "--search", "100%"]).contains("No tasks"));
+
+    // An archived project hides its tasks and takes no new work.
+    env.ok(&["task", "add", "Old thing", "-p", "blog", "--ready"]);
+    env.ok(&["project", "edit", "blog", "--archive"]);
+    assert!(!env.ok(&["task", "list"]).contains("T-6"));
+    assert!(!env.ok(&["agent", "next"]).contains("T-6"));
+    let err = env.fails(&["agent", "claim", "T-6", "--role", "dev", "--stack", "be"], 4);
+    assert!(err.contains("project 'blog' is archived"), "{err}");
+    assert!(env.ok(&["task", "list", "-p", "blog"]).contains("T-6"), "still reachable by naming the project");
+
+    env.fails(&["agents", "--task", "T-999"], 3);
+}
+
+#[test]
+fn a_failed_launch_changes_nothing_and_paths_keep_their_spaces() {
+    let env = Env::new();
+    env.seeded();
+    let odd = env.repo("odd  repo");
+    env.ok(&["project", "add", "odd", "--backend", odd.to_str().unwrap()]);
+    env.ok(&["task", "add", "Spaces", "-p", "odd", "--ready"]);
+    let log = env.path("started.log");
+    std::fs::write(
+        env.path("config.toml"),
+        format!(
+            r#"
+[hosts.plain]
+bin = "sh"
+start = "cd {{dir}}   &&   pwd > {log}   && : {{command}}"
+attach = "true {{session}}"
+
+[hosts.broken]
+bin = "sh"
+start = "exit 3 # {{dir}} {{command}}"
+attach = "true {{session}}"
+
+[runners.echo]
+bin = "sh"
+start = "true {{prompt}}"
+
+[pricing."odd"]
+input = 1.0
+output = 1.0
+cache_write_1h = -5.0
+"#,
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    let err = env.fails(&["hosts"], 2);
+    assert!(err.contains("pricing.\"odd\""), "{err}");
+    let config = std::fs::read_to_string(env.path("config.toml")).unwrap().replace("-5.0", "5.0");
+    std::fs::write(env.path("config.toml"), config).unwrap();
+
+    // A host that fails to start anything: the task is Ready again and the name is free.
+    for _ in 0..2 {
+        env.fails(&["run", "T-1", "--host", "broken", "--runner", "echo", "-a", "dev:be"], 1);
+        assert_eq!(env.json(&["task", "show", "T-1"])["task"]["stage"], "ready");
+        let agents = env.json(&["agents", "--task", "T-1"]);
+        let names: Vec<&str> =
+            agents.as_array().unwrap().iter().map(|a| a["session"]["name"].as_str().unwrap()).collect();
+        assert_eq!(names, vec![BE]);
+    }
+
+    // The directory reaches the shell with both of its spaces.
+    env.ok(&["run", "T-2", "--host", "plain", "--runner", "echo", "-a", "dev:be"]);
+    assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), odd.canonicalize().unwrap().to_str().unwrap());
+}
+
+#[test]
+fn older_opus_models_keep_their_own_price() {
+    let env = Env::new();
+    env.seeded();
+    env.ok(&["agent", "claim", "T-1", "--role", "dev", "--stack", "be"]);
+    env.as_agent(BE, &["agent", "usage", "--model", "claude-opus-4-1-20250805", "--input", "1000000"]);
+    assert_eq!(env.json(&["usage", "T-1"])["cost"], 15.0);
+    env.as_agent(BE, &["agent", "usage", "--model", "claude-opus-4-8", "--input", "1000000"]);
+    assert_eq!(env.json(&["usage", "T-1"])["cost"], 20.0);
 }

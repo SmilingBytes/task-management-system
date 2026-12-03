@@ -161,6 +161,11 @@ impl Stage {
                 "a task reaches Done only by approval: use `tms approve` (or `a` in the TUI)",
             ));
         }
+        if self == Stage::Review {
+            return Err(Error::not_allowed(
+                "a task in Review is decided by review: use `tms approve` or `tms reject` (`a` / `r` in the TUI)",
+            ));
+        }
         if self == Stage::Done {
             return Err(Error::not_allowed("an approved task cannot be reopened; create a follow-up task instead"));
         }
@@ -333,7 +338,10 @@ mod tests {
     fn human_moves() {
         assert!(Stage::Backlog.check_human_move(Stage::Ready, 0).is_ok());
         assert!(Stage::Ready.check_human_move(Stage::InProgress, 0).is_ok());
-        assert!(Stage::Review.check_human_move(Stage::InProgress, 0).is_ok());
+        for to in [Stage::Backlog, Stage::Ready, Stage::InProgress] {
+            let err = Stage::Review.check_human_move(to, 0).unwrap_err();
+            assert!(err.to_string().contains("tms reject"), "{err}");
+        }
         assert!(Stage::InProgress.check_human_move(Stage::Review, 2).is_ok());
         let same = Stage::Ready.check_human_move(Stage::Ready, 0).unwrap_err();
         assert!(same.to_string().contains("already"));

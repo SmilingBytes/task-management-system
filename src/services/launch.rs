@@ -6,13 +6,18 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use chrono::Duration;
 use serde::Serialize;
+
+/// How long a session that tms is starting may be without a terminal
+/// before a sync treats it as ended.
+const STARTING_GRACE_SECS: i64 = 30;
 
 use super::agents::{self, ClaimRequest, LaunchInfo};
 use super::template::{render, sanitize, shell_quote};
 use super::{brief, review, Ctx};
 use crate::config::{Config, HostConfig, RunnerConfig};
-use crate::domain::{AgentSpec, AgentStack, Session, Task, TaskId};
+use crate::domain::{AgentSpec, AgentStack, Session, SessionState, Task, TaskId};
 use crate::error::{Error, Result};
 use crate::ports::{Git, Shell};
 
@@ -254,7 +259,7 @@ impl<'a> Launcher<'a> {
             match self.spawn(host, runner, &task, &session, false) {
                 Ok(l) => started.push(l),
                 Err(e) => {
-                    let _ = agents::stop(ctx, "system", &session.name, "failed to start");
+                    let _ = agents::launch_failed(ctx, &session.name);
                     let done: Vec<&str> = started.iter().map(|l| l.session.name.as_str()).collect();
                     let note = if done.is_empty() {
                         String::new()
@@ -364,6 +369,9 @@ impl<'a> Launcher<'a> {
     /// marks it stopped so it can be resumed later.
     pub fn stop(&self, actor: &str, name: &str, why: &str) -> Result<Task> {
         let session = self.ctx.store.session(name)?;
+        if !session.state.holds_claim() {
+            return Err(Error::NotAllowed(format!("session '{name}' is already {}", session.state)));
+        }
         if let Some(host) = session.host.as_deref().and_then(|h| self.cfg.hosts.get(h)) {
             if let (true, Some(template)) = (self.shell.has(&host.bin), &host.stop) {
                 let line = render(template, &self.host_vars(host, name))?;
@@ -377,8 +385,15 @@ impl<'a> Launcher<'a> {
     /// the names that changed.
     pub fn sync(&self) -> Result<Vec<String>> {
         let mut ended = Vec::new();
+        let now = self.ctx.now();
         for session in self.ctx.store.sessions()? {
             if !session.state.holds_claim() {
+                continue;
+            }
+            // A session being launched right now has no terminal yet.
+            if session.state == SessionState::Starting
+                && now - session.last_seen() < Duration::seconds(STARTING_GRACE_SECS)
+            {
                 continue;
             }
             let Some(host) = session.host.as_deref().and_then(|h| self.cfg.hosts.get(h)) else { continue };
@@ -654,7 +669,7 @@ pub(crate) mod tests {
         let sessions = f.w.store.sessions_for(t.id).unwrap();
         assert_eq!(
             sessions.iter().map(|s| s.state).collect::<Vec<_>>(),
-            vec![SessionState::Starting, SessionState::Stopped]
+            vec![SessionState::Starting, SessionState::Released]
         );
         assert_eq!(sessions[1].note.as_deref(), Some("failed to start"));
     }
@@ -706,7 +721,10 @@ pub(crate) mod tests {
         assert!(gone.to_string().contains("is not running in tmux; resume it with `tms resume T-1`"), "{gone}");
 
         // The other one's terminal dies on its own: sync notices.
+        // Not while it may still be starting, though.
         f.shell.sessions.borrow_mut().clear();
+        assert!(f.with(|l| l.sync()).unwrap().is_empty(), "a session being launched is left alone");
+        f.w.clock.advance(Duration::seconds(STARTING_GRACE_SECS + 1));
         assert_eq!(f.with(|l| l.sync()).unwrap(), vec![fe.clone()]);
         let s = f.w.store.session(&fe).unwrap();
         assert_eq!((s.state, s.note.as_deref()), (SessionState::Stopped, Some("terminal session ended")));
@@ -718,6 +736,11 @@ pub(crate) mod tests {
         assert!(f.with(|l| l.attach_command(&manual)).unwrap_err().to_string().contains("was not started by tms"));
         assert!(f.with(|l| l.sync()).unwrap().is_empty());
         f.with(|l| l.stop(ME, &manual, "")).unwrap();
+
+        // Stopping twice is refused before the host is asked to kill anything.
+        let kills = f.shell.lines().len();
+        assert_eq!(f.with(|l| l.stop(ME, &be, "")).unwrap_err().exit_code(), 4);
+        assert_eq!(f.shell.lines().len(), kills);
         assert_eq!(f.with(|l| l.attach_command("ghost")).unwrap_err().exit_code(), 3);
         assert_eq!(f.with(|l| l.stop(ME, "ghost", "")).unwrap_err().exit_code(), 3);
     }

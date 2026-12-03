@@ -174,7 +174,7 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
         Command::Agents { task } => {
             let _ = app.launcher(&ctx).sync();
             let sessions = match task {
-                Some(t) => app.store.sessions_for(parse_id(&t)?)?,
+                Some(t) => app.store.sessions_for(app.store.task(parse_id(&t)?)?.id)?,
                 None => app.store.sessions()?,
             };
             let now = ctx.now();

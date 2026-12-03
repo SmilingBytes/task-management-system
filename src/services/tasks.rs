@@ -175,7 +175,10 @@ pub fn edit(ctx: &Ctx, actor: &str, id: TaskId, patch: TaskPatch) -> Result<Task
             if project.id != t.project_id && t.branch_locked {
                 return Err(Error::not_allowed("agents have already started on this task; it cannot change project"));
             }
-            t.project_id = project.id;
+            if project.id != t.project_id {
+                t.project_id = project.id;
+                check_branch_free(s, &t)?;
+            }
         }
         if let Some(title) = &patch.title {
             t.title = check_title(title)?;
@@ -336,6 +339,9 @@ pub fn set_archived(ctx: &Ctx, actor: &str, id: TaskId, archived: bool) -> Resul
             if let Some(a) = s.sessions_for(id)?.iter().find(|a| a.state.holds_claim()) {
                 return Err(Error::NotAllowed(format!("agent {} still holds this task; stop it first", a.name)));
             }
+        }
+        if !archived {
+            check_branch_free(s, &t)?;
         }
         t.archived = archived;
         t.updated_at = ctx.now();

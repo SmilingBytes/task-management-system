@@ -68,9 +68,9 @@ Or run `tms` and do the same from the board: `n` new task, `s` start agents,
 
 The lifecycle is enforced. Starting or claiming moves a task to In progress.
 It reaches Review only when every agent on it has submitted, and an agent
-cannot submit without evidence. Only a person approves; approval can merge
+cannot submit without evidence, or while its latest run of a check is failing. Only a person approves; approval can merge
 the branch into the base branch locally (`--merge`, a merge commit, never a push; a conflicting merge is aborted and reported). Rejecting
-sends the task back with feedback that the next brief shows first.
+sends the task back with feedback, which the agents' next brief includes.
 
 ## Terminal UI
 
@@ -116,7 +116,7 @@ tms agent    next | claim | heartbeat | progress | log | decide | criterion
 tms config [--default | --keys | --icons] · tms completions <shell>
 ```
 
-Every command takes `--json`. `--db` and `--config` (or `TMS_DB` and
+Every command that reports data takes `--json`. `--db` and `--config` (or `TMS_DB` and
 `TMS_CONFIG`) select other files. `tms <command> --help` documents each option.
 
 | Exit status | Meaning |

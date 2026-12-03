@@ -240,7 +240,7 @@ impl Config {
             }
         }
         for (model, p) in &self.pricing {
-            let all = [Some(p.input), Some(p.output), p.cache_write, p.cache_read];
+            let all = [Some(p.input), Some(p.output), p.cache_write, p.cache_write_1h, p.cache_read];
             if all.iter().flatten().any(|v| !v.is_finite() || *v < 0.0) {
                 return bad(format!("pricing.\"{model}\" has a negative or non-numeric price"));
             }

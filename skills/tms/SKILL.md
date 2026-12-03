@@ -79,7 +79,9 @@ as self-reported (`--passed` or `--failed` say how it went); use that only for
 things tms cannot run, such as a link or a file path. Kinds: `test`,
 `command`, `file`, `link`, `note`.
 
-At least one piece of evidence is required before submitting.
+At least one piece of evidence is required before submitting, and a failed
+check blocks submitting until a passing run is recorded under the same
+`--title`. After a review sends the task back, new evidence is required.
 
 ## Handing over
 

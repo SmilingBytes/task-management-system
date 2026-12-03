@@ -4,6 +4,8 @@
 //! checks that the session still holds the task and refreshes its heartbeat,
 //! so an agent that lost its claim finds out on its next call.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
 use super::Ctx;
@@ -173,6 +175,14 @@ fn engage(
 ) -> Result<Session> {
     let mut task = s.task(task_id)?;
     task.check_claimable()?;
+    let project = s.project(task.project_id)?;
+    if project.archived {
+        return Err(Error::NotAllowed(format!(
+            "project '{}' is archived; restore it before working on {}",
+            project.name,
+            task.key()
+        )));
+    }
     let name = resolve_name(s, &task, req)?;
     let full = name.to_string();
     let now = ctx.now();
@@ -450,6 +460,32 @@ pub fn report_usage(ctx: &Ctx, name: &str, model: &str, tokens: TokenCounts, mes
     ctx.store.upsert_usage(session.task_id, name, model, &id, &tokens, ctx.now())
 }
 
+/// The evidence gate: the agent must have attached evidence in this round
+/// of work (since the last review feedback), and the latest record under
+/// each title must not be a failure.
+fn check_evidence(s: &Store, task: &Task, name: &str) -> Result<()> {
+    let since = s.notes(task.id)?.iter().filter(|n| n.kind == NoteKind::Feedback).map(|n| n.at).max();
+    let all = s.evidence(task.id)?;
+    let mine: Vec<&Evidence> = all.iter().filter(|e| e.session == name && since.map_or(true, |at| e.at > at)).collect();
+    if mine.is_empty() {
+        let when = if since.is_some() { "new evidence for the requested changes" } else { "evidence" };
+        return Err(Error::NotAllowed(format!(
+            "attach {when} before submitting, e.g. `tms agent evidence --kind test --title \"unit tests\" --run \"<test command>\"`"
+        )));
+    }
+    let mut latest: BTreeMap<&str, &Evidence> = BTreeMap::new();
+    for e in mine {
+        latest.insert(e.title.as_str(), e);
+    }
+    if let Some(failed) = latest.values().find(|e| e.passed == Some(false)) {
+        return Err(Error::NotAllowed(format!(
+            "evidence '{}' failed; fix it and record a passing run under the same title before submitting",
+            failed.title
+        )));
+    }
+    Ok(())
+}
+
 /// The agent is done with its part. The task moves to Review once no other
 /// agent still holds it.
 pub fn submit(ctx: &Ctx, name: &str, summary: &str) -> Result<SubmitOutcome> {
@@ -459,10 +495,8 @@ pub fn submit(ctx: &Ctx, name: &str, summary: &str) -> Result<SubmitOutcome> {
     }
     ctx.store.tx(|s| {
         let (mut session, mut task) = holder(ctx, s, name)?;
-        if ctx.require_evidence && !s.evidence(task.id)?.iter().any(|e| e.session == name) {
-            return Err(Error::not_allowed(
-                "attach evidence before submitting, e.g. `tms agent evidence --kind test --title \"unit tests\" --run \"<test command>\"`",
-            ));
+        if ctx.require_evidence {
+            check_evidence(s, &task, name)?;
         }
         let now = ctx.now();
         session.state = SessionState::Submitted;
@@ -541,6 +575,15 @@ pub fn release(ctx: &Ctx, name: &str, reason: &str) -> Result<Task> {
             return Err(Error::Conflict(format!("session '{name}' is {} and holds no claim", session.state)));
         }
         end_session(ctx, s, session, SessionState::Released, name, "agent.released", reason.trim())
+    })
+}
+
+/// A session that tms registered but could not start gives its claim back,
+/// so the task returns to where it was and the name is free for a retry.
+pub fn launch_failed(ctx: &Ctx, name: &str) -> Result<Task> {
+    ctx.store.tx(|s| {
+        let session = s.session(name)?;
+        end_session(ctx, s, session, SessionState::Released, "system", "agent.released", "failed to start")
     })
 }
 

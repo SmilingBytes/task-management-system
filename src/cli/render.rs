@@ -381,7 +381,7 @@ pub fn candidates(list: &[Candidate]) -> String {
         })
         .collect();
     table(&["ID", "PROJECT", "PRIORITY", "OPEN", "KIND", "TITLE"], &rows)
-        + "\nClaim one with: tms agent claim <ID> --role <Role> --stack <be|fe>"
+        + "\nClaim one with: tms agent claim <ID> --role <role> --stack <be|fe>"
 }
 
 fn section(out: &mut Vec<String>, title: &str, body: &str) {

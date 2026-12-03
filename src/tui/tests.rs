@@ -893,6 +893,7 @@ fn review_queue_approves_merges_and_sends_back() {
 
     // Resubmit, open it and approve with a local merge.
     let name = fx.claim(4, AgentStack::Be);
+    fx.clock.advance(chrono::Duration::seconds(60));
     fx.evidence(&name);
     agents::submit(&fx.app.ctx(), &name, "Fixed").unwrap();
     crate::ports::Git::checkout(&GitCli, fx.be.path(), "main").unwrap();

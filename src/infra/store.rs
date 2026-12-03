@@ -520,26 +520,32 @@ impl Store {
     }
 
     /// Tasks matching the filter, most urgent first, then oldest first.
+    /// Tasks of an archived project are hidden with it unless the filter
+    /// names that project or includes archived tasks.
     pub fn tasks(&self, f: &TaskFilter) -> Result<Vec<Task>> {
-        let search =
-            f.search.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| {
-                format!("%{}%", s.to_lowercase().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
-            });
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {TASK_COLS} FROM tasks
              WHERE (?1 IS NULL OR project_id=?1)
                AND (?2 IS NULL OR stage=?2)
                AND (?3 IS NULL OR stack=?3)
                AND (archived=0 OR ?4)
-               AND (?5 IS NULL OR lower(title) LIKE ?5 ESCAPE '\\' OR lower(branch) LIKE ?5 ESCAPE '\\'
-                    OR ('t-' || id) LIKE ?5 ESCAPE '\\')
+               AND (?4 OR ?1 IS NOT NULL OR project_id NOT IN (SELECT id FROM projects WHERE archived=1))
              ORDER BY priority DESC, id ASC"
         ))?;
         let rows = stmt.query_map(
-            params![f.project_id, f.stage.map(Stage::as_str), f.stack.map(Stack::as_str), f.include_archived, search],
+            params![f.project_id, f.stage.map(Stage::as_str), f.stack.map(Stack::as_str), f.include_archived],
             task_row,
         )?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut tasks: Vec<Task> = rows.collect::<rusqlite::Result<_>>()?;
+        // Matched here, not in SQL: SQLite only folds the case of ASCII letters.
+        if let Some(needle) = f.search.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()) {
+            tasks.retain(|t| {
+                [t.title.as_str(), t.branch.as_str(), t.key().as_str()]
+                    .iter()
+                    .any(|text| text.to_lowercase().contains(&needle))
+            });
+        }
+        Ok(tasks)
     }
 
     /// Whether another task of the same project already uses this branch.
