@@ -216,14 +216,14 @@ cache_read = 0.10
 
 [themes.tokyo-night]
 bg = "#1a1b26"
-panel = "#1f2335"
+panel = "#1f2133"
 border = "#3b4261"
 focus = "#7aa2f7"
 text = "#c0caf5"
-muted = "#a9b1d6"
+muted = "#7f88b5"
 faint = "#565f89"
 accent = "#7aa2f7"
-selection = "#283457"
+selection = "#292e42"
 green = "#9ece6a"
 yellow = "#e0af68"
 red = "#f7768e"

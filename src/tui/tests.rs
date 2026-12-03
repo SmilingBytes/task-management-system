@@ -4,8 +4,10 @@
 use std::path::PathBuf;
 
 use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Terminal;
 use tempfile::TempDir;
+use unicode_width::UnicodeWidthStr;
 
 use super::draw::draw;
 use super::keymap::Key;
@@ -261,8 +263,8 @@ fn board_shows_columns_cards_and_agents() {
     let ui = fx.ui();
     let s = screen(&ui);
     for part in [
-        "1 Board",
-        "5 Projects",
+        " Board ",
+        " Projects ",
         "Backlog  1",
         "Ready  2",
         "In progress  1",
@@ -377,7 +379,7 @@ fn list_view_sorts_filters_and_searches() {
     press(&mut ui, "f G enter");
     assert!(ui.show_archived);
     assert_eq!(ui.list_tasks().len(), 3);
-    assert!(screen(&ui).contains("+archived"));
+    assert!(screen(&ui).contains("with archived"));
     press(&mut ui, "1");
     assert!(screen(&ui).contains("Coupon codes"), "archived cards are drawn");
     press(&mut ui, "esc");
@@ -395,7 +397,7 @@ fn project_picker_and_projects_view() {
     assert!(screen(&ui).contains("All projects"));
     press(&mut ui, "j enter");
     assert_eq!(ui.project.map(|id| ui.project_name(id).to_string()), Some("blog".to_string()));
-    assert!(screen(&ui).contains("▣ blog"));
+    assert!(screen(&ui).contains("tms   blog"));
     assert!(ui.data.tasks.is_empty());
     press(&mut ui, "p");
     assert!(matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.selected == 1), "opens on the current project");
@@ -459,7 +461,7 @@ fn task_form_creates_and_edits_tasks() {
     let mut ui = fx.ui();
     press(&mut ui, "n");
     let s = screen(&ui);
-    assert!(s.contains("New task") && s.contains("Acceptance criteria") && s.contains("enter save"), "{s}");
+    assert!(s.contains("New task") && s.contains("acceptance criteria") && s.contains("enter save"), "{s}");
     press(&mut ui, "enter");
     assert!(form_error(&ui).contains("title"), "{}", form_error(&ui));
     type_text(&mut ui, "Wishlist");
@@ -606,19 +608,19 @@ fn detail_view_tabs_criteria_and_notes() {
     for part in [
         "T-4",
         "Order history",
-        "◑ Review",
+        "● Review",
         "Overview",
         "Activity",
         "Description",
         "Show past orders",
         "Constraints",
-        "Acceptance criteria · 0/2",
+        "Acceptance criteria · 0 of 2",
         "Definition of done",
         "Details",
         "feat/t-4-order-history",
         "Agents · 1",
         "dev·be",
-        "Tokens and cost",
+        "Usage · $0.15 est.",
         "cache read",
         "450.0k",
         "$0.15",
@@ -627,14 +629,14 @@ fn detail_view_tabs_criteria_and_notes() {
     }
     // Narrow screens drop the sidebar but keep the content.
     let narrow = screen_sized(&ui, 80, 24);
-    assert!(narrow.contains("Show past orders") && !narrow.contains("Tokens and cost"), "{narrow}");
+    assert!(narrow.contains("Show past orders") && !narrow.contains("cache read"), "{narrow}");
 
     press(&mut ui, "j space");
     assert_eq!(toast(&ui), "Criterion 2 is met");
-    assert!(screen(&ui).contains("☑ 2. It is tested"));
+    assert!(screen(&ui).contains("✓ 2. It is tested"));
     press(&mut ui, "space k space");
     assert_eq!(toast(&ui), "Criterion 1 is met");
-    assert!(screen(&ui).contains("Acceptance criteria · 1/2"));
+    assert!(screen(&ui).contains("Acceptance criteria · 1 of 2"));
     press(&mut ui, "c");
     type_text(&mut ui, "It is fast");
     press(&mut ui, "enter");
@@ -644,7 +646,7 @@ fn detail_view_tabs_criteria_and_notes() {
 
     press(&mut ui, "l");
     let s = screen(&ui);
-    assert!(s.contains("agent.claimed") && s.contains("task.moved") && s.contains("human:me"), "{s}");
+    assert!(s.contains("agent.claimed") && s.contains("task.moved") && s.contains("00:00  me "), "{s}");
     press(&mut ui, "tab");
     let s = screen(&ui);
     assert!(s.contains("ran the tests") && s.contains("▲") && s.contains("one test is slow"), "{s}");
@@ -731,7 +733,7 @@ fn start_dialog_launches_agents_in_the_chosen_host() {
     assert_eq!(ui.selected_task_id(), Some(1));
     let s = screen(&ui);
     for part in
-        ["Start agents on T-1", "Session host", "‹ tmux ›", "Agent runner", "ROLE", "SESSION NAME", "ctrl-a add agent"]
+        ["Start agents on T-1", "session host", "‹ tmux ›", "agent runner", "ROLE", "SESSION NAME", "ctrl-a add agent"]
     {
         assert!(s.contains(part), "start dialog lacks {part:?}:\n{s}");
     }
@@ -848,7 +850,7 @@ fn review_queue_approves_merges_and_sends_back() {
     let a = fx.task("Order history", Stack::Backend, Stage::Ready);
     fx.submit(&a);
     let mut ui = fx.ui();
-    assert!(screen(&ui).contains("3 Review 1"));
+    assert!(screen(&ui).contains(" Review 1 "));
     press(&mut ui, "a");
     assert!(toast(&ui).contains("only tasks in Review can be approved"), "{}", toast(&ui));
     press(&mut ui, "r");
@@ -861,8 +863,9 @@ fn review_queue_approves_merges_and_sends_back() {
         "Order history",
         "T-4 · submitted just now",
         "Criteria · 0 of 2 met",
-        "Evidence · 1",
-        "unit tests · ran by tms",
+        "Verification · 1",
+        "cargo test",
+        "12 passed",
         "Changes",
         "1 commit(s) on feat/t-4-order-history",
         "work.txt",
@@ -897,12 +900,12 @@ fn review_queue_approves_merges_and_sends_back() {
     assert!(
         s.contains("Approve T-4?")
             && s.contains("2 acceptance criteria are still unticked.")
-            && s.contains("☐ also merge feat/t-4-order-history locally")
+            && s.contains("○ also merge feat/t-4-order-history locally")
             && s.contains("Nothing is ever pushed."),
         "{s}"
     );
     press(&mut ui, "m");
-    assert!(screen(&ui).contains("☑ also merge"));
+    assert!(screen(&ui).contains("✓ also merge"));
     press(&mut ui, "y");
     assert_eq!(toast(&ui), "Approved T-4 and merged feat/t-4-order-history locally");
     assert_eq!(fx.app.store.task(4).unwrap().stage, Stage::Done);
@@ -1216,7 +1219,7 @@ fn drawing_covers_the_less_common_states() {
     assert!(screen(&ui).contains("⊘"));
     press(&mut ui, "3");
     let s = screen(&ui);
-    assert!(s.contains("none attached") && s.contains("does not exist here"), "{s}");
+    assert!(s.contains("no evidence attached") && s.contains("does not exist here"), "{s}");
     press(&mut ui, "enter l l l l");
     let s = screen(&ui);
     assert!(s.contains("feedback") && s.contains("Show your work"), "{s}");
@@ -1251,6 +1254,135 @@ fn drawing_covers_the_less_common_states() {
     press(&mut ui, "esc esc 2 G D");
     let s = screen(&ui);
     assert!(s.contains("-two"), "{s}");
+}
+
+fn mouse(ui: &mut Ui, kind: MouseEventKind, (x, y): (u16, u16)) -> Option<Effect> {
+    ui.handle_mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE })
+}
+
+/// Draws, then clicks (press and release) the first cell of `needle`.
+fn click(ui: &mut Ui, needle: &str) -> Option<Effect> {
+    let at = find(&screen(ui), needle);
+    mouse(ui, MouseEventKind::Down(MouseButton::Left), at);
+    mouse(ui, MouseEventKind::Up(MouseButton::Left), at)
+}
+
+/// Screen position of the first occurrence of `needle`.
+fn find(s: &str, needle: &str) -> (u16, u16) {
+    for (y, line) in s.lines().enumerate() {
+        if let Some(i) = line.find(needle) {
+            return (line[..i].width() as u16, y as u16);
+        }
+    }
+    panic!("{needle:?} is not on screen:\n{s}");
+}
+
+#[test]
+fn the_mouse_selects_opens_switches_and_scrolls() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    click(&mut ui, " List ");
+    assert_eq!(ui.view, View::List);
+    click(&mut ui, "Checkout page");
+    assert_eq!(ui.selected_task_id(), Some(3), "the first click selects");
+    assert!(ui.detail.is_none());
+    click(&mut ui, "Checkout page");
+    assert_eq!(ui.detail.as_ref().map(|d| d.task), Some(3), "a click on the selected row opens it");
+    click(&mut ui, "Activity");
+    assert_eq!(ui.detail.as_ref().map(|d| d.tab), Some(Tab::Activity));
+    click(&mut ui, " Overview");
+    click(&mut ui, "It is tested");
+    assert_eq!(ui.detail.as_ref().map(|d| d.criterion), Some(1));
+    click(&mut ui, "It is tested");
+    assert_eq!(toast(&ui), "Criterion 2 is met", "a second click ticks it");
+    click(&mut ui, "back");
+    assert!(ui.detail.is_none(), "footer hints are buttons");
+
+    // Board: a click picks the column and card; the wheel moves in the column under it.
+    click(&mut ui, " Board ");
+    click(&mut ui, "Checkout page");
+    assert_eq!((ui.column, ui.selected_task_id()), (1, Some(3)));
+    let at = find(&screen(&ui), "Fix cart total");
+    mouse(&mut ui, MouseEventKind::ScrollDown, at);
+    assert_eq!(ui.column, 0, "the wheel works on the column under the pointer");
+
+    // Dialogs: click an item to select it, again to choose; outside closes.
+    press(&mut ui, "p");
+    click(&mut ui, "shop");
+    assert!(ui.dialog.is_some());
+    click(&mut ui, "shop");
+    assert!(ui.dialog.is_none());
+    assert_eq!(ui.project.map(|id| ui.project_name(id).to_string()), Some("shop".to_string()));
+    press(&mut ui, "p");
+    screen(&ui);
+    mouse(&mut ui, MouseEventKind::Down(MouseButton::Left), (0, 30));
+    mouse(&mut ui, MouseEventKind::Up(MouseButton::Left), (0, 30));
+    assert!(ui.dialog.is_none(), "a click outside a dialog closes it");
+    press(&mut ui, "S");
+    click(&mut ui, "esc");
+    assert!(ui.dialog.is_none(), "key caps in dialogs are buttons");
+}
+
+#[test]
+fn dragging_selects_text_and_copies_it() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    let (x, y) = find(&screen(&ui), "Coupon codes");
+    mouse(&mut ui, MouseEventKind::Down(MouseButton::Left), (x, y));
+    mouse(&mut ui, MouseEventKind::Drag(MouseButton::Left), (x + 5, y));
+    screen(&ui);
+    assert_eq!(mouse(&mut ui, MouseEventKind::Up(MouseButton::Left), (x + 5, y)), Some(Effect::Copy("Coupon".into())));
+    assert_eq!(toast(&ui), "Copied 6 characters");
+    // Over two lines the selection runs to the end of the first line.
+    let (x2, y2) = find(&screen(&ui), "T-1 ·");
+    mouse(&mut ui, MouseEventKind::Down(MouseButton::Left), (x, y));
+    mouse(&mut ui, MouseEventKind::Drag(MouseButton::Left), (x2 + 2, y2));
+    screen(&ui);
+    let Some(Effect::Copy(text)) = mouse(&mut ui, MouseEventKind::Up(MouseButton::Left), (x2 + 2, y2)) else {
+        panic!("nothing copied")
+    };
+    assert!(text.starts_with("Coupon codes") && text.ends_with("T-1"), "{text:?}");
+    // A plain click copies nothing, and a key clears the selection.
+    mouse(&mut ui, MouseEventKind::Down(MouseButton::Left), (x, y));
+    assert_eq!(mouse(&mut ui, MouseEventKind::Up(MouseButton::Left), (x, y)), None);
+    assert!(ui.selection.is_none());
+}
+
+#[test]
+fn narrow_boards_show_fewer_stages() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    let wide = screen_sized(&ui, 130, 30);
+    assert!(wide.contains("Backlog") && wide.contains("Done"));
+    let mid = screen_sized(&ui, 90, 30);
+    assert!(mid.contains("Backlog") && mid.contains("In progress") && !mid.contains("Done"), "{mid}");
+    press(&mut ui, "l l l l");
+    let mid = screen_sized(&ui, 90, 30);
+    assert!(mid.contains("Done") && !mid.contains("Backlog"), "the window follows the focus:\n{mid}");
+    let narrow = screen_sized(&ui, 62, 30);
+    assert!(narrow.contains("Done  0") && !narrow.contains("Ready  2"), "{narrow}");
+}
+
+#[test]
+fn descriptions_and_notes_render_as_markdown() {
+    let fx = Fx::seeded();
+    let input = TaskInput {
+        project: "shop".into(),
+        title: "Docs".into(),
+        description: "## Plan\n\n- **first** step\n- `second` step\n\n| a | b |\n|---|---|\n| 1 | 2 |".into(),
+        ..Default::default()
+    };
+    let t = tasks::create(&fx.app.ctx(), ME, input).unwrap();
+    tasks::add_note(&fx.app.ctx(), ME, t.id, crate::domain::NoteKind::Note, "1. *one*\n2. two").unwrap();
+    let mut ui = fx.ui();
+    press(&mut ui, "2 G enter");
+    let s = screen(&ui);
+    assert!(s.contains("Plan") && !s.contains("## Plan"), "{s}");
+    assert!(s.contains("• first step") && s.contains("• second step") && !s.contains("**"), "{s}");
+    assert!(s.contains("a   │ b") && s.contains("1   │ 2") && s.contains("┼"), "{s}");
+    press(&mut ui, "l l l l");
+    let s = screen(&ui);
+    assert!(s.contains("1. one") && s.contains("2. two"), "{s}");
 }
 
 /// Writes the screens used in the README as JSON cell dumps into `$TMS_SHOTS`.

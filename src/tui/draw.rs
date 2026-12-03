@@ -13,11 +13,14 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::action::Action;
 use super::form::{FieldKind, Form};
-use super::state::{Confirm, ConfirmPurpose, Detail, Dialog, Picker, Tab, TextView, Ui, View};
+use super::keymap::Key;
+use super::markdown;
+use super::state::{Confirm, ConfirmPurpose, Detail, Dialog, Hit, Picker, Tab, TextView, Ui, View};
 use crate::cli::render::ago;
 use crate::config::icons::IconSet;
 use crate::domain::agent::{combined_progress, is_paused};
 use crate::domain::naming::short_name;
+use crate::domain::task::format_id;
 use crate::domain::usage::{format_cost, format_tokens};
 use crate::domain::{AgentStatus, LogLevel, NoteKind, Priority, Session, Stage, Task, TokenCounts};
 use crate::services::tasks::TaskDetail;
@@ -43,6 +46,12 @@ pub fn fit(s: &str, width: usize) -> String {
     out
 }
 
+/// `claude-sonnet-5-5` → `sonnet`; other names stay as they are.
+fn short_model(model: &str) -> String {
+    let rest = model.strip_prefix("claude-").unwrap_or(model);
+    rest.split('-').next().filter(|s| !s.is_empty()).unwrap_or(rest).to_string()
+}
+
 fn is_agent_cell(key: &str) -> bool {
     key.starts_with("role.") || key.starts_with("side.") || key.starts_with("model.")
 }
@@ -57,6 +66,8 @@ struct Section {
     title: String,
     lines: Vec<Line<'static>>,
     accent: bool,
+    /// Clickable lines: index into `lines` and what a click there means.
+    hits: Vec<(usize, Hit)>,
 }
 
 struct Painter<'u, 'a> {
@@ -68,6 +79,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
     let p = Painter { ui, now: ui.app.clock.now() };
     let t = &ui.theme;
     let area = f.area();
+    ui.hits.borrow_mut().clear();
     f.render_widget(Block::new().style(Style::new().bg(t.bg).fg(t.text)), area);
     if area.width < 60 || area.height < 12 {
         let msg =
@@ -78,7 +90,8 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
     let [head, body, foot] =
         Layout::vertical([Constraint::Length(2), Constraint::Min(0), Constraint::Length(1)]).areas(area);
     p.header(f, head);
-    let body = Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body };
+    let body =
+        if ui.detail.is_some() { body } else { Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body } };
     match (&ui.detail, &ui.data.detail) {
         (Some(d), Some(data)) => p.detail(f, body, d, data),
         _ => match ui.view {
@@ -102,6 +115,34 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
             Dialog::Text(text) => p.text(f, area, text),
         }
     }
+    select(f, ui);
+}
+
+/// Paints the mouse selection and keeps its text for copying. The selection
+/// runs like a terminal's: from the anchor to the end of its line, whole
+/// lines in between, then up to the current cell.
+fn select(f: &mut Frame, ui: &Ui) {
+    let Some((a, b)) = ui.selection else {
+        ui.selected_text.borrow_mut().clear();
+        return;
+    };
+    let (start, end) = if (a.y, a.x) <= (b.y, b.x) { (a, b) } else { (b, a) };
+    let area = f.area();
+    let buf = f.buffer_mut();
+    let mut lines = Vec::new();
+    for y in start.y..=end.y.min(area.bottom().saturating_sub(1)) {
+        let from = if y == start.y { start.x } else { area.x };
+        let to = if y == end.y { end.x } else { area.right().saturating_sub(1) };
+        let mut line = String::new();
+        for x in from..=to.min(area.right().saturating_sub(1)) {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                line.push_str(cell.symbol());
+                cell.modifier.insert(Modifier::REVERSED);
+            }
+        }
+        lines.push(line.trim_end().to_string());
+    }
+    *ui.selected_text.borrow_mut() = lines.join("\n");
 }
 
 impl Painter<'_, '_> {
@@ -113,7 +154,7 @@ impl Painter<'_, '_> {
         let t = &self.ui.theme;
         match stage {
             Stage::Backlog => t.muted,
-            Stage::Ready => t.blue,
+            Stage::Ready => t.cyan,
             Stage::InProgress => t.yellow,
             Stage::Review => t.magenta,
             Stage::Done => t.green,
@@ -143,22 +184,18 @@ impl Painter<'_, '_> {
 
     /// A progress bar of `width` cells followed by the percentage.
     fn bar(&self, pct: u8, width: usize, color: Color) -> Vec<Span<'static>> {
-        let (full, empty) = if self.ui.icons.set == IconSet::Ascii { ("=", "-") } else { ("━", "━") };
-        let filled = (usize::from(pct.min(100)) * width).div_ceil(100).min(width);
-        vec![
-            Span::styled(full.repeat(filled), Style::new().fg(color)),
-            Span::styled(empty.repeat(width - filled), Style::new().fg(self.ui.theme.faint)),
-            Span::styled(format!(" {pct:>3}%"), Style::new().fg(self.ui.theme.muted)),
-        ]
+        let mut spans = self.bar_plain(pct, width, color);
+        spans.push(Span::styled(format!(" {pct:>3}%"), Style::new().fg(self.ui.theme.muted)));
+        spans
     }
 
     /// A bar without the percentage.
     fn bar_plain(&self, pct: u8, width: usize, color: Color) -> Vec<Span<'static>> {
-        let (full, empty) = if self.ui.icons.set == IconSet::Ascii { ("=", "-") } else { ("━", "━") };
+        let (full, empty) = if self.ui.icons.set == IconSet::Ascii { ("#", "-") } else { ("━", "━") };
         let filled = (usize::from(pct.min(100)) * width).div_ceil(100).min(width);
         vec![
             Span::styled(full.repeat(filled), Style::new().fg(color)),
-            Span::styled(empty.repeat(width - filled), Style::new().fg(self.ui.theme.faint)),
+            Span::styled(empty.repeat(width - filled), Style::new().fg(self.ui.theme.border)),
         ]
     }
 
@@ -202,46 +239,86 @@ impl Painter<'_, '_> {
         is_paused(&sessions, self.now, self.ui.app.ctx().lease)
     }
 
+    /// `●`, or the stage icon in the ASCII tier.
+    fn dot(&self, ascii: &str) -> String {
+        if self.ui.icons.set == IconSet::Ascii {
+            self.icon(ascii).to_string()
+        } else {
+            "●".to_string()
+        }
+    }
+
     fn header(&self, f: &mut Frame, area: Rect) {
         let ui = self.ui;
         let t = &ui.theme;
         let [top, tabs] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
         let ctx = ui.app.ctx();
+        let logo = Span::styled(" tms", Style::new().fg(t.accent).add_modifier(Modifier::BOLD));
 
-        // Row one: who and where, and the state of the work at a glance.
+        // Inside a task: a breadcrumb, the stage and the task's progress.
+        if let (Some(_), Some(data)) = (&ui.detail, &ui.data.detail) {
+            let task = &data.task;
+            let stage = self.stage_color(task.stage);
+            let pct = combined_progress(&data.agents).unwrap_or(task.progress);
+            let right = {
+                let mut r = vec![
+                    Span::styled(format!("{} ", self.dot(task.stage.as_str())), Style::new().fg(stage)),
+                    Span::styled(format!("{}   ", task.stage.label()), Style::new().fg(t.text)),
+                ];
+                r.extend(self.bar_plain(pct, 20, stage));
+                r.push(Span::styled(format!(" {pct:>3}% "), Style::new().fg(t.muted)));
+                r
+            };
+            let used: usize = right.iter().map(|s| s.content.width()).sum::<usize>() + 3;
+            let crumb = format!("   {} › {}   ", data.project.name, task.key());
+            let room = (top.width as usize).saturating_sub(used + crumb.width() + 4);
+            let mut left = vec![logo, Span::styled(crumb, Style::new().fg(t.muted))];
+            left.push(Span::styled(fit(&task.title, room), Style::new().fg(t.text).add_modifier(Modifier::BOLD)));
+            if task.archived {
+                left.push(Span::styled("  archived", Style::new().fg(t.faint)));
+            }
+            f.render_widget(Line::from(left), top);
+            f.render_widget(Line::from(right).alignment(Alignment::Right), top);
+            return;
+        }
+
+        // Row one: where, and the state of the work at a glance.
         let project = ui.project.map_or("all projects", |id| ui.project_name(id));
-        let left = vec![
-            Span::styled(" tms ", Style::new().bg(t.accent).fg(t.bg).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("  {} {project}", self.icon("project")), Style::new().fg(t.muted)),
-        ];
-        f.render_widget(Line::from(left), top);
+        f.render_widget(Line::from(vec![logo, Span::styled(format!("   {project}"), Style::new().fg(t.muted))]), top);
 
         let live = ui.data.sessions.iter().filter(|s| s.is_live(self.now, ctx.lease)).count();
         let paused = ui.data.tasks.iter().filter(|x| x.stage == Stage::InProgress && self.paused(x.id)).count();
         let total = ui.data.tasks.len();
         let done = ui.data.tasks.iter().filter(|x| x.stage == Stage::Done).count();
         let mut right = Vec::new();
-        if live > 0 {
-            right.push(Span::styled(format!("{} ", self.icon("working")), Style::new().fg(t.green)));
-            right.push(Span::styled(format!("{live} running   "), Style::new().fg(t.muted)));
-        }
-        if paused > 0 {
-            right.push(Span::styled(format!("{} ", self.icon("paused")), Style::new().fg(t.yellow)));
-            right.push(Span::styled(format!("{paused} paused   "), Style::new().fg(t.muted)));
-        }
-        if total > 0 {
-            let pct = (done * 100).checked_div(total).unwrap_or(0) as u8;
-            right.extend(self.bar_plain(pct, 14, t.green));
-            right.push(Span::styled(format!("  {done} of {total} done "), Style::new().fg(t.muted)));
+        if ui.view == View::Review {
+            let waiting = ui.review_tasks().len();
+            right.push(Span::styled(format!("{waiting} awaiting review "), Style::new().fg(t.muted)));
+        } else {
+            if live > 0 {
+                right.push(Span::styled(format!("{} ", self.dot("working")), Style::new().fg(t.green)));
+                let noun = if live == 1 { "agent" } else { "agents" };
+                right.push(Span::styled(format!("{live} {noun} running   "), Style::new().fg(t.muted)));
+            }
+            if paused > 0 {
+                let mark = if ui.icons.set == IconSet::Ascii { self.icon("paused") } else { "◌" };
+                right.push(Span::styled(format!("{mark} "), Style::new().fg(t.yellow)));
+                right.push(Span::styled(format!("{paused} paused   "), Style::new().fg(t.muted)));
+            }
+            if total > 0 {
+                let pct = (done * 100).checked_div(total).unwrap_or(0) as u8;
+                right.extend(self.bar_plain(pct, 21, t.green));
+                right.push(Span::styled(format!("   {done} of {total} done "), Style::new().fg(t.muted)));
+            }
         }
         f.render_widget(Line::from(right).alignment(Alignment::Right), top);
 
-        // Row two: view tabs as pills, filters on the right.
+        // Row two: view tabs, then the active filters on the right.
         let mut spans = vec![Span::raw(" ")];
-        for (i, view) in View::ALL.iter().enumerate() {
+        let mut x = tabs.x + 1;
+        for view in View::ALL {
             let count = match view {
                 View::Review => ui.review_tasks().len(),
-                View::Agents => live,
                 _ => 0,
             };
             let active = *view == ui.view;
@@ -250,72 +327,154 @@ impl Painter<'_, '_> {
             } else {
                 Style::new().fg(t.muted)
             };
-            spans.push(Span::styled(format!(" {} {}", i + 1, view.label()), pill));
+            let start = spans.len();
+            spans.push(Span::styled(format!(" {}", view.label()), pill));
             if count > 0 {
-                let color = if *view == View::Review { t.magenta } else { t.green };
-                spans.push(Span::styled(format!(" {count}"), pill.fg(color).add_modifier(Modifier::BOLD)));
+                spans.push(Span::styled(format!(" {count}"), pill.fg(t.magenta).add_modifier(Modifier::BOLD)));
             }
             spans.push(Span::styled(" ", pill));
+            let width: u16 = spans[start..].iter().map(|s| s.content.width() as u16).sum();
+            ui.hit(Rect { x, y: tabs.y, width, height: 1 }, Hit::View(*view));
+            x += width + 1;
             spans.push(Span::raw(" "));
         }
         f.render_widget(Line::from(spans), tabs);
 
-        let mut right = Vec::new();
-        if !ui.search.is_empty() {
-            right.push(Span::styled(format!("{} {}   ", self.icon("search"), ui.search), Style::new().fg(t.yellow)));
-        }
-        if let Some(stack) = ui.stack {
-            right.push(Span::styled(format!("{}   ", stack.as_str()), Style::new().fg(t.cyan)));
-        }
-        if ui.show_archived {
-            right.push(Span::styled("+archived   ", Style::new().fg(t.muted)));
-        }
-        f.render_widget(Line::from(right).alignment(Alignment::Right), tabs);
+        let filters = match ui.view {
+            View::Agents => {
+                let stale = ui.agent_rows().iter().filter(|s| self.status(s) == AgentStatus::Stale).count();
+                let mut r = vec![
+                    Span::styled(format!("{} ", self.dot("working")), Style::new().fg(t.green)),
+                    Span::styled(format!("{live} running"), Style::new().fg(t.muted)),
+                ];
+                if stale > 0 {
+                    r.push(Span::styled(format!("   {} ", self.icon("stale")), Style::new().fg(t.orange)));
+                    r.push(Span::styled(format!("{stale} stale"), Style::new().fg(t.muted)));
+                }
+                r
+            }
+            _ => {
+                let mut parts = vec![ui.stack.map_or("all stacks".to_string(), |s| s.as_str().to_string())];
+                if !ui.search.is_empty() {
+                    parts.insert(0, format!("{} {}", self.icon("search"), ui.search));
+                }
+                if ui.show_archived {
+                    parts.push("with archived".to_string());
+                }
+                parts.push(format!("by {}", ui.sort.label()));
+                let filtered = !ui.search.is_empty() || ui.stack.is_some() || ui.show_archived;
+                vec![Span::styled(parts.join(" · "), Style::new().fg(if filtered { t.yellow } else { t.muted }))]
+            }
+        };
+        let mut filters = filters;
+        filters.push(Span::raw(" "));
+        f.render_widget(Line::from(filters).alignment(Alignment::Right), tabs);
     }
 
-    fn hints(&self) -> Vec<(Action, &'static str)> {
+    fn hints(&self) -> Vec<(Vec<Action>, &'static str)> {
         use Action::*;
-        if self.ui.detail.is_some() {
-            return vec![
-                (Right, "tabs"),
-                (StartAgents, "start"),
-                (Attach, "attach"),
-                (AddCriterion, "criterion"),
-                (ToggleCriterion, "tick"),
-                (Edit, "edit"),
-                (Back, "back"),
-                (Help, "help"),
-            ];
+        let one = |list: &[(Action, &'static str)]| list.iter().map(|(a, l)| (vec![*a], *l)).collect::<Vec<_>>();
+        if let Some(d) = &self.ui.detail {
+            let mut list = match d.tab {
+                Tab::Overview => one(&[(ToggleCriterion, "check"), (Edit, "edit")]),
+                Tab::Notes => one(&[(New, "note")]),
+                Tab::Logs => one(&[(FollowLog, "follow")]),
+                _ => Vec::new(),
+            };
+            list.extend(one(&[(StartAgents, "add agent"), (Attach, "attach"), (StopAgent, "stop")]));
+            list.push((vec![Left, Right], "tabs"));
+            list.extend(one(&[(Back, "back"), (Help, "help")]));
+            return list;
         }
-        match self.ui.view {
-            View::Board | View::List => vec![
-                (New, "new"),
+        one(match self.ui.view {
+            View::Board | View::List => &[
                 (Open, "open"),
                 (StartAgents, "start agents"),
+                (Resume, "resume"),
+                (Attach, "attach"),
+                (New, "new"),
                 (StageNext, "advance"),
-                (Search, "search"),
-                (PickProject, "project"),
                 (Palette, "commands"),
                 (Help, "help"),
             ],
-            View::Review => vec![
+            View::Review => &[
                 (Approve, "approve"),
                 (RequestChanges, "request changes"),
                 (Diff, "diff"),
-                (Open, "open"),
+                (Open, "full task"),
                 (Help, "help"),
             ],
-            View::Agents => vec![
+            View::Agents => &[
                 (Attach, "attach"),
-                (StopAgent, "stop"),
                 (Resume, "resume"),
-                (FollowLog, "log"),
-                (Open, "task"),
+                (StopAgent, "stop"),
+                (Open, "open task"),
+                (FollowLog, "follow log"),
                 (Help, "help"),
             ],
             View::Projects => {
-                vec![(New, "new"), (Edit, "edit"), (Open, "show tasks"), (Archive, "archive"), (Help, "help")]
+                &[(New, "new"), (Edit, "edit"), (Open, "open board"), (Archive, "archive"), (Help, "help")]
             }
+        })
+    }
+
+    /// What the right end of the footer says about the current selection.
+    fn status_line(&self) -> Option<Span<'static>> {
+        let ui = self.ui;
+        let t = &ui.theme;
+        if let (Some(d), Some(data)) = (&ui.detail, &ui.data.detail) {
+            return match d.tab {
+                Tab::Overview => data.criteria.get(d.criterion).map(|c| {
+                    let state = if c.done { "met" } else { "open" };
+                    let text = format!("criterion {} of {} · {state} ", d.criterion + 1, data.criteria.len());
+                    Span::styled(text, Style::new().fg(t.muted))
+                }),
+                Tab::Logs if d.follow => Some(Span::styled("following the log ", Style::new().fg(t.green))),
+                _ => None,
+            };
+        }
+        match ui.view {
+            View::Board | View::List => ui.selected_task_id().and_then(|id| ui.task(id)).map(|task| {
+                let live = ui.sessions_of(task.id).iter().filter(|s| s.state.is_engaged()).count();
+                let text = format!(
+                    "{} · {} · {live} agent{} · {}% ",
+                    task.key(),
+                    task.branch,
+                    if live == 1 { "" } else { "s" },
+                    self.task_progress(task)
+                );
+                Span::styled(text, Style::new().fg(t.muted))
+            }),
+            View::Review => {
+                ui.selected_task_id().and_then(|id| ui.task(id)).map(|task| match ui.data.checks.get(&task.id) {
+                    Some(c) if c.met == c.total && c.failed == 0 => {
+                        Span::styled(format!("{} · ready to approve ", task.key()), Style::new().fg(t.green))
+                    }
+                    Some(c) if c.failed > 0 => {
+                        Span::styled(format!("{} · {} evidence failed ", task.key(), c.failed), Style::new().fg(t.red))
+                    }
+                    Some(c) => Span::styled(
+                        format!("{} · {} of {} criteria unmet ", task.key(), c.total - c.met, c.total),
+                        Style::new().fg(t.yellow),
+                    ),
+                    None => Span::styled(format!("{} ", task.key()), Style::new().fg(t.muted)),
+                })
+            }
+            View::Agents => {
+                let rows = ui.agent_rows();
+                let mut tasks: Vec<i64> = rows.iter().map(|s| s.task_id).collect();
+                tasks.sort_unstable();
+                tasks.dedup();
+                let text = format!(
+                    "{} session{} · {} task{} ",
+                    rows.len(),
+                    if rows.len() == 1 { "" } else { "s" },
+                    tasks.len(),
+                    if tasks.len() == 1 { "" } else { "s" }
+                );
+                Some(Span::styled(text, Style::new().fg(t.muted)))
+            }
+            View::Projects => None,
         }
     }
 
@@ -323,17 +482,31 @@ impl Painter<'_, '_> {
         let ui = self.ui;
         let t = &ui.theme;
         let mut spans = vec![Span::raw(" ")];
-        for (action, label) in self.hints() {
-            let key = ui.keymap.hint(action);
-            if key.is_empty() {
+        let mut x = area.x + 1;
+        for (actions, label) in self.hints() {
+            let keys: Vec<String> = actions.iter().map(|a| ui.keymap.hint(*a)).filter(|k| !k.is_empty()).collect();
+            if keys.is_empty() {
                 continue;
             }
-            spans.push(Span::styled(format!(" {key} "), Style::new().bg(t.selection).fg(t.text)));
-            spans.push(Span::styled(format!("{label}   "), Style::new().fg(t.muted)));
+            let cap = Span::styled(format!(" {} ", keys.join(" ")), Style::new().bg(t.selection).fg(t.text));
+            let text = Span::styled(format!("{label}   "), Style::new().fg(t.muted));
+            let width = (cap.content.width() + text.content.width()) as u16;
+            if x + width > area.right() {
+                break;
+            }
+            ui.hit(Rect { x, y: area.y, width: width.saturating_sub(3), height: 1 }, Hit::Action(actions[0]));
+            x += width;
+            spans.push(cap);
+            spans.push(text);
         }
         let used: usize = spans.iter().map(|s| s.content.width()).sum();
         f.render_widget(Line::from(spans), area);
         let room = (area.width as usize).saturating_sub(used + 2);
+        let total = ui.data.usage.values().filter_map(|u| u.cost).fold(0.0, |a, b| a + b);
+        let cost = Span::styled(
+            format!("{} {} ", self.icon("cost"), format_cost(Some(total)).trim_start_matches('$')),
+            Style::new().fg(t.muted),
+        );
         let right = if let Some(toast) = &ui.toast {
             Span::styled(
                 format!(" {} ", toast.text),
@@ -342,24 +515,10 @@ impl Painter<'_, '_> {
         } else if !ui.pending.is_empty() {
             Span::styled(format!(" {} … ", ui.pending_text()), Style::new().fg(t.yellow))
         } else {
-            let total = ui.data.usage.values().filter_map(|u| u.cost).fold(0.0, |a, b| a + b);
-            let cost = format!("{} {}", self.icon("cost"), format_cost(Some(total)).trim_start_matches('$'));
-            let board = ui.detail.is_none() && matches!(ui.view, View::Board | View::List | View::Review);
-            let text = match ui.selected_task_id().and_then(|id| ui.task(id)).filter(|_| board) {
-                Some(task) => {
-                    let live = ui.sessions_of(task.id).iter().filter(|s| s.state.is_engaged()).count();
-                    format!(
-                        "{} · {} · {live} agent{} · {}% ",
-                        task.key(),
-                        task.branch,
-                        if live == 1 { "" } else { "s" },
-                        self.task_progress(task)
-                    )
-                }
-                None => format!("{cost} "),
-            };
-            let text = if text.width() > room { format!("{cost} ") } else { text };
-            Span::styled(text, Style::new().fg(t.muted))
+            match self.status_line() {
+                Some(s) if s.content.width() <= room => s,
+                _ => cost,
+            }
         };
         let width = (right.content.width() as u16).min(area.width);
         let slot = Rect { x: area.x + area.width - width, width, ..area };
@@ -397,21 +556,54 @@ impl Painter<'_, '_> {
         if let Some(msg) = self.nothing_yet() {
             return self.empty(f, area, &msg);
         }
-        let columns = Layout::horizontal([Constraint::Ratio(1, 5); 5]).spacing(2).split(area);
-        for (i, stage) in Stage::ALL.iter().enumerate() {
-            let col = columns[i];
-            let tasks = ui.column_tasks(*stage);
+        // Narrow windows show fewer stages and slide with the focused one;
+        // the narrowest shows one stage under a strip naming all five.
+        let shown = if area.width >= 110 {
+            5
+        } else if area.width >= 70 {
+            3
+        } else {
+            1
+        };
+        let first_stage = ui.column.saturating_sub(shown / 2).min(Stage::ALL.len() - shown);
+        let area = if shown == 1 {
+            let mut strip = vec![Span::raw(" ")];
+            let mut x = area.x + 1;
+            for (i, stage) in Stage::ALL.iter().enumerate() {
+                let on = i == ui.column;
+                let style = if on {
+                    Style::new().bg(t.selection).fg(t.text).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::new().fg(t.muted)
+                };
+                let pill = format!(" {} {} ", self.dot(stage.as_str()), ui.column_tasks(*stage).len());
+                let width = pill.width() as u16;
+                ui.hit(Rect { x, y: area.y, width, height: 1 }, Hit::Column(i));
+                x += width + 1;
+                strip.push(Span::styled(pill, style.fg(if on { t.text } else { self.stage_color(*stage) })));
+                strip.push(Span::raw(" "));
+            }
+            f.render_widget(Line::from(strip), Rect { height: 1, ..area });
+            Rect { y: area.y + 2, height: area.height.saturating_sub(2), ..area }
+        } else {
+            area
+        };
+        let constraints = vec![Constraint::Ratio(1, shown as u32); shown];
+        let columns = Layout::horizontal(constraints).spacing(2).split(area);
+        for (slot, i) in (first_stage..first_stage + shown).enumerate() {
+            let stage = Stage::ALL[i];
+            let col = columns[slot];
+            ui.hit(col, Hit::Column(i));
+            let tasks = ui.column_tasks(stage);
             let focused = i == ui.column;
-            let color = self.stage_color(*stage);
-            let mut title = Style::new().fg(if focused { t.text } else { t.muted });
+            let mut title = Style::new().fg(t.text);
             if focused {
                 title = title.add_modifier(Modifier::BOLD);
             }
-            let dot = if self.ui.icons.set == IconSet::Ascii { self.icon(stage.as_str()) } else { "●" };
             let head = Line::from(vec![
-                Span::styled(format!(" {dot} "), Style::new().fg(color)),
+                Span::styled(format!(" {} ", self.dot(stage.as_str())), Style::new().fg(self.stage_color(stage))),
                 Span::styled(stage.label().to_string(), title),
-                Span::styled(format!("  {}", tasks.len()), Style::new().fg(t.faint)),
+                Span::styled(format!("  {}", tasks.len()), Style::new().fg(t.muted)),
             ]);
             f.render_widget(head, Rect { height: 1, ..col });
 
@@ -423,28 +615,37 @@ impl Painter<'_, '_> {
             let heights: Vec<u16> = rendered.iter().map(|l| l.len() as u16 + 2).collect();
             let total: u16 = heights.iter().sum();
             let room = if total > cards.height { cards.height.saturating_sub(1) } else { cards.height };
-            let selected = if focused { ui.rows[i].min(tasks.len().saturating_sub(1)) } else { 0 };
+            let selected = ui.rows[i].min(tasks.len().saturating_sub(1));
             let mut first = 0;
-            if focused {
-                while first < selected && heights[first..=selected].iter().sum::<u16>() > room {
-                    first += 1;
-                }
+            while first < selected && heights[first..=selected].iter().sum::<u16>() > room {
+                first += 1;
             }
             let mut y = cards.y;
-            let mut shown = first;
+            let mut drawn = first;
             for n in first..tasks.len() {
                 if y + heights[n] > cards.y + room {
                     break;
                 }
                 let rect = Rect { y, height: heights[n], ..cards };
-                self.card(f, rect, rendered[n].clone(), focused && n == selected);
+                let quiet = matches!(stage, Stage::Backlog | Stage::Done) || tasks[n].archived;
+                self.card_styled(f, rect, rendered[n].clone(), focused && n == selected, quiet);
+                ui.hit(rect, Hit::Card(i, n));
                 y += heights[n];
-                shown = n + 1;
+                drawn = n + 1;
             }
-            if shown < tasks.len() {
-                let more = format!(" +{} more", tasks.len() - shown);
+            let hidden_above = first;
+            let hidden_below = tasks.len() - drawn;
+            if hidden_above + hidden_below > 0 {
+                let mut parts = Vec::new();
+                if hidden_above > 0 {
+                    parts.push(format!("{hidden_above} above"));
+                }
+                if hidden_below > 0 {
+                    parts.push(format!("{hidden_below} more"));
+                }
                 let y = cards.y + cards.height.saturating_sub(1);
-                f.render_widget(Span::styled(more, Style::new().fg(t.faint)), Rect { y, height: 1, ..cards });
+                let more = Span::styled(format!("  {}", parts.join(" · ")), Style::new().fg(t.muted));
+                f.render_widget(more, Rect { y, height: 1, ..cards });
             }
         }
     }
@@ -467,7 +668,17 @@ impl Painter<'_, '_> {
         }
         title_spans.push(Span::styled(fit(&task.title, width.saturating_sub(used)), title_style));
 
-        let mut meta = format!("{} · {} · {}", task.key(), task.kind.branch_prefix(), task.stack.short());
+        let mut meta = if task.stage == Stage::Done {
+            format!("{} · done {}", task.key(), ago(self.now, task.updated_at))
+        } else {
+            // Full words when they fit, the short forms otherwise.
+            let long = format!("{} · {} · {}", task.key(), task.kind.as_str(), task.stack.as_str());
+            if long.width() <= width {
+                long
+            } else {
+                format!("{} · {} · {}", task.key(), task.kind.branch_prefix(), task.stack.short())
+            }
+        };
         if ui.project.is_none() {
             // Only when it fits whole; a cut-off name is worse than none.
             let with_project = format!("{meta} · {}", ui.project_name(task.project_id));
@@ -489,6 +700,17 @@ impl Painter<'_, '_> {
         let agents = self.agent_spans(task.id);
         match task.stage {
             Stage::Backlog | Stage::Done => {}
+            Stage::Review => {
+                if let Some(c) = ui.data.checks.get(&task.id) {
+                    let good = c.met == c.total && c.failed == 0;
+                    let (icon, color) = if good { (self.icon("pass"), t.green) } else { (self.icon("warn"), t.yellow) };
+                    let failed = if c.failed > 0 { format!(", {} failed", c.failed) } else { String::new() };
+                    let long = format!("{icon} {} of {} criteria · {} evidence{failed}", c.met, c.total, c.evidence);
+                    let text =
+                        if long.width() <= width { long } else { format!("{icon} {}/{} criteria", c.met, c.total) };
+                    lines.push(Line::from(Span::styled(fit(&text, width), Style::new().fg(color))));
+                }
+            }
             Stage::Ready if agents.is_empty() => {
                 lines.push(Line::from(Span::styled(
                     format!("{} ready to start", self.icon("working")),
@@ -504,11 +726,15 @@ impl Painter<'_, '_> {
                 let mut row = agents;
                 if row.is_empty() && task.stage == Stage::InProgress && self.paused(task.id) {
                     let last = ui.sessions_of(task.id).iter().map(|s| s.last_seen()).max();
-                    let when = last.map(|at| format!(" · {}", ago(self.now, at))).unwrap_or_default();
-                    row.push(Span::styled(
-                        fit(&format!("{} paused{when}", self.icon("paused")), width),
-                        Style::new().fg(t.yellow),
-                    ));
+                    let who = ui
+                        .sessions_of(task.id)
+                        .iter()
+                        .max_by_key(|s| s.last_seen())
+                        .map(|s| format!(" · {} ", short_name(&s.name)))
+                        .unwrap_or_else(|| " · ".to_string());
+                    let when = last.map(|at| format!("{who}exited {}", ago(self.now, at))).unwrap_or_default();
+                    let mark = if ui.icons.set == IconSet::Ascii { self.icon("paused") } else { "◌" };
+                    row.push(Span::styled(fit(&format!("{mark} paused{when}"), width), Style::new().fg(t.yellow)));
                 }
                 if let Some(cost) = self.cost_of(task.id) {
                     row.push(Span::styled(
@@ -525,6 +751,11 @@ impl Painter<'_, '_> {
     }
 
     fn card(&self, f: &mut Frame, area: Rect, lines: Vec<Line<'static>>, selected: bool) {
+        self.card_styled(f, area, lines, selected, false);
+    }
+
+    /// A rounded card; quiet cards (backlog, done) get a fainter border.
+    fn card_styled(&self, f: &mut Frame, area: Rect, lines: Vec<Line<'static>>, selected: bool, quiet: bool) {
         let t = &self.ui.theme;
         let mut title_lines = lines;
         if selected {
@@ -534,9 +765,22 @@ impl Painter<'_, '_> {
         }
         let block = self
             .bordered()
-            .border_style(Style::new().fg(if selected { t.accent } else { t.border }))
-            .padding(Padding::horizontal(1))
-            .style(Style::new().bg(if selected { t.panel } else { t.bg }));
+            .border_style(Style::new().fg(if selected {
+                t.accent
+            } else if quiet {
+                t.selection
+            } else {
+                t.border
+            }))
+            .padding(Padding::horizontal(1));
+        // Fill inside the border only, so the rounded corners stay clean.
+        let inside = Rect {
+            x: area.x + 1,
+            y: area.y + 1,
+            width: area.width.saturating_sub(2),
+            height: area.height.saturating_sub(2),
+        };
+        f.render_widget(Block::new().style(Style::new().bg(if selected { t.panel } else { t.bg })), inside);
         f.render_widget(Paragraph::new(title_lines).block(block), area);
     }
 
@@ -554,16 +798,21 @@ impl Painter<'_, '_> {
         let t = &self.ui.theme;
         let head = Row::new(header.iter().map(|h| Cell::from(h.to_string())))
             .style(Style::new().fg(t.faint).add_modifier(Modifier::BOLD));
+        let count = rows.len();
         let table = Table::new(rows, widths.to_vec())
-            .header(head.bottom_margin(1))
+            .header(head)
             .column_spacing(2)
-            .row_highlight_style(Style::new().bg(t.selection).add_modifier(Modifier::BOLD))
-            .highlight_symbol(if self.ui.icons.set == IconSet::Ascii { "> " } else { "▌ " });
+            .row_highlight_style(Style::new().bg(t.selection).add_modifier(Modifier::BOLD));
         let mut state = TableState::default().with_selected(Some(selected));
         let block = self.panel(title, true);
         let inner = block.inner(area);
         f.render_widget(block, area);
         f.render_stateful_widget(table, inner, &mut state);
+        let room = inner.height.saturating_sub(1) as usize;
+        for (row, index) in (state.offset()..count).take(room).enumerate() {
+            let y = inner.y + 1 + row as u16;
+            self.ui.hit(Rect { x: inner.x, y, width: inner.width, height: 1 }, Hit::Row(index));
+        }
     }
 
     fn stage_cell(&self, task: &Task) -> Cell<'static> {
@@ -647,8 +896,18 @@ impl Painter<'_, '_> {
         let total: u16 = heights.iter().sum();
         let mut page = Buffer::empty(Rect::new(0, 0, area.width, total.max(1)));
         page.set_style(page.area, Style::new().bg(t.bg).fg(t.text));
+        let max = (total as usize).saturating_sub(area.height as usize);
+        let offset = scroll.min(max);
         let mut y = 0;
         for (section, height) in list.into_iter().zip(&heights) {
+            for (index, hit) in &section.hits {
+                let before: usize =
+                    section.lines[..*index].iter().map(|l| l.width().max(1).div_ceil(inner_width)).sum();
+                let row = (y as usize + 1 + before).checked_sub(offset).filter(|r| *r < area.height as usize);
+                if let Some(row) = row {
+                    self.ui.hit(Rect { y: area.y + row as u16, height: 1, ..area }, *hit);
+                }
+            }
             let block = self.panel(&section.title, section.accent).padding(Padding::horizontal(1));
             Paragraph::new(section.lines)
                 .wrap(Wrap { trim: false })
@@ -656,10 +915,8 @@ impl Painter<'_, '_> {
                 .render(Rect::new(0, y, area.width, *height), &mut page);
             y += height;
         }
-        let max = (total as usize).saturating_sub(area.height as usize);
         self.ui.page.set(area.height as usize);
         self.ui.max_scroll.set(max);
-        let offset = scroll.min(max);
         for row in 0..area.height {
             let src = row as usize + offset;
             if src >= total as usize {
@@ -699,7 +956,6 @@ impl Painter<'_, '_> {
         ]);
         f.render_widget(head, Rect { height: 1, ..left });
 
-        let preview = ui.data.preview.as_ref().filter(|p| p.task == ui.selected_task_id().unwrap_or(-1));
         let queue = Rect { y: left.y + 2, height: left.height.saturating_sub(2), ..left };
         let selected_row = ui.review_row.min(tasks.len() - 1);
         let mut y = queue.y;
@@ -720,12 +976,11 @@ impl Painter<'_, '_> {
                     Style::new().fg(t.muted),
                 )),
             ];
-            if let Some(d) = preview.filter(|_| selected).and_then(|p| p.detail.as_ref()) {
-                let met = d.criteria.iter().filter(|c| c.done).count();
-                let (icon, color) =
-                    if met == d.criteria.len() { (self.icon("pass"), t.green) } else { (self.icon("warn"), t.yellow) };
+            if let Some(c) = ui.data.checks.get(&task.id) {
+                let good = c.met == c.total && c.failed == 0;
+                let (icon, color) = if good { (self.icon("pass"), t.green) } else { (self.icon("warn"), t.yellow) };
                 lines.push(Line::from(Span::styled(
-                    format!("{icon} {met} of {} criteria", d.criteria.len()),
+                    fit(&format!("{icon} {} of {} criteria", c.met, c.total), width),
                     Style::new().fg(color),
                 )));
             }
@@ -734,6 +989,7 @@ impl Painter<'_, '_> {
                 break;
             }
             self.card(f, Rect { y, height, ..queue }, lines, selected);
+            ui.hit(Rect { y, height, ..queue }, Hit::Row(n));
             y += height;
         }
 
@@ -744,10 +1000,12 @@ impl Painter<'_, '_> {
         if let Some(d) = preview.and_then(|p| p.detail.as_ref()) {
             let note = d.agents.iter().filter_map(|s| s.note.clone().map(|n| (s.name.clone(), n))).next_back();
             if let Some((name, note)) = note {
+                let ascii = ui.icons.set == IconSet::Ascii;
                 list.push(Section {
                     title: format!("Summary from {name}"),
-                    lines: note.lines().map(|l| Line::from(l.to_string())).collect(),
+                    lines: markdown::render(&note, t, right.width.saturating_sub(4) as usize, ascii),
                     accent: false,
+                    hits: Vec::new(),
                 });
             }
             let met = d.criteria.iter().filter(|c| c.done).count();
@@ -759,15 +1017,20 @@ impl Painter<'_, '_> {
                     .map(|c| self.criterion_line(c.done, &format!("{}. {}", c.position, c.text), false))
                     .collect(),
                 accent: false,
+                hits: Vec::new(),
             });
             list.push(Section {
-                title: format!("Evidence · {}", d.evidence.len()),
+                title: format!("Verification · {}", d.evidence.len()),
                 lines: if d.evidence.is_empty() {
-                    vec![Line::from(Span::styled("none attached", Style::new().fg(t.orange)))]
+                    vec![Line::from(Span::styled("no evidence attached", Style::new().fg(t.orange)))]
                 } else {
-                    d.evidence.iter().map(|e| self.evidence_line(e)).collect()
+                    d.evidence
+                        .iter()
+                        .map(|e| self.verification_line(e, right.width.saturating_sub(4) as usize))
+                        .collect()
                 },
                 accent: false,
+                hits: Vec::new(),
             });
         }
         for d in preview.map(|p| p.diffs.as_slice()).unwrap_or_default() {
@@ -791,7 +1054,13 @@ impl Painter<'_, '_> {
             )));
             diff_lines.extend(d.stat.lines().map(|l| self.diff_line(&format!(" {l}"), true)));
         }
-        list.push(Section { title: format!("Changes · {}", task.branch), lines: diff_lines, accent: false });
+        let base = ui.data.projects.iter().find(|p| p.id == task.project_id).map_or("main", |p| p.base_branch.as_str());
+        list.push(Section {
+            title: format!("Changes · {} → {base}", task.branch),
+            lines: diff_lines,
+            accent: false,
+            hits: Vec::new(),
+        });
         self.sections(f, Rect { y: right.y + 2, height: right.height.saturating_sub(2), ..right }, list, 0);
     }
 
@@ -826,16 +1095,29 @@ impl Painter<'_, '_> {
                     tokens.input += row.tokens.total();
                     cost = Some(cost.unwrap_or(0.0) + row.cost.unwrap_or(0.0));
                 }
+                let stage = ui.task(s.task_id).map_or(t.yellow, |task| self.stage_color(task.stage));
+                let seen = if s.state.is_engaged() {
+                    ago(self.now, s.last_seen())
+                } else {
+                    format!("ended {}", ago(self.now, s.last_seen()))
+                };
                 Row::new(vec![
                     Cell::from(Span::styled(s.name.clone(), Style::new().fg(t.text))),
+                    Cell::from(Span::styled(format_id(s.task_id), Style::new().fg(t.text))),
+                    Cell::from(Span::styled(
+                        s.model.as_deref().map(short_model).unwrap_or_else(|| "-".into()),
+                        Style::new().fg(t.muted),
+                    )),
+                    Cell::from(Span::styled(s.host.clone().unwrap_or_else(|| "-".into()), Style::new().fg(t.muted))),
                     Cell::from(Span::styled(
                         format!("{} {}", self.icon(status.as_str()), status.as_str()),
                         Style::new().fg(color),
                     )),
-                    Cell::from(Line::from(self.bar(s.progress, 8, color))),
-                    Cell::from(Span::styled(s.model.clone().unwrap_or_else(|| "-".into()), Style::new().fg(t.muted))),
-                    Cell::from(Span::styled(s.host.clone().unwrap_or_else(|| "-".into()), Style::new().fg(t.muted))),
-                    Cell::from(Span::styled(ago(self.now, s.last_seen()), Style::new().fg(t.muted))),
+                    Cell::from(Line::from(self.bar(s.progress, 8, stage))),
+                    Cell::from(Span::styled(
+                        seen,
+                        Style::new().fg(if status == AgentStatus::Stale { t.orange } else { t.muted }),
+                    )),
                     Cell::from(Span::styled(
                         if tokens.is_zero() { String::new() } else { format_tokens(tokens.input) },
                         Style::new().fg(t.muted),
@@ -850,13 +1132,23 @@ impl Painter<'_, '_> {
             .collect();
         use Constraint::{Length, Min};
         let name = sessions.iter().map(|s| s.name.width()).max().unwrap_or(10).clamp(10, 40) as u16;
-        let widths =
-            [Length(name), Length(11), Length(13), Length(17), Length(6), Length(8), Length(6), Length(7), Min(8)];
+        let widths = [
+            Length(name),
+            Length(5),
+            Length(7),
+            Length(6),
+            Length(11),
+            Length(13),
+            Length(11),
+            Length(7),
+            Length(7),
+            Min(0),
+        ];
         self.table(
             f,
             area,
             &format!("Sessions · {}", sessions.len()),
-            &["SESSION", "STATUS", "PROGRESS", "MODEL", "HOST", "SEEN", "TOKENS", "COST", "LAST NOTE"],
+            &["SESSION", "TASK", "MODEL", "HOST", "STATE", "PROGRESS", "HEARTBEAT", "TOKENS", "COST", "LAST NOTE"],
             &widths,
             rows,
             ui.agent_row,
@@ -936,6 +1228,34 @@ impl Painter<'_, '_> {
         ])
     }
 
+    /// `✓ test   cargo test -p x   12 passed`: kind, command, outcome.
+    fn verification_line(&self, e: &crate::domain::Evidence, width: usize) -> Line<'static> {
+        let t = &self.ui.theme;
+        let (icon, color) = match e.passed {
+            Some(true) => ("pass", t.green),
+            Some(false) => ("fail", t.red),
+            None => ("evidence", t.muted),
+        };
+        let outcome = e
+            .body
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(str::to_string)
+            .or_else(|| e.exit_code.map(|c| format!("exit {c}")))
+            .unwrap_or_default();
+        let what = e.command.clone().unwrap_or_else(|| e.title.clone());
+        let outcome = fit(&outcome, 24);
+        let room = width.saturating_sub(outcome.width() + 13);
+        Line::from(vec![
+            Span::styled(format!("{} ", self.icon(icon)), Style::new().fg(color)),
+            Span::styled(format!("{:<8}", e.kind.as_str()), Style::new().fg(t.text)),
+            Span::styled(format!("{:<room$}", fit(&what, room)), Style::new().fg(t.muted)),
+            Span::styled(format!("  {outcome}"), Style::new().fg(t.text)),
+        ])
+    }
+
     fn diff_line(&self, line: &str, stat: bool) -> Line<'static> {
         let t = &self.ui.theme;
         let trimmed = line.trim_start();
@@ -967,7 +1287,7 @@ impl Painter<'_, '_> {
         }
     }
 
-    fn tab_lines(&self, d: &Detail, data: &TaskDetail) -> Vec<Line<'static>> {
+    fn tab_lines(&self, d: &Detail, data: &TaskDetail, width: usize) -> Vec<Line<'static>> {
         let t = &self.ui.theme;
         let faint = |text: String| Line::from(Span::styled(text, Style::new().fg(t.faint)));
         let mut lines = Vec::new();
@@ -979,8 +1299,14 @@ impl Painter<'_, '_> {
                     lines.push(Line::from(vec![
                         Span::styled(format!("{}  ", self.when(e.at)), Style::new().fg(t.faint)),
                         Span::styled(
-                            format!("{:<12} ", fit(&if human { e.actor.clone() } else { short_name(&e.actor) }, 12)),
-                            Style::new().fg(if human { t.blue } else { t.cyan }),
+                            format!(
+                                "{:<12} ",
+                                fit(
+                                    &if human { e.actor["human:".len()..].to_string() } else { short_name(&e.actor) },
+                                    12
+                                )
+                            ),
+                            Style::new().fg(if human { t.cyan } else { t.magenta }),
                         ),
                         Span::styled(format!("{:<18} ", e.kind), Style::new().fg(t.muted)),
                         Span::raw(e.detail.replace('\n', " ")),
@@ -1053,7 +1379,11 @@ impl Painter<'_, '_> {
                         ),
                         Span::styled(format!(" · {author} · {}", self.when(n.at)), Style::new().fg(t.faint)),
                     ]));
-                    lines.extend(n.body.trim_end().lines().map(|l| Line::from(format!("  {l}"))));
+                    let ascii = self.ui.icons.set == IconSet::Ascii;
+                    for mut line in markdown::render(&n.body, t, width.saturating_sub(2), ascii) {
+                        line.spans.insert(0, Span::raw("  "));
+                        lines.push(line);
+                    }
                     lines.push(Line::default());
                 }
             }
@@ -1061,12 +1391,12 @@ impl Painter<'_, '_> {
         lines
     }
 
-    fn overview_sections(&self, d: &Detail, data: &TaskDetail) -> Vec<Section> {
+    fn overview_sections(&self, d: &Detail, data: &TaskDetail, width: usize) -> Vec<Section> {
         let t = &self.ui.theme;
         let task = &data.task;
         let mut list = Vec::new();
-        let text =
-            |body: &str| -> Vec<Line<'static>> { body.trim_end().lines().map(|l| Line::from(l.to_string())).collect() };
+        let ascii = self.ui.icons.set == IconSet::Ascii;
+        let text = |body: &str| markdown::render(body, t, width, ascii);
         if task.blocked {
             let why = task.blocked_reason.as_deref().unwrap_or("no reason given");
             list.push(Section {
@@ -1076,13 +1406,14 @@ impl Painter<'_, '_> {
                     Style::new().fg(t.red),
                 ))],
                 accent: false,
+                hits: Vec::new(),
             });
         }
         for (title, body) in
             [("Description", &task.description), ("Goal", &task.goal), ("Constraints", &task.constraints)]
         {
             if !body.trim().is_empty() {
-                list.push(Section { title: title.to_string(), lines: text(body), accent: false });
+                list.push(Section { title: title.to_string(), lines: text(body), accent: false, hits: Vec::new() });
             }
         }
         let met = data.criteria.iter().filter(|c| c.done).count();
@@ -1099,15 +1430,17 @@ impl Painter<'_, '_> {
             )));
         }
         list.push(Section {
-            title: format!("Acceptance criteria · {met}/{}", data.criteria.len()),
+            title: format!("Acceptance criteria · {met} of {}", data.criteria.len()),
             lines,
             accent: true,
+            hits: (0..data.criteria.len()).map(|i| (i, Hit::Criterion(i))).collect(),
         });
         if !task.definition_of_done.trim().is_empty() {
             list.push(Section {
                 title: "Definition of done".to_string(),
                 lines: text(&task.definition_of_done),
                 accent: false,
+                hits: Vec::new(),
             });
         }
         list
@@ -1136,30 +1469,12 @@ impl Painter<'_, '_> {
     fn detail(&self, f: &mut Frame, area: Rect, d: &Detail, data: &TaskDetail) {
         let ui = self.ui;
         let t = &ui.theme;
-        let task = &data.task;
-        let [title, _, body] =
-            Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(0)]).areas(area);
-        let stage = self.stage_color(task.stage);
-        let mut spans = vec![
-            Span::styled(format!(" {} ", task.key()), Style::new().bg(stage).fg(t.bg).add_modifier(Modifier::BOLD)),
-            Span::styled(format!(" {}", task.title), Style::new().fg(t.text).add_modifier(Modifier::BOLD)),
-        ];
-        if task.archived {
-            spans.push(Span::styled("  archived", Style::new().fg(t.faint)));
-        }
-        f.render_widget(Line::from(spans), title);
-        let pill = Line::from(Span::styled(
-            format!("{} {} ", self.icon(task.stage.as_str()), task.stage.label()),
-            Style::new().fg(stage).add_modifier(Modifier::BOLD),
-        ))
-        .alignment(Alignment::Right);
-        f.render_widget(pill, title);
-
-        let side_width = if area.width >= 96 { 40 } else { 0 };
+        let side_width = if area.width >= 100 { (area.width * 37 / 100).clamp(36, 52) } else { 0 };
         let [main, side] =
-            Layout::horizontal([Constraint::Min(30), Constraint::Length(side_width)]).spacing(1).areas(body);
+            Layout::horizontal([Constraint::Min(30), Constraint::Length(side_width)]).spacing(1).areas(area);
         let [tabs, content] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(main);
         let mut tab_spans = vec![Span::raw(" ")];
+        let mut x = tabs.x + 1;
         for tab in Tab::ALL {
             let count = match tab {
                 Tab::Overview => None,
@@ -1174,6 +1489,7 @@ impl Painter<'_, '_> {
             } else {
                 Style::new().fg(t.muted)
             };
+            let start = tab_spans.len();
             tab_spans.push(Span::styled(format!(" {}", tab.label()), pill));
             if let Some(n) = count.filter(|n| *n > 0) {
                 tab_spans.push(Span::styled(
@@ -1182,17 +1498,22 @@ impl Painter<'_, '_> {
                 ));
             }
             tab_spans.push(Span::styled(" ", pill));
+            let width: u16 = tab_spans[start..].iter().map(|s| s.content.width() as u16).sum();
+            ui.hit(Rect { x, y: tabs.y, width, height: 1 }, Hit::Tab(*tab));
+            x += width + 1;
             tab_spans.push(Span::raw(" "));
         }
         if d.tab == Tab::Logs && d.follow {
             tab_spans.push(Span::styled("following", Style::new().fg(t.green)));
         }
         f.render_widget(Line::from(tab_spans), tabs);
-        let content = Rect { x: content.x + 1, width: content.width.saturating_sub(2), ..content };
         let position = if d.tab == Tab::Overview {
-            self.sections(f, content, self.overview_sections(d, data), d.scroll)
+            let width = content.width.saturating_sub(4) as usize;
+            self.sections(f, content, self.overview_sections(d, data, width), d.scroll)
         } else {
-            self.scrolled(f, content, self.tab_lines(d, data), d.scroll, d.follow && d.tab == Tab::Logs)
+            let content = Rect { x: content.x + 1, width: content.width.saturating_sub(2), ..content };
+            let lines = self.tab_lines(d, data, content.width as usize);
+            self.scrolled(f, content, lines, d.scroll, d.follow && d.tab == Tab::Logs)
         };
         if let Some(at) = position {
             let line = Line::from(Span::styled(format!("{at} "), Style::new().fg(t.faint))).alignment(Alignment::Right);
@@ -1207,88 +1528,117 @@ impl Painter<'_, '_> {
         let ui = self.ui;
         let t = &ui.theme;
         let task = &data.task;
-        let agents_height = (data.agents.len() as u16 * 2 + 2).clamp(3, 12);
-        let [details, agents, usage] =
-            Layout::vertical([Constraint::Length(11), Constraint::Length(agents_height), Constraint::Length(8)])
-                .areas(area);
-        let width = details.width.saturating_sub(4) as usize;
-        let row = |icon: &str, label: &str, value: String| {
+        let width = area.width.saturating_sub(4) as usize;
+        let row = |label: &str, value: String, color: Color| {
             Line::from(vec![
-                Span::styled(format!("{:<2}{label:<9}", self.icon(icon)), Style::new().fg(t.faint)),
-                Span::styled(fit(&value, width.saturating_sub(11)), Style::new().fg(t.text)),
+                Span::styled(format!("{label:<10}"), Style::new().fg(t.muted)),
+                Span::styled(fit(&value, width.saturating_sub(10)), Style::new().fg(color)),
             ])
         };
         let or_dash = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".to_string());
-        let mut progress = vec![Span::styled(format!("{:<11}", "  progress"), Style::new().fg(t.faint))];
-        let pct = combined_progress(&data.agents).unwrap_or(task.progress);
-        progress.extend(self.bar(pct, width.saturating_sub(17).clamp(4, 16), self.stage_color(task.stage)));
-        let lines = vec![
-            row("project", "project", data.project.name.clone()),
-            row("", "type", format!("{} · {}", task.kind.as_str(), task.stack.as_str())),
-            row(task.priority.as_str(), "priority", task.priority.as_str().to_string()),
-            row("branch", "branch", task.branch.clone()),
-            row("model", "model", or_dash(&task.model)),
-            row("link", "link", or_dash(&task.link)),
-            row("", "host", or_dash(&task.host)),
-            row("", "runner", or_dash(&task.runner)),
-            Line::from(progress),
+        let repos: Vec<String> = [&data.project.backend_path, &data.project.frontend_path]
+            .iter()
+            .filter_map(|p| p.as_deref())
+            .map(|p| p.trim_end_matches('/').rsplit('/').next().unwrap_or(p).to_string())
+            .collect();
+        let details = vec![
+            row("project", data.project.name.clone(), t.text),
+            row("type", task.kind.as_str().to_string(), t.text),
+            row("stack", task.stack.as_str().to_string(), t.text),
+            row("priority", task.priority.as_str().to_string(), t.text),
+            row("branch", task.branch.clone(), t.cyan),
+            row("repos", if repos.is_empty() { "-".to_string() } else { repos.join(" · ") }, t.text),
+            row("host", or_dash(&task.host), t.text),
+            row("runner", or_dash(&task.runner), t.text),
+            row("model", or_dash(&task.model), t.text),
+            row("link", or_dash(&task.link), if task.link.is_some() { t.accent } else { t.text }),
+            row("created", self.when(task.created_at), t.muted),
         ];
-        f.render_widget(Paragraph::new(lines).block(self.panel("Details", false)), details);
 
-        let mut lines = Vec::new();
+        let live = data.agents.iter().filter(|s| s.is_live(self.now, ui.app.ctx().lease)).count();
+        let mut agents = Vec::new();
         for s in &data.agents {
             let status = self.status(s);
             let color = self.status_color(status);
-            let mut first = vec![
+            if !agents.is_empty() {
+                agents.push(Line::default());
+            }
+            agents.push(Line::from(vec![
                 Span::styled(format!("{} ", self.icon(status.as_str())), Style::new().fg(color)),
-                Span::styled(format!("{:<12}", fit(&short_name(&s.name), 12)), Style::new().fg(t.text)),
-            ];
-            first.extend(self.bar(s.progress, 8, color));
-            lines.push(Line::from(first));
+                Span::styled(fit(&s.name, width.saturating_sub(2)), Style::new().fg(t.text)),
+            ]));
+            let model = s.model.as_deref().map(|m| format!(" · {}", short_model(m))).unwrap_or_default();
+            let mut second = vec![Span::raw("  ")];
+            second.extend(self.bar_plain(s.progress, 12, self.stage_color(task.stage)));
+            second.push(Span::styled(
+                fit(&format!(" {}%{model} · {}", s.progress, ago(self.now, s.last_seen())), width.saturating_sub(14)),
+                Style::new().fg(t.muted),
+            ));
+            agents.push(Line::from(second));
             let note = s.note.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| status.as_str().to_string());
-            lines.push(Line::from(Span::styled(
-                fit(&format!("  {} · {}", ago(self.now, s.last_seen()), note), width),
+            agents.push(Line::from(Span::styled(
+                fit(&format!("  {note}"), width),
+                Style::new().fg(t.muted).add_modifier(Modifier::ITALIC),
+            )));
+        }
+        if agents.is_empty() {
+            agents.push(Line::from(Span::styled(
+                format!("none yet · {} starts some", ui.keymap.hint(Action::StartAgents)),
                 Style::new().fg(t.faint),
             )));
         }
-        if lines.is_empty() {
-            lines.push(Line::from(Span::styled(
-                format!("none — {} starts some", ui.keymap.hint(Action::StartAgents)),
-                Style::new().fg(t.faint),
-            )));
-        }
-        f.render_widget(
-            Paragraph::new(lines).block(self.panel(&format!("Agents · {}", data.agents.len()), false)),
-            agents,
-        );
+        let agents_title =
+            if live > 0 { format!("Agents · {live} running") } else { format!("Agents · {}", data.agents.len()) };
 
         let summary = ui.data.usage.get(&task.id).cloned().unwrap_or_default();
         let tok = |label: &str, n: u64| {
             Line::from(vec![
-                Span::styled(format!("{label:<13}"), Style::new().fg(t.faint)),
-                Span::styled(format!("{:>9}", format_tokens(n)), Style::new().fg(t.text)),
+                Span::styled(format!("{label:<13}"), Style::new().fg(t.muted)),
+                Span::styled(format!("{:>8}", format_tokens(n)), Style::new().fg(t.text)),
             ])
         };
-        let mut lines = vec![
+        let mut usage = vec![
             tok("input", summary.tokens.input),
             tok("output", summary.tokens.output),
             tok("cache write", summary.tokens.cache_write + summary.tokens.cache_write_1h),
             tok("cache read", summary.tokens.cache_read),
-            Line::from(vec![
-                Span::styled(format!("{:<13}", "cost"), Style::new().fg(t.faint)),
-                Span::styled(
-                    format!("{:>9}", format_cost(summary.cost)),
-                    Style::new().fg(t.green).add_modifier(Modifier::BOLD),
-                ),
-            ]),
         ];
+        let mut per_session: Vec<(String, f64)> = Vec::new();
+        for r in &summary.rows {
+            let name = short_name(&r.session);
+            match per_session.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, c)) => *c += r.cost.unwrap_or(0.0),
+                None => per_session.push((name, r.cost.unwrap_or(0.0))),
+            }
+        }
+        if summary.cost.is_some() && !per_session.is_empty() {
+            let text: Vec<String> = per_session.iter().map(|(n, c)| format!("{n} {}", format_cost(Some(*c)))).collect();
+            usage.push(Line::from(Span::styled(fit(&text.join(" · "), width), Style::new().fg(t.muted))));
+        }
         if !summary.unpriced.is_empty() {
-            lines.push(Line::from(Span::styled(
+            usage.push(Line::from(Span::styled(
                 fit(&format!("no price for {}", summary.unpriced.join(", ")), width),
                 Style::new().fg(t.orange),
             )));
         }
-        f.render_widget(Paragraph::new(lines).block(self.panel("Tokens and cost", false)), usage);
+        let usage_title = match summary.cost {
+            Some(_) => format!("Usage · {} est.", format_cost(summary.cost)),
+            None => "Usage".to_string(),
+        };
+
+        let details_h = details.len() as u16 + 2;
+        let usage_h = usage.len() as u16 + 2;
+        let agents_h = (agents.len() as u16 + 2).min(area.height.saturating_sub(details_h + usage_h)).max(3);
+        let [a, b, c, _] = Layout::vertical([
+            Constraint::Length(details_h),
+            Constraint::Length(agents_h),
+            Constraint::Length(usage_h),
+            Constraint::Min(0),
+        ])
+        .areas(area);
+        f.render_widget(Paragraph::new(details).block(self.panel("Details", false)), a);
+        f.render_widget(Paragraph::new(agents).block(self.panel(&agents_title, false)), b);
+        f.render_widget(Paragraph::new(usage).block(self.panel(&usage_title, false)), c);
     }
 
     // ---- dialogs ---------------------------------------------------------
@@ -1296,6 +1646,7 @@ impl Painter<'_, '_> {
     fn popup(&self, f: &mut Frame, area: Rect, title: &str, w: u16, h: u16) -> Rect {
         let t = &self.ui.theme;
         let rect = centered(area, w, h);
+        self.ui.hit(rect, Hit::Dialog);
         f.render_widget(Clear, rect);
         let block = self.panel(title, true).style(Style::new().bg(t.panel).fg(t.text));
         let inner = block.inner(rect);
@@ -1307,17 +1658,33 @@ impl Painter<'_, '_> {
     fn caps(&self, text: &str) -> Vec<Span<'static>> {
         let t = &self.ui.theme;
         let mut spans = Vec::new();
-        for part in text.split(" · ") {
+        let parts: Vec<&str> = text.split(" · ").collect();
+        for (n, part) in parts.iter().enumerate() {
             let (key, label) = part.split_once(' ').unwrap_or((part, ""));
+            let gap = if n + 1 == parts.len() { " " } else { "   " };
             spans.push(Span::styled(format!(" {key} "), Style::new().bg(t.selection).fg(t.text)));
-            spans.push(Span::styled(format!("{label}   "), Style::new().fg(t.muted)));
+            spans.push(Span::styled(format!("{label}{gap}"), Style::new().fg(t.muted)));
         }
         spans
     }
 
     fn keys_line(&self, f: &mut Frame, inner: Rect, text: &str) {
-        let line = Line::from(self.caps(text)).alignment(Alignment::Right);
-        f.render_widget(line, Rect { y: inner.y + inner.height.saturating_sub(1), height: 1, ..inner });
+        let spans = self.caps(text);
+        let total: u16 = spans.iter().map(|s| s.content.width() as u16).sum();
+        let y = inner.y + inner.height.saturating_sub(1);
+        // Each cap is clickable and acts like its key.
+        let mut x = (inner.x + inner.width).saturating_sub(total).max(inner.x);
+        for (pair, part) in spans.chunks(2).zip(text.split(" · ")) {
+            let width: u16 = pair.iter().map(|s| s.content.width() as u16).sum();
+            let key = part.split_once(' ').map_or(part, |(k, _)| k);
+            if let Ok(key) = Key::parse(key) {
+                let label = pair.get(1).map_or(0, |s| s.content.trim_end().width() as u16);
+                let cap = pair[0].content.width() as u16;
+                self.ui.hit(Rect { x, y, width: cap + label, height: 1 }, Hit::Press(key));
+            }
+            x += width;
+        }
+        f.render_widget(Line::from(spans).alignment(Alignment::Right), Rect { y, height: 1, ..inner });
     }
 
     fn form(&self, f: &mut Frame, area: Rect, form: &Form) {
@@ -1360,11 +1727,36 @@ impl Painter<'_, '_> {
         for (row, (i, field)) in plain.iter().skip(first).take(visible as usize).enumerate() {
             let focused = *i == form.focus;
             let ry = y + row as u16;
+            self.ui.hit(row_rect(ry), Hit::Field(*i));
             let mut spans = vec![Span::styled(
-                format!(" {:<label_width$}  ", field.label),
+                format!(" {:<label_width$}  ", field.label.to_lowercase()),
                 Style::new().fg(if focused { t.text } else { t.muted }),
             )];
+            // Short choices show every option, the chosen one as a pill.
+            let inline = match &field.kind {
+                FieldKind::Choice { options, .. } => {
+                    options.len() > 1
+                        && options.len() <= 8
+                        && options.iter().map(|(_, l)| l.width() + 3).sum::<usize>() <= value_width
+                }
+                FieldKind::Text { .. } => false,
+            };
             match &field.kind {
+                FieldKind::Choice { options, index } if inline => {
+                    let mut x = inner.x + 1 + label_width as u16 + 2;
+                    for (n, (_, label)) in options.iter().enumerate() {
+                        let style = match (n == *index, focused) {
+                            (true, true) => Style::new().bg(t.accent).fg(t.bg).add_modifier(Modifier::BOLD),
+                            (true, false) => Style::new().bg(t.selection).fg(t.text).add_modifier(Modifier::BOLD),
+                            (false, _) => Style::new().fg(t.muted),
+                        };
+                        let width = label.width() as u16 + 2;
+                        self.ui.hit(Rect { x, width, ..row_rect(ry) }, Hit::Choice(*i, n));
+                        x += width + 1;
+                        spans.push(Span::styled(format!(" {label} "), style));
+                        spans.push(Span::raw(" "));
+                    }
+                }
                 FieldKind::Choice { options, .. } => {
                     let shown = fit(&field.display(), value_width.saturating_sub(4));
                     if focused && options.len() > 1 {
@@ -1428,10 +1820,12 @@ impl Painter<'_, '_> {
                 x += cols[0];
                 for (k, key) in ["role", "side", "model"].iter().enumerate() {
                     let id = format!("{key}.{n}");
-                    let Some(field) = form.fields.iter().find(|x| x.key == id) else { continue };
+                    let Some(index) = form.fields.iter().position(|x| x.key == id) else { continue };
+                    let field = &form.fields[index];
                     let focused = current == id;
                     let w = cols[k + 1] - 1;
                     let cell = Rect { x, width: w, ..row_rect(ry) };
+                    self.ui.hit(cell, Hit::Field(index));
                     let style = Style::new().fg(t.text).bg(if focused { t.selection } else { t.panel });
                     match &field.kind {
                         FieldKind::Choice { options, .. } => {
@@ -1484,6 +1878,10 @@ impl Painter<'_, '_> {
         if let Some(label) = &form.button {
             let btn =
                 Span::styled(format!(" {label} "), Style::new().bg(t.accent).fg(t.bg).add_modifier(Modifier::BOLD));
+            let width = btn.content.width() as u16;
+            if let Ok(save) = Key::parse("ctrl-s") {
+                self.ui.hit(Rect { x: inner.x + 1, y: last, width, height: 1 }, Hit::Press(save));
+            }
             f.render_widget(Line::from(vec![Span::raw(" "), btn]), Rect { y: last, height: 1, ..inner });
         }
         self.keys_line(f, inner, &form.footer);
@@ -1516,7 +1914,7 @@ impl Painter<'_, '_> {
         let extra = if p.filter.is_some() { 2 } else { 0 };
         let label_width = items.iter().map(|i| i.label.width()).max().unwrap_or(10);
         let detail_width = items.iter().map(|i| i.detail.width()).max().unwrap_or(0);
-        let width = ((label_width + detail_width + 10).max(p.title.width() + 6).max(30) as u16)
+        let width = ((label_width + detail_width + 10).max(p.title.width() + 6).max(36) as u16)
             .min(area.width.saturating_sub(4));
         let rows = (p.items.len() as u16).min(area.height.saturating_sub(8)).max(1);
         let inner = self.popup(f, area, &p.title, width, rows + extra + 3);
@@ -1546,7 +1944,9 @@ impl Painter<'_, '_> {
                 Span::raw(" ".repeat(gap)),
                 Span::styled(fit(&item.detail, room.saturating_sub(gap)), Style::new().fg(t.faint)),
             ]);
-            f.render_widget(Paragraph::new(line).style(style), Rect { y: y + row as u16, height: 1, ..inner });
+            let rect = Rect { y: y + row as u16, height: 1, ..inner };
+            self.ui.hit(rect, Hit::Item(row + offset));
+            f.render_widget(Paragraph::new(line).style(style), rect);
         }
         if items.is_empty() {
             f.render_widget(

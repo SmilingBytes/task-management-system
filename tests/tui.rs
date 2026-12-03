@@ -180,7 +180,7 @@ fn the_tui_runs_in_a_real_terminal() {
 
     // Detail view, help, theme, then quit.
     pane.keys(&["Enter"]);
-    let detail = pane.wait("Tokens and cost");
+    let detail = pane.wait("cache read");
     assert!(detail.contains("reading the code") && detail.contains("written in the editor"), "{detail}");
     pane.keys(&["?"]);
     pane.wait("Jump to the first item");

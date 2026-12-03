@@ -4,6 +4,7 @@ pub mod action;
 pub mod draw;
 pub mod form;
 pub mod keymap;
+pub mod markdown;
 pub mod state;
 
 #[cfg(test)]
@@ -13,7 +14,8 @@ use std::io::{IsTerminal, Write};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
+use ratatui::crossterm::execute;
 use ratatui::DefaultTerminal;
 
 use crate::cli::App;
@@ -31,9 +33,9 @@ pub fn run(app: &App) -> Result<()> {
     let remembered = State::load(&app.paths.state_file());
     let (set, ask) = icons::choose(&app.cfg.ui.icons, remembered.icons.as_deref(), &|k| std::env::var(k).ok());
     let mut ui = Ui::new(app, set, ask)?;
-    let mut terminal = ratatui::init();
+    let mut terminal = init();
     let result = event_loop(&mut terminal, &mut ui);
-    ratatui::restore();
+    restore();
     result
 }
 
@@ -44,14 +46,15 @@ fn event_loop(terminal: &mut DefaultTerminal, ui: &mut Ui) -> Result<()> {
         terminal.draw(|f| draw::draw(f, ui))?;
         let wait = interval.saturating_sub(last_tick.elapsed());
         if event::poll(wait)? {
-            if let Event::Key(key) = event::read()? {
-                if key.kind != KeyEventKind::Release {
-                    match ui.handle_key(key.into()) {
-                        Some(Effect::Quit) => return Ok(()),
-                        Some(effect) => perform(terminal, ui, effect)?,
-                        None => {}
-                    }
-                }
+            let effect = match event::read()? {
+                Event::Key(key) if key.kind != KeyEventKind::Release => ui.handle_key(key.into()),
+                Event::Mouse(m) => ui.handle_mouse(m),
+                _ => None,
+            };
+            match effect {
+                Some(Effect::Quit) => return Ok(()),
+                Some(effect) => perform(terminal, ui, effect)?,
+                None => {}
             }
         }
         if last_tick.elapsed() >= interval {
@@ -61,11 +64,24 @@ fn event_loop(terminal: &mut DefaultTerminal, ui: &mut Ui) -> Result<()> {
     }
 }
 
+/// Takes over the terminal: alternate screen, raw mode and mouse reports.
+/// Shift-drag still selects text natively in most terminals.
+fn init() -> DefaultTerminal {
+    let terminal = ratatui::init();
+    let _ = execute!(std::io::stdout(), EnableMouseCapture);
+    terminal
+}
+
+fn restore() {
+    let _ = execute!(std::io::stdout(), DisableMouseCapture);
+    ratatui::restore();
+}
+
 /// Gives the terminal to another program, then takes it back.
 fn outside<T>(terminal: &mut DefaultTerminal, work: impl FnOnce() -> T) -> Result<T> {
-    ratatui::restore();
+    restore();
     let out = work();
-    *terminal = ratatui::init();
+    *terminal = init();
     terminal.clear()?;
     Ok(out)
 }

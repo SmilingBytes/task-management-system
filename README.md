@@ -1,7 +1,7 @@
 # tms
 
 A task board for people and AI agents, in the terminal. One Rust binary with a
-keyboard-driven TUI and a full CLI over a local SQLite database.
+keyboard- and mouse-driven TUI and a full CLI over a local SQLite database.
 
 ![Board](docs/screenshots/board.png)
 
@@ -57,6 +57,8 @@ The look follows one rule: colour marks state, not decoration. Tasks are rounded
 | `a`, `r`, `D` | approve, request changes, diff |
 | `/`, `p`, `:`, `?` | search, project, commands, help |
 | `ctrl-t`, `ctrl-c` | next theme, quit |
+
+The mouse works too: click to select and click again to open, click tabs, footer hints and dialog buttons, scroll with the wheel, and drag to select text, which is copied to the clipboard (OSC 52). Hold shift to use your terminal's own selection instead. Descriptions, goals, notes and agent summaries are rendered as Markdown: headings, lists, task lists, code blocks, tables, quotes and links. Under about 110 columns the board shows three stages and slides with the focus; under about 70, one stage under a strip of all five.
 
 ## CLI
 

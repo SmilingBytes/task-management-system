@@ -1,0 +1,609 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>tms TUI Design</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap">
+<style>
+/* Layout: one reading column of design notes; each screen is a "terminal window" in Tokyo Night that scrolls sideways on its own. */
+:root{
+  color-scheme:dark;
+  --page:#0f1018; --bg:#1a1b26; --surface:#16161e; --raise:#1f2133; --fg:#c0caf5; --text:#a9b1d6;
+  --muted:#7f88b5; --gutter:#3b4261; --cursor:#292e42; --line:#2a2e45;
+  --accent:#7aa2f7; --cyan:#7dcfff; --purple:#bb9af7; --green:#9ece6a; --red:#f7768e;
+  --teal:#2ac3de; --orange:#ff9e64; --yellow:#e0af68;
+  --mono:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+}
+body{background:var(--page);color:var(--text);font:15px/1.6 var(--sans)}
+.wrap{max-width:1180px;margin:0 auto;padding-block:40px 80px;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));
+  display:flex;flex-direction:column;gap:56px}
+section{display:flex;flex-direction:column;gap:16px;min-width:0}
+h1,h2,h3{font-family:var(--mono);color:var(--fg);margin:0;text-wrap:balance}
+h1{font-size:28px;font-weight:700}
+h2{font-size:19px;font-weight:700;padding-bottom:8px;border-bottom:2px solid var(--accent);align-self:flex-start}
+h3{font-size:14px;font-weight:600;color:var(--cyan)}
+p{margin:0;max-width:72ch}
+a{color:var(--accent)}
+code,kbd{font-family:var(--mono);font-size:.88em}
+code{color:var(--cyan)}
+kbd{color:var(--fg);background:var(--cursor);border-radius:4px;padding:1px 6px;white-space:nowrap}
+.lede{font-size:16px;color:var(--fg)}
+.eyebrow{font:600 12px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--purple)}
+.gate{border-left:3px solid var(--yellow);background:var(--surface);padding:12px 16px;color:var(--fg);max-width:78ch}
+.new{border-left:3px solid var(--green);background:var(--surface);padding:12px 16px;max-width:78ch}
+.new b{color:var(--fg)}
+nav{display:flex;flex-wrap:wrap;gap:6px 16px;font:13px var(--mono)}
+nav a{text-decoration:none;color:var(--muted)} nav a:hover,nav a:focus-visible{color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.cap{font-size:13.5px;color:var(--muted);max-width:86ch}
+.cap b{color:var(--fg);font-weight:500}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,430px),1fr));gap:20px}
+.two>*{min-width:0;display:flex;flex-direction:column;gap:10px}
+ul{margin:0;padding-left:20px;max-width:76ch} li{margin:4px 0}
+li b{color:var(--fg);font-weight:600}
+.name{font:600 15px var(--mono);color:var(--fg);background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:14px 16px;overflow-x:auto;white-space:nowrap}
+
+.tscroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th{font:600 11.5px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);text-align:left;padding:6px 12px 6px 0;border-bottom:1px solid var(--gutter)}
+td{padding:6px 12px 6px 0;border-bottom:1px solid var(--line);vertical-align:top}
+td:first-child{white-space:nowrap}
+td.m{font-family:var(--mono);font-size:12.5px;color:var(--fg)}
+
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:stretch;font-family:var(--mono);font-size:12.5px}
+.stage{background:var(--surface);border-top:2px solid var(--c);padding:10px 12px;flex:1 1 150px;display:flex;flex-direction:column;gap:4px}
+.stage b{color:var(--c)} .stage span{color:var(--muted);font-family:var(--sans);font-size:13px;line-height:1.45}
+.who{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--text)}
+
+/* terminal: calm, roomy, rounded */
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.term{min-width:1100px;background:var(--bg);color:var(--fg);font:12.5px/1.7 var(--mono);white-space:nowrap;font-variant-numeric:tabular-nums;padding:10px 14px;display:flex;flex-direction:column;gap:10px}
+.term.sm{min-width:540px}
+.bar{display:flex;align-items:center;gap:16px}
+.logo{color:var(--accent);font-weight:700}
+.tab{padding:0 10px;border-radius:5px;color:var(--muted)} .tab.on{background:var(--cursor);color:var(--fg);font-weight:600}
+.sp{flex:1}
+.mu{color:var(--muted)} .ac{color:var(--accent)} .cy{color:var(--cyan)} .pu{color:var(--purple)} .gr{color:var(--green)}
+.re{color:var(--red)} .te{color:var(--teal)} .or{color:var(--orange)} .ye{color:var(--yellow)} .gu{color:var(--gutter)} .fg{color:var(--fg)} .b{font-weight:700} .i{font-style:italic}
+.kc{background:var(--cursor);color:var(--fg);border-radius:4px;padding:0 6px;margin-right:5px}
+.hint{color:var(--muted)}
+.cols{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px}
+.colh{display:flex;gap:8px;padding:0 4px 2px}
+.card{border:1px solid var(--gutter);border-radius:6px;padding:4px 10px;margin-top:8px}
+.card.sel{border-color:var(--accent);background:var(--raise)}
+.card.dim{border-color:var(--line)}
+.card div,.el{overflow:hidden;text-overflow:ellipsis}
+.split{display:grid;gap:14px}
+fieldset.box{border:1px solid var(--gutter);border-radius:6px;margin:0;padding:6px 12px 10px;min-width:0}
+fieldset.box.on{border-color:var(--accent)}
+fieldset.box legend{padding:0 6px;color:var(--muted)}
+fieldset.box.on legend{color:var(--fg)}
+.ln{display:flex;gap:10px;padding:0 4px;border-radius:4px} .ln.cur{background:var(--cursor)}
+.ln>.el{flex:1;min-width:0}
+.k{width:74px;flex:none;color:var(--muted)}
+.gap{height:8px}
+.btn{background:var(--accent);color:var(--surface);border-radius:5px;padding:0 12px;font-weight:700}
+pre{margin:0;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:14px 16px;overflow-x:auto;font:12.5px/1.6 var(--mono);color:var(--fg)}
+</style>
+
+<div class="wrap">
+
+<header style="display:flex;flex-direction:column;gap:14px">
+  <span class="eyebrow">Phase 1 of 3 · UI design · revision 3 · design approved</span>
+  <h1>tms: a task board for humans and AI agents</h1>
+  <p class="lede">The terminal UI and CLI surface for a Rust task manager where a human defines work, starts agents on it, and reviews the evidence before anything merges. <code>tms</code> is a working name.</p>
+  <div class="new"><b>What changed in this revision.</b> The look is rebuilt: rounded cards, more whitespace, one accent colour per element instead of colour everywhere, quieter bars. You can now start agents on a task from the TUI, choose model, role and count, and resume a task whose agents stopped. Agent sessions and branches follow your naming pattern. <b>Revision 3:</b> the session host (tmux, herdr, rex, tuios, or your own) is chosen in the start dialog and saved with the task, and each task tracks tokens and cost, with cached tokens priced separately.</div>
+  <p class="gate">Nothing has been written to the repository. Section 10 lists the decisions that need your answer; once you approve, Phase 2 (architecture and plan) starts.</p>
+  <nav aria-label="Sections">
+    <a href="#ref">1 Reference study</a><a href="#life">2 Lifecycle</a><a href="#naming">3 Naming</a><a href="#board">4 Board</a><a href="#run">5 Start &amp; resume</a><a href="#detail">6 Task detail</a><a href="#review">7 Review</a><a href="#agents">8 Agents &amp; forms</a><a href="#keys">9 Keys, themes, CLI</a><a href="#open">10 Decisions</a>
+  </nav>
+</header>
+
+<section id="ref">
+  <h2>1 · What the reference project teaches</h2>
+  <p>I cloned <code>smilingbytes/merge-conflict-resolver</code> (mcr) and read its README, config, themes, action table and UI code. The layouts here are new because the domain is different; the interaction grammar carries over.</p>
+  <div class="tscroll"><table>
+    <tr><th>mcr pattern</th><th>Verdict</th><th>How it appears in tms</th></tr>
+    <tr><td>Status bar: mode, hints, state</td><td class="m gr">adopt</td><td>Bottom line names the view, shows the keys that matter right now, and summarises the selection.</td></tr>
+    <tr><td>One action vocabulary</td><td class="m gr">adopt</td><td>A named action (<code>start_agents</code>) is what the keymap produces, what the config rebinds, and what <kbd>?</kbd> lists.</td></tr>
+    <tr><td>Multi-key sequences, <code>[]</code> to unbind</td><td class="m gr">adopt</td><td><kbd>g g</kbd>, <kbd>d d</kbd>, <kbd>y b</kbd>, in typed or Vim notation.</td></tr>
+    <tr><td>Themes with a <code>base</code>; <kbd>ctrl-t</kbd> cycles</td><td class="m gr">adopt</td><td>Tokyo Night default; a theme file can be two lines.</td></tr>
+    <tr><td>Icon tiers: nerd / unicode / ascii</td><td class="m ye">adapt</td><td>Same tiers plus an <code>auto</code> mode.</td></tr>
+    <tr><td><code>$EDITOR</code> hand-off, confirm before loss, <code>print-config</code></td><td class="m gr">adopt</td><td>Long text is edited in nvim; destructive or outward actions ask first.</td></tr>
+    <tr><td>Borderless, dense panes</td><td class="m ye">adapt</td><td>mcr is dense because it shows code. A board has less text per cell, so tms uses rounded cards and spacing, and keeps mcr's rule that focus is shown by one accent cue.</td></tr>
+    <tr><td>Undo / redo stack</td><td class="m re">replace</td><td>The audit log is append-only. A mistaken move is corrected by moving back; both stay on record.</td></tr>
+    <tr><td>Synced diff panes, syntax highlighting</td><td class="m mu">skip</td><td>Specific to diffing. tms shells out to <code>git diff</code> in your pager.</td></tr>
+  </table></div>
+</section>
+
+<section id="life">
+  <h2>2 · Lifecycle</h2>
+  <div class="flow">
+    <div class="stage" style="--c:var(--muted)"><b>Backlog</b><span class="who">human</span><span>Task is being written. Agents cannot see it.</span></div>
+    <div class="stage" style="--c:var(--cyan)"><b>Ready</b><span class="who">human</span><span>Fully specified. You press start, or an external agent claims it.</span></div>
+    <div class="stage" style="--c:var(--yellow)"><b>In progress</b><span class="who">agents</span><span>Agents run, heartbeat, report progress, log decisions, commit to the branch.</span></div>
+    <div class="stage" style="--c:var(--purple)"><b>Review</b><span class="who">agent → human</span><span>Evidence submitted. Waiting for your verdict.</span></div>
+    <div class="stage" style="--c:var(--green)"><b>Done</b><span class="who">human</span><span>Approved and merged. Only a human moves a task here.</span></div>
+  </div>
+  <ul>
+    <li><b>Blocked</b> is a flag on a task, not a column. The card stays in its stage and carries a reason.</li>
+    <li><b>Paused</b> is derived: a task in progress with no running agent (session exited, heartbeat stale, or sent back by review). Paused tasks are what <b>resume</b> acts on.</li>
+    <li><b>Request changes</b> sends a task from Review back to In progress with your feedback; resume hands that feedback to the agents.</li>
+    <li>Every transition, start, stop, resume, progress update and evidence item is written to the task's audit trail with who and when.</li>
+  </ul>
+</section>
+
+<section id="naming">
+  <h2>3 · Naming: one branch, derived agent names</h2>
+  <p>A task has exactly one branch name. For a full-stack task the same name is created in both the backend and the frontend repository. Each agent session is named from its role, that branch, and the stack it works in.</p>
+  <div class="name"><span class="pu">&lt;role&gt;</span><span class="mu">@</span><span class="cy">&lt;branch_name&gt;</span><span class="mu">-</span><span class="ye">&lt;stack&gt;</span> &nbsp;<span class="mu">→</span>&nbsp; <span class="pu">dev</span><span class="mu">@</span><span class="cy">feat/t-42-coupon-codes</span><span class="mu">-</span><span class="ye">be</span></div>
+  <div class="tscroll"><table>
+    <tr><th>Task T-42 · full-stack</th><th>Backend repo</th><th>Frontend repo</th></tr>
+    <tr><td>Branch</td><td class="m cy">feat/t-42-coupon-codes</td><td class="m cy">feat/t-42-coupon-codes</td></tr>
+    <tr><td>Agent session</td><td class="m">dev@feat/t-42-coupon-codes-be</td><td class="m">dev@feat/t-42-coupon-codes-fe</td></tr>
+    <tr><td>Extra agent, other role</td><td class="m">tester@feat/t-42-coupon-codes-be</td><td class="m mu">none</td></tr>
+  </table></div>
+  <ul>
+    <li><b>Stack suffix</b> is always <code>be</code> or <code>fe</code>, including on single-stack tasks, so a name always says which repository the agent is in.</li>
+    <li><b>Branch name</b> is <code>&lt;type&gt;/t-&lt;id&gt;-&lt;slug&gt;</code>, generated when the task is created and editable until the first agent starts. After that it is locked, because the agent names depend on it.</li>
+    <li><b>The session name is the agent's identity everywhere:</b> the claim, the audit trail, the Agents view, the terminal session you attach to, and the CLI's <code>--as</code>.</li>
+    <li><b>Roles</b> come from a configurable list (default <code>dev</code>, <code>tester</code>, <code>reviewer</code>). Two agents with the same role and stack would produce the same name; see decision 6.</li>
+    <li>Cards have little room, so they show the short form <code>dev·be</code>. Everywhere else shows the full name.</li>
+  </ul>
+</section>
+
+<section id="board">
+  <h2>4 · Board (the home screen)</h2>
+  <p>Each task is a rounded card. Colour is spent on three things only: the stage dot, the progress bar, and agent state. The selected card is the only one with an accent border.</p>
+  <div class="scroll"><div class="term">
+    <div class="bar"><span class="logo">tms</span><span class="mu">shopfront</span><span class="sp"></span><span class="mu"><span class="gr">●</span> 3 agents running</span><span class="mu"><span class="ye">◌</span> 1 paused</span><span><span class="gr">━━━━━━━━━</span><span class="gu">━━━━━━━━━━━━</span></span><span class="mu">9 of 21 done</span></div>
+    <div class="bar" style="gap:4px"><span class="tab on">Board</span><span class="tab">List</span><span class="tab">Review <span class="pu">2</span></span><span class="tab">Agents</span><span class="tab">Projects</span><span class="sp"></span><span class="mu">all types · all stacks</span></div>
+    <div class="cols">
+      <div>
+        <div class="colh"><span class="mu">●</span><span>Backlog</span><span class="mu">4</span></div>
+        <div class="card dim"><div>Wishlist sharing</div><div class="mu">T-51 · feature · full-stack</div></div>
+        <div class="card dim"><div>Rate-limit login</div><div class="mu">T-49 · feature · backend</div></div>
+        <div class="card dim"><div>Migrate to pnpm</div><div class="mu">T-47 · chore · frontend</div></div>
+        <div class="card dim"><div>Dark-mode email templates</div><div class="mu">T-52 · feature · frontend</div></div>
+      </div>
+      <div>
+        <div class="colh"><span class="cy">●</span><span>Ready</span><span class="mu">3</span></div>
+        <div class="card"><div>Fix cart total rounding</div><div class="mu">T-48 · fix · backend</div><div class="cy">▶ ready to start</div></div>
+        <div class="card"><div>Extract price formatter</div><div class="mu">T-46 · refactor · frontend</div><div class="cy">▶ ready to start</div></div>
+        <div class="card"><div>Checkout a11y pass</div><div class="mu">T-50 · feature · frontend</div><div class="cy">▶ ready to start</div></div>
+      </div>
+      <div>
+        <div class="colh"><span class="ye">●</span><span class="b">In progress</span><span class="mu">3</span></div>
+        <div class="card sel"><div class="b">Coupon codes at checkout</div><div class="mu">T-42 · feature · full-stack</div><div><span class="ye">━━━━━━━━</span><span class="gu">━━━━━</span> <span class="mu">60%</span></div><div><span class="gr">●</span> dev·be &nbsp;<span class="gr">●</span> dev·fe</div></div>
+        <div class="card"><div>Webhook retries</div><div class="mu">T-44 · feature · backend</div><div><span class="ye">━━━</span><span class="gu">━━━━━━━━━━</span> <span class="mu">25%</span></div><div><span class="gr">●</span> dev·be</div></div>
+        <div class="card"><div>Stripe 3DS timeout</div><div class="mu">T-45 · hotfix · backend</div><div><span class="ye">━━━━━</span><span class="gu">━━━━━━━━</span> <span class="mu">40%</span></div><div class="ye">◌ paused · dev·be exited 22m ago</div></div>
+      </div>
+      <div>
+        <div class="colh"><span class="pu">●</span><span>Review</span><span class="mu">2</span></div>
+        <div class="card"><div>Low-stock alerts</div><div class="mu">T-41 · feature · backend</div><div class="gr">✓ 5 of 5 criteria · 4 evidence</div></div>
+        <div class="card"><div>Order export drops rows</div><div class="mu">T-43 · fix · backend</div><div class="ye">! 3 of 4 criteria · 2 evidence</div></div>
+      </div>
+      <div>
+        <div class="colh"><span class="gr">●</span><span>Done</span><span class="mu">9</span></div>
+        <div class="card dim"><div class="mu">Address autocomplete</div><div class="mu">T-40 · merged 2h ago</div></div>
+        <div class="card dim"><div class="mu">Fix SKU search casing</div><div class="mu">T-39 · merged yesterday</div></div>
+        <div class="card dim"><div class="mu">Split order service</div><div class="mu">T-38 · merged 2d ago</div></div>
+        <div class="mu" style="padding:8px 12px">6 more</div>
+      </div>
+    </div>
+    <div class="bar"><span class="hint"><span class="kc">enter</span>open</span><span class="hint"><span class="kc">s</span>start agents</span><span class="hint"><span class="kc">R</span>resume</span><span class="hint"><span class="kc">A</span>attach</span><span class="hint"><span class="kc">n</span>new</span><span class="hint"><span class="kc">&gt;</span>advance</span><span class="hint"><span class="kc">?</span>help</span><span class="sp"></span><span class="mu">T-42 · feat/t-42-coupon-codes · 2 agents · 60%</span></div>
+  </div></div>
+  <p class="cap">Mockups use the Unicode icon tier, because a web page cannot load a Nerd Font. In the terminal the card borders are rounded box-drawing characters. <b>Ready cards</b> invite a start. <b>T-45</b> is paused: its agent's session ended without submitting, so the card says so and <kbd>R</kbd> resumes it. Blocked tasks show a red line with the reason in the same place.</p>
+  <ul>
+    <li><b>Live.</b> The board refreshes when the store changes, so progress moves while you watch.</li>
+    <li><b>Guard rails.</b> Moving into Done from anywhere but Review is refused with an explanation. Moving a running task back to Ready asks before stopping its agents.</li>
+    <li><b>Narrow terminals.</b> Under about 110 columns the board shows three stages and slides as you move with <kbd>h</kbd> <kbd>l</kbd>; under about 70, one stage with a stage strip on top.</li>
+    <li><b>List view</b> (<kbd>2</kbd> or <kbd>v</kbd>) shows the same tasks as a sortable table, better for a long backlog.</li>
+  </ul>
+</section>
+
+<section id="run">
+  <h2>5 · Start and resume agents from the TUI</h2>
+  <p><kbd>s</kbd> on a Ready task opens the start dialog. It is pre-filled from the task's stack: one agent for a backend or frontend task, one per side for full-stack. You can change model and role per agent, add more, or remove one, and the session names update as you edit.</p>
+  <div class="scroll"><div class="term" style="min-width:860px">
+    <fieldset class="box on" style="margin:6px 60px">
+      <legend>Start agents</legend>
+      <div class="ln"><span class="b el">Coupon codes at checkout</span><span class="mu">T-42 · full-stack</span></div>
+      <div class="gap"></div>
+      <div class="ln"><span class="k">branch</span><span class="cy el">feat/t-42-coupon-codes</span><span class="mu">new, from main, in both repos</span></div>
+      <div class="ln"><span class="k">runner</span><span class="el">claude <span class="mu">▾</span></span></div>
+      <div class="ln"><span class="k">host</span><span class="el">tmux <span class="mu">▾</span> &nbsp;<span class="mu">herdr · rex · tuios</span></span><span class="gr">✓ installed</span></div>
+      <div class="gap"></div>
+      <div class="ln mu"><span style="width:22px">#</span><span style="width:88px">ROLE</span><span style="width:62px">STACK</span><span style="width:90px">MODEL</span><span>SESSION NAME</span></div>
+      <div class="ln cur"><span style="width:22px" class="mu">1</span><span style="width:88px">dev <span class="mu">▾</span></span><span style="width:62px">be</span><span style="width:90px">sonnet <span class="mu">▾</span></span><span class="el">dev@feat/t-42-coupon-codes-be</span></div>
+      <div class="ln"><span style="width:22px" class="mu">2</span><span style="width:88px">dev <span class="mu">▾</span></span><span style="width:62px">fe</span><span style="width:90px">sonnet <span class="mu">▾</span></span><span class="el">dev@feat/t-42-coupon-codes-fe</span></div>
+      <div class="ln"><span style="width:22px" class="mu">3</span><span style="width:88px">tester <span class="mu">▾</span></span><span style="width:62px">be</span><span style="width:90px">haiku <span class="mu">▾</span></span><span class="el">tester@feat/t-42-coupon-codes-be</span></div>
+      <div class="ln mu"><span style="width:22px">+</span><span>add agent</span></div>
+      <div class="gap"></div>
+      <div class="ln"><span class="btn">Start 3 agents</span><span class="sp"></span><span class="hint"><span class="kc">h l</span>change</span><span class="hint"><span class="kc">a</span>add</span><span class="hint"><span class="kc">d</span>remove</span><span class="hint"><span class="kc">enter</span>start</span><span class="hint"><span class="kc">esc</span>cancel</span></div>
+    </fieldset>
+  </div></div>
+  <h3>Session host</h3>
+  <p>The host is the terminal multiplexer the agents run inside. tms bundles none of them. The start dialog lists the hosts defined in your config, marks which are installed, and remembers your choice on the task, so resume, attach and stop always go to the same place. If the chosen host is missing, nothing starts and you get a plain message:</p>
+<pre><span class="re b">herdr is not installed</span>
+
+T-42 is set to run its agents in herdr, but the "herdr" command
+was not found on your PATH.
+
+  Install it       <span class="cy">see the install line for herdr in your config</span>
+  Or switch host   press <span class="ac">h</span> / <span class="ac">l</span> on the host row. Installed here: <span class="gr">tmux</span>
+
+Nothing was started.</pre>
+  <p class="cap">The same message is printed by <code>tms run</code> on the command line, with a non-zero exit code. A host is a small set of command templates (start, attach, is-alive, stop) plus an install hint, so adding another multiplexer is a config entry, not a code change.</p>
+  <div class="two">
+    <div>
+      <h3>What start does</h3>
+      <ul>
+        <li>Creates the branch under the same name in each repository the task touches, or checks it out if it exists.</li>
+        <li>Launches each agent in its own terminal session named with its session name, in the matching repository, with a generated brief: the goal, constraints, criteria, definition of done, and how to report back through the <code>tms</code> CLI.</li>
+        <li>Records a claim per agent and moves the task to In progress.</li>
+        <li>Returns you to the board. Agents keep running if you quit the TUI.</li>
+      </ul>
+      <p class="cap"><b>Runners</b> are command templates in config, one per agent CLI you use (for example Claude Code or Codex), each with a start and a resume form and a model list. The dialog's runner and model menus come from there.</p>
+    </div>
+    <div>
+      <h3>Attach and stop</h3>
+      <ul>
+        <li><kbd>A</kbd> attaches your terminal to the selected agent's session so you can watch or type to it. Detaching returns to the TUI.</li>
+        <li><kbd>X</kbd> stops an agent after a confirm. The claim is released and the stop is logged.</li>
+        <li>An agent's state is one of <span style="color:var(--green)">running</span>, <span style="color:var(--yellow)">paused</span> (session ended or heartbeat stale), or <span style="color:var(--muted)">finished</span> (submitted for review).</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>Resume</h3>
+  <p><kbd>R</kbd> on a paused task opens the resume dialog. It lists the task's sessions under their original names and says what will happen to each. <kbd>R</kbd> from any view with nothing selected lists every paused task in the project.</p>
+  <div class="scroll"><div class="term" style="min-width:860px">
+    <fieldset class="box on" style="margin:6px 60px">
+      <legend>Resume</legend>
+      <div class="ln"><span class="b el">Order export drops rows</span><span class="mu">T-43 · backend · 80%</span></div>
+      <div class="gap"></div>
+      <div class="ln"><span class="k">why</span><span class="el">changes requested 9m ago</span></div>
+      <div class="ln"><span class="k">feedback</span><span class="el i">Export still drops rows when a line item has a null SKU. Add a test.</span></div>
+      <div class="ln"><span class="k">open</span><span class="el">1 of 4 criteria unmet</span></div>
+      <div class="gap"></div>
+      <div class="ln mu"><span style="width:22px"></span><span style="width:300px">SESSION</span><span style="width:110px">STATE</span><span>ACTION</span></div>
+      <div class="ln cur"><span style="width:22px" class="gr">✓</span><span style="width:300px">dev@fix/t-43-order-export-be</span><span style="width:110px" class="ye">◌ exited</span><span class="el">relaunch, restore conversation</span></div>
+      <div class="gap"></div>
+      <div class="ln"><span class="btn">Resume 1 agent</span><span class="sp"></span><span class="hint"><span class="kc">space</span>include</span><span class="hint"><span class="kc">m</span>change model</span><span class="hint"><span class="kc">enter</span>resume</span><span class="hint"><span class="kc">esc</span>cancel</span></div>
+    </fieldset>
+  </div></div>
+  <ul>
+    <li><b>Session still alive:</b> resume re-attaches the claim and sends the new brief into it.</li>
+    <li><b>Session ended:</b> resume relaunches under the same name with the runner's resume command, so the agent's earlier conversation is restored where the runner supports it. If it does not, the agent starts fresh with the full audit trail in its brief.</li>
+    <li>The resume brief always carries the last reported progress, unmet criteria, and any review feedback.</li>
+  </ul>
+</section>
+
+<section id="detail">
+  <h2>6 · Task detail</h2>
+  <p><kbd>enter</kbd> on a card. Tabbed content on the left; facts and the task's agents, under their full session names, on the right.</p>
+  <div class="scroll"><div class="term">
+    <div class="bar"><span class="logo">tms</span><span class="mu">shopfront › T-42</span><span class="b">Coupon codes at checkout</span><span class="sp"></span><span><span class="ye">●</span> In progress</span><span><span class="ye">━━━━━━━━━━━━</span><span class="gu">━━━━━━━━</span></span><span class="mu">60%</span></div>
+    <div class="split" style="grid-template-columns:minmax(0,1.7fr) minmax(0,1fr)">
+      <div style="min-width:0;display:flex;flex-direction:column;gap:8px">
+        <div class="bar" style="gap:4px"><span class="tab on">Overview</span><span class="tab">Activity 18</span><span class="tab">Logs 42</span><span class="tab">Evidence 3</span><span class="tab">Notes 2</span></div>
+        <fieldset class="box on"><legend>Goal</legend>
+          <div class="ln"><span class="el">Shoppers can apply one coupon code at checkout and see the discount before paying.</span></div>
+        </fieldset>
+        <fieldset class="box"><legend>Constraints</legend>
+          <div class="ln"><span class="el">Validate on the server; never trust a client-computed total</span></div>
+          <div class="ln"><span class="el">No schema change to orders; add a coupon_redemptions table</span></div>
+        </fieldset>
+        <fieldset class="box"><legend>Acceptance criteria · 3 of 5</legend>
+          <div class="ln"><span class="el"><span class="gr">✓</span> Valid code reduces the order total</span></div>
+          <div class="ln cur"><span class="el"><span class="gr">✓</span> Expired or unknown code shows a clear error</span><span class="mu">evidence E-2</span></div>
+          <div class="ln"><span class="el"><span class="gr">✓</span> One coupon per order is enforced server-side</span></div>
+          <div class="ln"><span class="el"><span class="mu">○</span> Discount line appears in cart summary and confirmation email</span></div>
+          <div class="ln"><span class="el"><span class="mu">○</span> Redemption is recorded exactly once under retry</span></div>
+        </fieldset>
+        <fieldset class="box"><legend>Definition of done</legend>
+          <div class="ln"><span class="el">Tests pass in both repos · lint clean · every criterion has linked evidence</span></div>
+        </fieldset>
+      </div>
+      <div style="min-width:0;display:flex;flex-direction:column;gap:8px">
+        <fieldset class="box"><legend>Details</legend>
+          <div class="ln"><span class="k">type</span><span>feature</span></div>
+          <div class="ln"><span class="k">stack</span><span>full-stack</span></div>
+          <div class="ln"><span class="k">branch</span><span class="el cy">feat/t-42-coupon-codes</span></div>
+          <div class="ln"><span class="k">repos</span><span class="el">shop-api · shop-web</span></div>
+          <div class="ln"><span class="k">host</span><span>tmux</span></div>
+          <div class="ln"><span class="k">link</span><span class="el ac">linear.app/shop/SF-311</span></div>
+          <div class="ln"><span class="k">created</span><span class="mu">today 14:02 · you</span></div>
+        </fieldset>
+        <fieldset class="box"><legend>Agents · 2 running</legend>
+          <div class="ln"><span class="el"><span class="gr">●</span> dev@feat/t-42-coupon-codes-be</span></div>
+          <div class="ln"><span class="el">&nbsp; <span class="ye">━━━━━━━━━</span><span class="gu">━━━━</span> <span class="mu">70% · sonnet · 12s ago</span></span></div>
+          <div class="ln"><span class="el mu i">&nbsp; writing redemption idempotency test</span></div>
+          <div class="gap"></div>
+          <div class="ln"><span class="el"><span class="gr">●</span> dev@feat/t-42-coupon-codes-fe</span></div>
+          <div class="ln"><span class="el">&nbsp; <span class="ye">━━━━━━</span><span class="gu">━━━━━━━</span> <span class="mu">45% · sonnet · 40s ago</span></span></div>
+          <div class="ln"><span class="el mu i">&nbsp; wiring coupon field into CartSummary</span></div>
+        </fieldset>
+        <fieldset class="box"><legend>Usage · $4.82 est.</legend>
+          <div class="ln"><span class="k" style="width:100px">input</span><span class="el">412k</span><span class="mu">$1.24</span></div>
+          <div class="ln"><span class="k" style="width:100px">output</span><span class="el">96k</span><span class="mu">$1.44</span></div>
+          <div class="ln"><span class="k" style="width:100px">cache write</span><span class="el">310k</span><span class="mu">$1.16</span></div>
+          <div class="ln"><span class="k" style="width:100px">cache read</span><span class="el">3.3M</span><span class="mu">$0.98</span></div>
+          <div class="ln mu"><span class="el">dev·be $3.10 &nbsp;·&nbsp; dev·fe $1.72</span></div>
+        </fieldset>
+      </div>
+    </div>
+    <div class="bar"><span class="hint"><span class="kc">space</span>check</span><span class="hint"><span class="kc">e</span>edit</span><span class="hint"><span class="kc">s</span>add agent</span><span class="hint"><span class="kc">A</span>attach</span><span class="hint"><span class="kc">X</span>stop</span><span class="hint"><span class="kc">h l</span>tabs</span><span class="hint"><span class="kc">esc</span>back</span><span class="sp"></span><span class="mu">criterion 2 of 5 · met</span></div>
+  </div></div>
+  <p class="cap"><b>Task progress</b> (60%) is the task as a whole; each agent row shows its own share, model, last heartbeat and current activity. With focus on the Agents panel, <kbd>A</kbd> attaches to that session. <kbd>s</kbd> here opens the start dialog to add an agent to a running task.</p>
+  <p class="cap"><b>Usage</b> totals every agent session the task has ever had, including resumed ones. The four token kinds are counted and priced separately, because cached reads and cache writes cost differently from fresh input. Prices come from a per-model table in config; a model with no price entry shows its tokens and a dash for cost. Figures in this mockup are illustrative. The Agents view has the same breakdown per session, and the Projects view sums it per project.</p>
+
+  <div class="two">
+    <div>
+      <h3>Activity tab: the audit trail</h3>
+      <div class="scroll"><div class="term sm">
+        <div class="ln"><span class="mu">14:02</span><span class="cy" style="width:60px;flex:none">you</span><span class="el">created task</span></div>
+        <div class="ln"><span class="mu">14:05</span><span class="cy" style="width:60px;flex:none">you</span><span class="el">backlog → ready</span></div>
+        <div class="ln"><span class="mu">14:11</span><span class="cy" style="width:60px;flex:none">you</span><span class="el">started 2 agents <span class="mu">· claude · sonnet</span></span></div>
+        <div class="ln"><span class="mu">14:11</span><span class="pu" style="width:60px;flex:none">dev·be</span><span class="el">claimed · ready → in progress</span></div>
+        <div class="ln"><span class="mu">14:11</span><span class="pu" style="width:60px;flex:none">dev·be</span><span class="el">branch created in shop-api</span></div>
+        <div class="ln"><span class="mu">14:11</span><span class="pu" style="width:60px;flex:none">dev·fe</span><span class="el">claimed · branch created in shop-web</span></div>
+        <div class="ln cur"><span class="mu">14:31</span><span class="pu" style="width:60px;flex:none">dev·be</span><span class="el"><span class="or">decision</span> separate redemptions table</span></div>
+        <div class="ln"><span class="mu">15:02</span><span class="pu" style="width:60px;flex:none">dev·be</span><span class="el">progress 40% → 70%</span></div>
+        <div class="ln"><span class="mu">15:10</span><span class="pu" style="width:60px;flex:none">dev·be</span><span class="el"><span class="gr">evidence E-2</span> cargo test · 212 passed</span></div>
+        <div class="ln"><span class="mu">15:10</span><span class="pu" style="width:60px;flex:none">dev·be</span><span class="el">criterion 2 met <span class="mu">· via E-2</span></span></div>
+      </div></div>
+      <p class="cap">Append-only, one row per event; humans in cyan, agents in purple. <kbd>enter</kbd> expands a row to the full session name, a decision's rationale, or a command's output. <kbd>f</kbd> filters by actor or event kind.</p>
+    </div>
+    <div>
+      <h3>Evidence tab: proof of completion</h3>
+      <div class="scroll"><div class="term sm">
+        <div class="ln"><span class="gr">✓</span><span class="el"><span class="b">E-1 commit</span> a1b2c3d add coupon_redemptions</span></div>
+        <div class="ln"><span class="el mu">&nbsp; shop-api · 6 files · +214 −12 · dev·be</span></div>
+        <div class="gap"></div>
+        <div class="ln cur"><span class="gr">✓</span><span class="el"><span class="b">E-2 test</span> cargo test -p checkout</span></div>
+        <div class="ln cur"><span class="el mu">&nbsp; exit 0 · 212 passed · 3.4s · criteria 1, 2, 3</span></div>
+        <div class="gap"></div>
+        <div class="ln"><span class="re">✗</span><span class="el"><span class="b">E-3 test</span> pnpm test cart</span></div>
+        <div class="ln"><span class="el mu">&nbsp; exit 1 · 41 passed, 2 failed · dev·fe</span></div>
+      </div></div>
+      <p class="cap">Each item records its kind (test, lint, build, commit, diff, file, link, note), the command, exit status, a summary, who attached it, and which criteria it supports. Failed results are kept. <b>Logs</b> is the raw execution stream (follow with <kbd>F</kbd>); <b>Notes</b> is free text.</p>
+    </div>
+  </div>
+</section>
+
+<section id="review">
+  <h2>7 · Review (the approval gate)</h2>
+  <div class="scroll"><div class="term">
+    <div class="bar"><span class="logo">tms</span><span class="mu">shopfront</span><span class="sp"></span><span class="mu">2 awaiting review</span></div>
+    <div class="bar" style="gap:4px"><span class="tab">Board</span><span class="tab">List</span><span class="tab on">Review <span class="pu">2</span></span><span class="tab">Agents</span><span class="tab">Projects</span></div>
+    <div class="split" style="grid-template-columns:minmax(0,1fr) minmax(0,2.4fr)">
+      <div style="min-width:0">
+        <div class="colh"><span class="pu">●</span><span>Queue</span><span class="mu">oldest first</span></div>
+        <div class="card sel"><div class="b">Low-stock alerts</div><div class="mu">T-41 · submitted 38m ago</div><div class="gr">✓ 5 of 5 criteria</div></div>
+        <div class="card"><div>Order export drops rows</div><div class="mu">T-43 · submitted 9m ago</div><div class="ye">! 3 of 4 criteria</div></div>
+      </div>
+      <div style="min-width:0;display:flex;flex-direction:column;gap:8px">
+        <fieldset class="box"><legend>Summary from dev@feat/t-41-low-stock-alerts-be</legend>
+          <div class="ln"><span class="el">Nightly job emails the buyer when on-hand quantity falls below the per-SKU threshold.</span></div>
+        </fieldset>
+        <fieldset class="box"><legend>Criteria · 5 of 5 met</legend>
+          <div class="ln"><span class="el"><span class="gr">✓</span> Alert fires once per SKU per day</span><span class="mu">E-2</span></div>
+          <div class="ln"><span class="el"><span class="gr">✓</span> Threshold is configurable per SKU</span><span class="mu">E-2, E-3</span></div>
+          <div class="ln"><span class="el mu">&nbsp; 3 more, all met</span></div>
+        </fieldset>
+        <fieldset class="box"><legend>Verification</legend>
+          <div class="ln"><span class="gr">✓</span><span style="width:50px">test</span><span class="el mu">cargo test -p inventory</span><span>88 passed · 2.1s</span></div>
+          <div class="ln"><span class="gr">✓</span><span style="width:50px">lint</span><span class="el mu">cargo clippy -- -D warnings</span><span>clean</span></div>
+          <div class="ln"><span class="gr">✓</span><span style="width:50px">build</span><span class="el mu">cargo build --release</span><span>ok · 41s</span></div>
+        </fieldset>
+        <fieldset class="box"><legend>Changes · feat/t-41-low-stock-alerts → main</legend>
+          <div class="ln"><span class="el">3 commits · 9 files · <span class="gr">+311</span> <span class="re">−27</span></span></div>
+          <div class="ln"><span class="el"><span class="or">decision</span> reuse the mailer queue rather than add a new worker</span></div>
+        </fieldset>
+      </div>
+    </div>
+    <div class="bar"><span class="hint"><span class="kc">a</span>approve</span><span class="hint"><span class="kc">r</span>request changes</span><span class="hint"><span class="kc">D</span>diff</span><span class="hint"><span class="kc">enter</span>full task</span><span class="sp"></span><span class="gr">T-41 · ready to approve</span></div>
+  </div></div>
+  <ul>
+    <li><b>Approve</b> always asks. The dialog offers "approve only" (default) and "approve and merge". If a criterion is unmet or evidence failed, it says so first.</li>
+    <li><b>Request changes</b> requires written feedback (<kbd>ctrl-e</kbd> opens <code>$EDITOR</code>). The task returns to In progress as paused, and the dialog offers to resume its agents straight away with that feedback.</li>
+  </ul>
+</section>
+
+<section id="agents">
+  <h2>8 · Agents view, forms, projects</h2>
+  <div class="scroll"><div class="term">
+    <div class="bar" style="gap:4px"><span class="tab">Board</span><span class="tab">List</span><span class="tab">Review <span class="pu">2</span></span><span class="tab on">Agents</span><span class="tab">Projects</span><span class="sp"></span><span class="mu"><span class="gr">●</span> 3 running &nbsp; <span class="ye">◌</span> 1 paused</span></div>
+    <fieldset class="box on"><legend>Sessions</legend>
+      <div class="ln mu"><span style="width:330px">SESSION</span><span style="width:70px">TASK</span><span style="width:80px">MODEL</span><span style="width:100px">STATE</span><span style="width:170px">PROGRESS</span><span>HEARTBEAT</span></div>
+      <div class="ln cur"><span style="width:330px">dev@feat/t-42-coupon-codes-be</span><span style="width:70px">T-42</span><span style="width:80px" class="mu">sonnet</span><span style="width:100px"><span class="gr">●</span> running</span><span style="width:170px"><span class="ye">━━━━━━━</span><span class="gu">━━━</span> <span class="mu">70%</span></span><span class="mu">12s ago</span></div>
+      <div class="ln"><span style="width:330px">dev@feat/t-42-coupon-codes-fe</span><span style="width:70px">T-42</span><span style="width:80px" class="mu">sonnet</span><span style="width:100px"><span class="gr">●</span> running</span><span style="width:170px"><span class="ye">━━━━</span><span class="gu">━━━━━━</span> <span class="mu">45%</span></span><span class="mu">40s ago</span></div>
+      <div class="ln"><span style="width:330px">dev@feat/t-44-webhook-retries-be</span><span style="width:70px">T-44</span><span style="width:80px" class="mu">opus</span><span style="width:100px"><span class="gr">●</span> running</span><span style="width:170px"><span class="ye">━━</span><span class="gu">━━━━━━━━</span> <span class="mu">25%</span></span><span class="mu">2m ago</span></div>
+      <div class="ln"><span style="width:330px">dev@hotfix/t-45-3ds-timeout-be</span><span style="width:70px">T-45</span><span style="width:80px" class="mu">sonnet</span><span style="width:100px" class="ye">◌ paused</span><span style="width:170px"><span class="ye">━━━━</span><span class="gu">━━━━━━</span> <span class="mu">40%</span></span><span class="ye">exited 22m ago</span></div>
+    </fieldset>
+    <div class="bar"><span class="hint"><span class="kc">A</span>attach</span><span class="hint"><span class="kc">R</span>resume</span><span class="hint"><span class="kc">X</span>stop</span><span class="hint"><span class="kc">enter</span>open task</span><span class="hint"><span class="kc">F</span>follow log</span><span class="sp"></span><span class="mu">4 sessions · 3 tasks</span></div>
+  </div></div>
+  <p class="cap">One row per agent session across the project, so you can see everything that is running and attach to any of it. Agents started outside the TUI that claim through the CLI appear here too.</p>
+
+  <div class="two">
+    <div>
+      <h3>New / edit task</h3>
+      <div class="scroll"><div class="term sm">
+        <fieldset class="box on"><legend>New task</legend>
+          <div class="ln cur"><span class="k" style="width:100px">title</span><span>Fix cart total rounding▏</span></div>
+          <div class="ln"><span class="k" style="width:100px">project</span><span>shopfront <span class="mu">▾</span></span></div>
+          <div class="ln"><span class="k" style="width:100px">type</span><span><span class="mu">feature</span> <span class="tab on" style="padding:0 6px">fix</span> <span class="mu">hotfix refactor chore docs</span></span></div>
+          <div class="ln"><span class="k" style="width:100px">stack</span><span><span class="mu">frontend</span> <span class="tab on" style="padding:0 6px">backend</span> <span class="mu">full-stack</span></span></div>
+          <div class="ln"><span class="k" style="width:100px">branch</span><span class="cy el">fix/t-48-cart-total-rounding</span><span class="mu">auto</span></div>
+          <div class="ln"><span class="k" style="width:100px">ai model</span><span class="mu">default for runner</span></div>
+          <div class="ln"><span class="k" style="width:100px">link</span><span class="mu">optional</span></div>
+          <div class="ln"><span class="k" style="width:100px">description</span><span class="mu el">goal · constraints · criteria · done</span><span class="kc">ctrl-e</span></div>
+          <div class="gap"></div>
+          <div class="ln"><span class="btn">Save</span><span class="sp"></span><span class="hint"><span class="kc">tab</span>next</span><span class="hint"><span class="kc">ctrl-s</span>save</span><span class="hint"><span class="kc">esc</span>cancel</span></div>
+        </fieldset>
+      </div></div>
+      <p class="cap">The task's model is the default offered in the start dialog. Description opens in <code>$EDITOR</code> as a Markdown template; criteria are parsed from its checklist. A task cannot move to Ready without a goal and at least one criterion.</p>
+    </div>
+    <div>
+      <h3>Projects</h3>
+      <p>List on the left; on the right the description, backend and frontend repository paths (checked: exists, is a git repo, current branch), base branch, default runner and models, extra key/value metadata, and task counts per stage. <kbd>n</kbd> new, <kbd>e</kbd> edit, <kbd>enter</kbd> opens its board.</p>
+      <h3>Command palette and help</h3>
+      <p><kbd>:</kbd> fuzzy-searches every action and shows its current key. <kbd>?</kbd> lists all actions by section, generated from the live keymap. <kbd>ctrl-e</kbd> shows the project list as a sidebar on any view.</p>
+    </div>
+  </div>
+</section>
+
+<section id="keys">
+  <h2>9 · Keys, themes, icons, CLI</h2>
+  <p>Defaults. Every row is a named action that can be rebound, given several keys, or unbound in <code>config.toml</code>.</p>
+  <div class="two">
+    <div>
+      <h3>Everywhere</h3>
+      <div class="tscroll"><table>
+        <tr><td><kbd>j</kbd> <kbd>k</kbd> / arrows</td><td>move down / up</td></tr>
+        <tr><td><kbd>g g</kbd> <kbd>G</kbd></td><td>first / last</td></tr>
+        <tr><td><kbd>ctrl-d</kbd> <kbd>ctrl-u</kbd></td><td>half page down / up</td></tr>
+        <tr><td><kbd>tab</kbd> <kbd>shift-tab</kbd></td><td>cycle pane focus; next / previous form field</td></tr>
+        <tr><td><kbd>1</kbd>…<kbd>5</kbd></td><td>Board, List, Review, Agents, Projects</td></tr>
+        <tr><td><kbd>p</kbd> &nbsp;<kbd>/</kbd> &nbsp;<kbd>f</kbd></td><td>switch project / search / filter</td></tr>
+        <tr><td><kbd>:</kbd> &nbsp;<kbd>?</kbd></td><td>command palette / help</td></tr>
+        <tr><td><kbd>ctrl-e</kbd> &nbsp;<kbd>ctrl-t</kbd></td><td>project sidebar / next theme</td></tr>
+        <tr><td><kbd>esc</kbd></td><td>close dialog, clear pending key, go back</td></tr>
+        <tr><td><kbd>q</kbd> / <kbd>ctrl-c</kbd></td><td>back one level; quit from a top view</td></tr>
+      </table></div>
+    </div>
+    <div>
+      <h3>Agents</h3>
+      <div class="tscroll"><table>
+        <tr><td><kbd>s</kbd></td><td>start agents on the task (or add one to a running task)</td></tr>
+        <tr><td><kbd>R</kbd></td><td>resume a paused task; with nothing selected, list all paused</td></tr>
+        <tr><td><kbd>A</kbd></td><td>attach to the agent's session</td></tr>
+        <tr><td><kbd>X</kbd></td><td>stop an agent and release its claim (confirm)</td></tr>
+        <tr><td><kbd>F</kbd></td><td>follow the execution log as it grows</td></tr>
+      </table></div>
+      <h3>Review</h3>
+      <div class="tscroll"><table>
+        <tr><td><kbd>a</kbd></td><td>approve (approve only / approve and merge)</td></tr>
+        <tr><td><kbd>r</kbd></td><td>request changes (feedback required)</td></tr>
+        <tr><td><kbd>D</kbd></td><td>show the branch diff in your pager</td></tr>
+      </table></div>
+    </div>
+    <div>
+      <h3>Board and List</h3>
+      <div class="tscroll"><table>
+        <tr><td><kbd>h</kbd> <kbd>l</kbd></td><td>previous / next column</td></tr>
+        <tr><td><kbd>enter</kbd> &nbsp;<kbd>n</kbd> &nbsp;<kbd>e</kbd></td><td>open / new / edit task</td></tr>
+        <tr><td><kbd>&gt;</kbd> <kbd>&lt;</kbd> &nbsp;<kbd>m</kbd></td><td>next / previous stage; move to a chosen stage</td></tr>
+        <tr><td><kbd>b</kbd></td><td>block (asks for a reason) / unblock</td></tr>
+        <tr><td><kbd>y y</kbd> &nbsp;<kbd>y b</kbd></td><td>copy task id / branch name</td></tr>
+        <tr><td><kbd>o</kbd></td><td>open external link</td></tr>
+        <tr><td><kbd>d d</kbd></td><td>cancel and archive (confirm)</td></tr>
+        <tr><td><kbd>v</kbd> &nbsp;<kbd>S</kbd></td><td>board ↔ list / sort (list)</td></tr>
+      </table></div>
+    </div>
+    <div>
+      <h3>Task detail and forms</h3>
+      <div class="tscroll"><table>
+        <tr><td><kbd>h</kbd> <kbd>l</kbd></td><td>previous / next tab; change a choice field</td></tr>
+        <tr><td><kbd>space</kbd></td><td>tick / untick the criterion under the cursor</td></tr>
+        <tr><td><kbd>enter</kbd></td><td>expand an activity, log, or evidence row</td></tr>
+        <tr><td><kbd>e</kbd> &nbsp;<kbd>n</kbd></td><td>edit fields / add a note</td></tr>
+        <tr><td><kbd>ctrl-e</kbd> &nbsp;<kbd>ctrl-s</kbd></td><td>forms: edit in <code>$EDITOR</code> / save</td></tr>
+      </table></div>
+    </div>
+  </div>
+  <p>The mouse works too: click to select, wheel to scroll, click a tab to switch.</p>
+
+  <div class="two">
+    <div>
+      <h3>Themes</h3>
+      <p>Tokyo Night Dark is the default; <code>tokyonight-storm</code> and <code>tokyonight-day</code> are built in, and a commented <code>catppuccin-mocha.toml</code> ships as a template. A theme sets about fifteen roles: <code>bg</code>, <code>surface</code>, <code>fg</code>, <code>muted</code>, <code>border</code>, <code>accent</code>, one per stage, and <code>ok</code> / <code>warn</code> / <code>error</code>. Truecolor where supported, nearest 256-colour otherwise; <code>NO_COLOR</code> is honoured.</p>
+      <h3>Icons</h3>
+      <p><code>icons = "auto"</code> by default, with <code>nerd</code>, <code>unicode</code> and <code>ascii</code> tiers and per-icon overrides. ASCII is chosen automatically on a non-UTF-8 locale or the Linux console; in that tier card borders become <code>+ - |</code> and bars become <code>###---</code>. The Nerd-versus-Unicode choice is decision 5.</p>
+    </div>
+    <div>
+      <h3>Configuration sketch</h3>
+<pre><span class="mu"># ~/.config/tms/config.toml</span>
+[ui]
+theme = "tokyonight"
+icons = "auto"       <span class="mu"># nerd | unicode | ascii</span>
+
+[keys]
+start_agents  = ["s", "f5"]
+resume_agents = "R"
+toggle_theme  = []   <span class="mu"># unbind</span>
+
+[agents]
+roles = ["dev", "tester", "reviewer"]
+default_runner = "claude"
+default_host   = "tmux"
+
+[hosts.tmux]         <span class="mu"># one entry per multiplexer</span>
+start  = "tmux new-session -d -s {session} -c {dir} {command}"
+attach = "tmux attach -t {session}"
+install_hint = "sudo pacman -S tmux"
+
+[pricing.sonnet]     <span class="mu"># USD per million tokens</span>
+input = …  output = …  cache_write = …  cache_read = …
+
+[runners.claude]     <span class="mu"># command templates</span>
+models = ["sonnet", "opus", "haiku"]
+start  = "claude --model {model} {brief}"
+resume = "claude --resume {conversation} {brief}"</pre>
+      <p class="cap">Runner templates are illustrative; exact placeholders and flags are settled in Phase 2.</p>
+    </div>
+  </div>
+
+  <h3>CLI shape</h3>
+  <p>Everything the TUI does has a command, and every command takes <code>--json</code>. Agents started by tms get their session name in <code>TMS_AGENT</code>, so their own calls need no <code>--as</code>.</p>
+  <div class="two">
+    <div>
+<pre><span class="mu"># human</span>
+tms                                 <span class="mu"># open the TUI</span>
+tms task add "Fix cart total rounding" -p shopfront -t fix -s backend
+tms task move T-48 ready
+tms run T-42 --agent dev:be:sonnet --agent dev:fe:sonnet
+tms resume T-43
+tms attach dev@feat/t-42-coupon-codes-be
+tms stop   dev@feat/t-42-coupon-codes-be
+tms approve T-41 --merge
+tms reject  T-43 -m "null SKU rows still dropped"
+tms audit   T-42</pre>
+    </div>
+    <div>
+<pre><span class="mu"># agent (TMS_AGENT is set by the launcher)</span>
+tms agent next --stack be --json    <span class="mu"># discover</span>
+tms agent claim T-42
+tms agent heartbeat T-42
+tms agent progress T-42 70 -m "validation done"
+tms agent log T-42 "ran migration locally"
+tms agent decide T-42 "separate redemptions table" --why "…"
+tms agent evidence T-42 --kind test \
+    --run "cargo test -p checkout" --criteria 1,2,3
+tms agent submit T-42 -m "ready for review"</pre>
+    </div>
+  </div>
+  <p class="cap"><code>evidence --run</code> executes the command itself and records the real exit status and output, so a verification result cannot be claimed without being run.</p>
+</section>
+
+<section id="open">
+  <h2>10 · Decisions I need from you</h2>
+  <p>Each has a recommendation. "Approved, go with your recommendations" is a complete answer.</p>
+  <div class="tscroll"><table>
+    <tr><th>#</th><th>Question</th><th>Recommendation</th></tr>
+    <tr><td class="m">1</td><td>Name and binary. <code>tms</code> is a placeholder from the repository name.</td><td>Keep <code>tms</code> unless you have a name in mind.</td></tr>
+    <tr><td class="m">2</td><td>Stage set: Backlog, Ready, In progress, Review, Done; Blocked as a flag; Paused derived; Cancelled archived.</td><td>As drawn. Fixed stages keep the agent protocol simple.</td></tr>
+    <tr><td class="m">3</td><td>Where do agent sessions run?</td><td><b style="color:var(--green)">Settled.</b> Configurable host, chosen in the start dialog, saved with the task, never bundled, clear message when missing.</td></tr>
+    <tr><td class="m">4</td><td>Should approving ever run git?</td><td>Optionally. "Approve and merge" does a local <code>git merge --no-ff</code> into the base branch in each repo, never a push. Approve-only is the default.</td></tr>
+    <tr><td class="m">5</td><td>Nerd Font detection, which no terminal can report.</td><td>Default to Nerd icons on a UTF-8 terminal with a one-time first-run prompt to switch to Unicode. Alternative: Unicode by default, Nerd opt-in.</td></tr>
+    <tr><td class="m">6</td><td>Two agents with the same role and stack on one task would get the same name, and would also share one checkout of the branch.</td><td>The second gets a number: <code>dev@feat/t-42-coupon-codes-be-2</code>. The start dialog warns that two writing agents in one repository can collide, and suggests a different role instead.</td></tr>
+    <tr><td class="m">7</td><td>Is the new visual direction right?</td><td><b style="color:var(--green)">Settled.</b> Approved.</td></tr>
+  </table></div>
+  <p class="gate">The design is approved. Decisions 1, 2, 4, 5 and 6 were not answered, so the Phase 2 plan assumes the recommendations above; say so if any should change.</p>
+</section>
+
+</div>
+
+</body></html>

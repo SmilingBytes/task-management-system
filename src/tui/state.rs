@@ -2,11 +2,12 @@
 //! `handle_key` changes state and may return an [`Effect`] for the terminal
 //! loop to carry out, which keeps this module testable without a screen.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use ratatui::crossterm::event::KeyCode;
+use ratatui::crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Position, Rect};
 
 use super::action::Action;
 use super::form::{Field, Form, FormEvent, TextInput};
@@ -60,6 +61,32 @@ str_enum_local! {
 }
 str_enum_local! {
     Sort { Priority => "priority", Updated => "last updated", Id => "id", Progress => "progress" }
+}
+
+/// Something on screen the mouse can point at, recorded while drawing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    View(View),
+    Tab(Tab),
+    /// A board column; the wheel scrolls it.
+    Column(usize),
+    /// A card: column and row.
+    Card(usize, usize),
+    /// A row of the current view's list or table.
+    Row(usize),
+    Criterion(usize),
+    /// A footer hint.
+    Action(Action),
+    /// Anywhere inside a dialog.
+    Dialog,
+    /// A picker item, by position in the visible list.
+    Item(usize),
+    /// A form field, by index.
+    Field(usize),
+    /// One option of a choice field: field index and option index.
+    Choice(usize, usize),
+    /// A key cap or button: acts as if the key was pressed.
+    Press(Key),
 }
 
 /// Something only the terminal loop can do.
@@ -197,6 +224,16 @@ pub struct Preview {
     pub diffs: Vec<RepoDiff>,
 }
 
+/// How far a task in review is checked: criteria met of total, evidence
+/// attached and evidence that failed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Checks {
+    pub met: usize,
+    pub total: usize,
+    pub evidence: usize,
+    pub failed: usize,
+}
+
 /// What is on screen, loaded from the store.
 #[derive(Default)]
 pub struct Data {
@@ -207,6 +244,8 @@ pub struct Data {
     pub counts: BTreeMap<i64, (usize, usize)>,
     pub sessions: Vec<Session>,
     pub usage: BTreeMap<TaskId, UsageSummary>,
+    /// Criteria and evidence counts of the tasks in review.
+    pub checks: BTreeMap<TaskId, Checks>,
     pub detail: Option<TaskDetail>,
     /// Branch summary of the task selected in the review queue.
     pub preview: Option<Preview>,
@@ -242,6 +281,13 @@ pub struct Ui<'a> {
     /// Height of the scrolling area and its furthest offset, set while drawing.
     pub page: Cell<usize>,
     pub max_scroll: Cell<usize>,
+    /// What the mouse can click, refilled on every draw. Later entries are on top.
+    pub hits: RefCell<Vec<(Rect, Hit)>>,
+    /// Text selected by dragging the mouse: anchor and current cell.
+    pub selection: Option<(Position, Position)>,
+    /// The selected text as drawn, filled in while drawing.
+    pub selected_text: RefCell<String>,
+    drag_from: Option<Position>,
     me: String,
     version: i64,
     ticks: u64,
@@ -287,6 +333,10 @@ impl<'a> Ui<'a> {
             data: Data::default(),
             page: Cell::new(10),
             max_scroll: Cell::new(0),
+            hits: RefCell::new(Vec::new()),
+            selection: None,
+            selected_text: RefCell::new(String::new()),
+            drag_from: None,
             me: human_actor(),
             version: 0,
             ticks: 0,
@@ -351,6 +401,20 @@ impl<'a> Ui<'a> {
             include_archived: self.show_archived,
         })?;
         self.data.sessions = store.sessions()?;
+        self.data.checks.clear();
+        for t in self.data.tasks.iter().filter(|t| t.stage == Stage::Review) {
+            let criteria = store.criteria(t.id)?;
+            let evidence = store.evidence(t.id)?;
+            self.data.checks.insert(
+                t.id,
+                Checks {
+                    met: criteria.iter().filter(|c| c.done).count(),
+                    total: criteria.len(),
+                    evidence: evidence.len(),
+                    failed: evidence.iter().filter(|e| e.passed == Some(false)).count(),
+                },
+            );
+        }
         self.data.usage = usage::by_task(&ctx, &app.cfg.pricing)?;
         self.data.detail = match &self.detail {
             Some(d) => match tasks::detail(&ctx, d.task) {
@@ -563,7 +627,204 @@ impl<'a> Ui<'a> {
 
     // ---- keys ------------------------------------------------------------
 
+    /// Records a clickable region; called while drawing.
+    pub fn hit(&self, area: Rect, hit: Hit) {
+        if area.width > 0 && area.height > 0 {
+            self.hits.borrow_mut().push((area, hit));
+        }
+    }
+
+    /// The topmost region under a cell. With a dialog open only the dialog's
+    /// regions count.
+    pub fn hit_at(&self, x: u16, y: u16) -> Option<Hit> {
+        let dialog = self.dialog.is_some();
+        self.hits
+            .borrow()
+            .iter()
+            .rev()
+            .filter(|(_, h)| {
+                !dialog || matches!(h, Hit::Dialog | Hit::Item(_) | Hit::Field(_) | Hit::Choice(..) | Hit::Press(_))
+            })
+            .find(|(r, _)| r.contains(Position::new(x, y)))
+            .map(|(_, h)| *h)
+    }
+
+    /// Reacts to the mouse: click selects (a second click on the selected
+    /// item opens it), the wheel scrolls, dragging selects text and copies it.
+    pub fn handle_mouse(&mut self, m: MouseEvent) -> Option<Effect> {
+        let at = Position::new(m.column, m.row);
+        let effect = match m.kind {
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                self.selection = None;
+                self.wheel(at, m.kind == MouseEventKind::ScrollDown)
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.selection = None;
+                self.drag_from = Some(at);
+                None
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                if let Some(from) = self.drag_from {
+                    self.selection = Some((from, at));
+                }
+                None
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                // A press and release without a drag is a click; a drag
+                // selects text instead, so it never opens what it started on.
+                let from = self.drag_from.take();
+                if !self.selection.is_some_and(|(a, b)| a != b) {
+                    self.selection = None;
+                    return match from {
+                        Some(from) => {
+                            let effect = self.click(from);
+                            self.clamp_selection();
+                            self.load_preview();
+                            effect
+                        }
+                        None => None,
+                    };
+                }
+                let text = self.selected_text.borrow().clone();
+                if self.selection.is_some_and(|(a, b)| a != b) && !text.trim().is_empty() {
+                    let lines = text.lines().count();
+                    self.say(if lines > 1 {
+                        format!("Copied {lines} lines")
+                    } else {
+                        format!("Copied {} characters", text.chars().count())
+                    });
+                    return Some(Effect::Copy(text));
+                }
+                self.selection = None;
+                None
+            }
+            _ => None,
+        };
+        self.clamp_selection();
+        self.load_preview();
+        effect
+    }
+
+    fn wheel(&mut self, at: Position, down: bool) -> Option<Effect> {
+        let by: isize = if down { 3 } else { -3 };
+        if let Some(dialog) = self.dialog.take() {
+            let key = Key::plain(if down { KeyCode::Down } else { KeyCode::Up });
+            if matches!(dialog, Dialog::Text(_)) {
+                let mut effect = None;
+                self.dialog = Some(dialog);
+                for _ in 0..3 {
+                    let d = self.dialog.take()?;
+                    effect = self.dialog_key(d, key);
+                }
+                return effect;
+            }
+            return self.dialog_key(dialog, key);
+        }
+        if let Some(d) = &mut self.detail {
+            d.follow = false;
+            move_by(&mut d.scroll, self.max_scroll.get() + 1, by);
+            return None;
+        }
+        if let Some(Hit::Column(c) | Hit::Card(c, _)) = self.hit_at(at.x, at.y) {
+            self.column = c;
+        }
+        self.move_selection(if down { Action::Down } else { Action::Up });
+        None
+    }
+
+    fn click(&mut self, at: Position) -> Option<Effect> {
+        let hit = self.hit_at(at.x, at.y);
+        if self.dialog.is_some() {
+            return self.dialog_click(hit);
+        }
+        self.pending.clear();
+        match hit? {
+            Hit::View(v) => {
+                self.show(v);
+                self.reload();
+            }
+            Hit::Tab(tab) => {
+                if let Some(d) = &mut self.detail {
+                    d.tab = tab;
+                    d.scroll = 0;
+                }
+            }
+            Hit::Column(c) => self.column = c,
+            Hit::Card(c, r) => {
+                let again = self.column == c && self.rows[c] == r;
+                self.column = c;
+                self.rows[c] = r;
+                if again {
+                    self.open();
+                }
+            }
+            Hit::Row(r) => {
+                let row = match self.view {
+                    View::Board => return None,
+                    View::List => &mut self.list_row,
+                    View::Review => &mut self.review_row,
+                    View::Agents => &mut self.agent_row,
+                    View::Projects => &mut self.project_row,
+                };
+                let again = *row == r;
+                *row = r;
+                if again {
+                    self.open();
+                }
+            }
+            Hit::Criterion(i) => {
+                let again = self.detail.as_ref().is_some_and(|d| d.criterion == i && d.tab == Tab::Overview);
+                if let Some(d) = &mut self.detail {
+                    d.criterion = i;
+                }
+                if again {
+                    self.toggle_criterion();
+                }
+            }
+            Hit::Action(a) => return self.act(a),
+            Hit::Press(key) => return self.handle_key(key),
+            Hit::Dialog | Hit::Item(_) | Hit::Field(_) | Hit::Choice(..) => {}
+        }
+        None
+    }
+
+    fn dialog_click(&mut self, hit: Option<Hit>) -> Option<Effect> {
+        let enter = Key::plain(KeyCode::Enter);
+        match (hit, self.dialog.as_mut()) {
+            (None, _) => {
+                // A click outside the dialog closes it, like esc.
+                let d = self.dialog.take()?;
+                return self.dialog_key(d, Key::plain(KeyCode::Esc));
+            }
+            (Some(Hit::Press(key)), _) => {
+                let d = self.dialog.take()?;
+                return self.dialog_key(d, key);
+            }
+            (Some(Hit::Item(i)), Some(Dialog::Picker(p))) => {
+                if p.selected == i {
+                    let d = self.dialog.take()?;
+                    return self.dialog_key(d, enter);
+                }
+                p.selected = i;
+            }
+            (Some(Hit::Field(i)), Some(Dialog::Form { form, .. })) => form.focus = i,
+            (Some(Hit::Choice(i, n)), Some(Dialog::Form { form, .. })) => {
+                form.focus = i;
+                let picked = form.fields.get(i).and_then(|f| match &f.kind {
+                    super::form::FieldKind::Choice { options, .. } => options.get(n).map(|(v, _)| v.clone()),
+                    _ => None,
+                });
+                if let (Some(value), Some(key)) = (picked, form.fields.get(i).map(|f| f.key.clone())) {
+                    form.set(&key, &value);
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
     pub fn handle_key(&mut self, key: Key) -> Option<Effect> {
+        self.selection = None;
         let effect = match self.dialog.take() {
             Some(dialog) => self.dialog_key(dialog, key),
             None => {
@@ -1032,6 +1293,12 @@ impl<'a> Ui<'a> {
             }
             lines.push(format!("  {:<18} {}", self.keymap.keys_for(*a).join(", "), a.description()));
         }
+        lines.push(String::new());
+        lines.push("Mouse".to_string());
+        lines.push("  click             Select; click again to open or tick".to_string());
+        lines.push("  wheel             Scroll the list, column or page under it".to_string());
+        lines.push("  drag              Select text and copy it to the clipboard".to_string());
+        lines.push("  shift-drag        Your terminal's own selection".to_string());
         lines.push(String::new());
         lines.push("Forms".to_string());
         lines.push("  tab, shift-tab     Next or previous field".to_string());
