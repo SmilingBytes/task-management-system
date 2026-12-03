@@ -34,27 +34,26 @@ runner = "claude"
 model = "sonnet"
 # {request} is what was written in the form.
 prompt = """
-Rewrite the task request below into structured task details for a software task tracker.
-
-Answer with exactly these six Markdown sections, in this order, and nothing before or after them:
+Turn the request below into a task brief for a coding agent. Reply with only these Markdown sections, in order:
 
 # Title
+Under 40 characters.
 # Goal
+One sentence: the outcome.
 # Description
+What to build or change, in short bullets.
 # Constraints
+Hard limits only: what must not change, required tech, compatibility.
 # Definition of Done
+Short bullets.
 # Acceptance Criteria
+"- " bullets, one testable check each.
 
-Rules:
-- Keep the original intent, technical requirements, constraints and expected behaviour.
-- Do not invent requirements or implementation details. Make an assumption only when it is safe, and say it is one; otherwise state the open question instead of filling it in.
-- Every section must have content. When the request says nothing for a section, write what is known and name what is missing.
-- Title: one line of at most 40 characters that names the task, short enough for a board card.
-- Acceptance Criteria: one testable criterion per line, as a "- " list, no nesting.
-- Do not use tools or read files; answer from the request alone.
+Be terse: imperative bullets, no filler, and say each fact once, in the section it belongs to.
+Keep every requirement from the request; invent none. Mark an unknown as "Open: <question>" instead of guessing.
+Answer from the request alone, without tools.
 
-Task request:
-
+Request:
 {request}
 """
 

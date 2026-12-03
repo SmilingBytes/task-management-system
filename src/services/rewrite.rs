@@ -219,7 +219,7 @@ mod tests {
 
         let cfg = Config::from_user_toml("[rewrite]\nmodel = \"\"").unwrap();
         rewrite(&cfg, &a, "x").unwrap();
-        assert!(a.ran.borrow()[1].starts_with("claude -p 'Rewrite the task"), "an empty model is left out");
+        assert!(a.ran.borrow()[1].starts_with("claude -p 'Turn the request"), "an empty model is left out");
     }
 
     #[test]
