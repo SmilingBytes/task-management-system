@@ -381,9 +381,12 @@ pub fn send_back(
         for mut session in s.sessions_for(id)?.into_iter().filter(|a| a.state == SessionState::Submitted) {
             session.state = SessionState::Stopped;
             session.note = Some("changes requested".to_string());
+            // The submitted work was not accepted: the next round starts from nothing.
+            session.progress = 0;
             s.update_session(&session)?;
         }
         task.stage = stage;
+        task.progress = 0;
         task.updated_at = now;
         s.update_task(&task)?;
         ctx.audit(Some(id), actor, "task.changes_requested", feedback.lines().next().unwrap_or_default())?;
@@ -703,7 +706,9 @@ mod tests {
         let (sent, d) = back(Stage::Backlog, &[(Resume, &mine), (New, "qa:be#bugfix")]).unwrap();
         let d = d.unwrap();
         assert_eq!((sent.stage, d.status, d.targets.len()), (Stage::Backlog, DispatchStatus::Pending, 2));
-        assert_eq!(w.store.session(&mine).unwrap().state, SessionState::Stopped);
+        let stopped = w.store.session(&mine).unwrap();
+        assert_eq!((stopped.state, stopped.progress), (SessionState::Stopped, 0), "submitted work was sent back");
+        assert_eq!(sent.progress, 0, "the task is not 100% done any more");
         assert_eq!(w.store.dispatches(t.id).unwrap(), vec![d.clone()]);
         assert_eq!(open_dispatch(&w.ctx(), t.id).unwrap(), Some(d));
         assert!(w.kinds(t.id).contains(&"feedback.saved".to_string()));

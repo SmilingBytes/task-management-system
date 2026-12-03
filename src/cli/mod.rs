@@ -176,14 +176,7 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
             let names = match task {
                 Some(t) => {
                     let id = parse_id(&t)?;
-                    let now = ctx.now();
-                    let live: Vec<String> = app
-                        .store
-                        .sessions_for(id)?
-                        .into_iter()
-                        .filter(|s| s.is_live(now, ctx.lease))
-                        .map(|s| s.name)
-                        .collect();
+                    let live: Vec<String> = app.launcher(&ctx).attachable(id)?.into_iter().map(|s| s.name).collect();
                     if live.is_empty() {
                         return Err(Error::NotAllowed(format!("{t} has no running agent to attach to")));
                     }

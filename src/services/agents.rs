@@ -240,6 +240,11 @@ fn engage(
                     event = if launched { "agent.resumed" } else { "agent.reclaimed" };
                 }
             }
+            // An agent coming back cannot be done yet; a session that ended at 100% (submitted
+            // work sent back before progress was reset) restarts from zero. Partial progress stays.
+            if old.progress == 100 {
+                old.progress = 0;
+            }
             old.state = state;
             old.heartbeat_at = Some(now);
             old.ended_at = None;

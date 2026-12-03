@@ -44,8 +44,9 @@ default_prompt = "default"
 # one window: tms starts a view session {session} whose first pane runs
 # {command} (an attach to one agent), then adds a pane per other agent.
 # `send` (optional) types {text} into a running agent's terminal; review
-# feedback reaches agents that are still open this way. Without it, tms ends
-# the terminal and resumes the agent's conversation with the feedback.
+# feedback reaches an agent that is still mid-work this way. Idle agents
+# (submitted or stopped) are resumed in their conversation with the feedback
+# as the prompt instead, since typed text cannot be confirmed.
 
 [hosts.tmux]
 bin = "tmux"

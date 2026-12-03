@@ -65,7 +65,7 @@ The look follows one rule: colour marks state, not decoration. Tasks are rounded
 | `/`, `p`, `:`, `?` | search, project, commands, help |
 | `ctrl-t`, `ctrl-c` | next theme, quit |
 
-The mouse works too: click to select and click again to open, click tabs, footer hints and dialog buttons, scroll with the wheel, and drag to select text, which is copied to the clipboard (OSC 52). Hold shift to use your terminal's own selection instead. Descriptions, goals, notes and agent summaries are rendered as Markdown: headings, lists, task lists, code blocks, tables, quotes and links. Under about 110 columns the board shows three stages and slides with the focus; under about 70, one stage under a strip of all five.
+The mouse works too: click to select and click again to open (in the agents view, click an agent again to attach to it; in a task's details, click an agent in the sidebar to attach), click tabs, footer hints and dialog buttons, scroll with the wheel, and drag to select text, which is copied to the clipboard (OSC 52). Hold shift to use your terminal's own selection instead. Descriptions, goals, notes and agent summaries are rendered as Markdown: headings, lists, task lists, code blocks, tables, quotes and links. Under about 110 columns the board shows three stages and slides with the focus; under about 70, one stage under a strip of all five.
 
 ## CLI
 
@@ -90,7 +90,7 @@ tms config [--default | --keys | --icons]
 - Each repository gets one worktree per task branch, next to it (`~/src/shop-api.feat-t-1-coupon-codes`); the repository itself stays on its branch. Agents on the same side share the worktree.
 - Evidence is run by tms (`tms agent evidence --run "cargo test"`); a failing check blocks submit.
 - A silent agent goes stale after 15 minutes and can be resumed or taken over.
-- Review feedback goes to the agents you pick (the `r` dialog, or `tms reject T-1 -m "…" --resume <session> --restart <session> --new dev:be`). `--stage in-progress` (default) delivers it at once: typed into a still-open terminal (the host's `send` template), resumed into the agent's conversation, or appended to a new agent's starting prompt. `--stage ready|backlog` only saves the choice; run it with `tms feedback T-1 --run` or `R` in the TUI. `tms feedback T-1` shows each dispatch and what happened per agent; a failed one keeps the feedback and retries only the agents not reached. Until the next submit, every agent started or resumed on the task gets the open feedback in its prompt.
+- Review feedback goes to the agents you pick (the `r` dialog, or `tms reject T-1 -m "…" --resume <session> --restart <session> --new dev:be`). `--stage in-progress` (default) delivers it at once: an earlier agent is resumed in its own conversation with the feedback as its prompt (an open terminal of an idle agent is ended first; only an agent still mid-work gets it typed in through the host's `send` template), a new agent gets it appended to its starting prompt. `--stage ready|backlog` only saves the choice; run it with `tms feedback T-1 --run` or `R` in the TUI. `tms feedback T-1` shows each dispatch and what happened per agent; a failed one keeps the feedback and retries only the agents not reached. Until the next submit, every agent started or resumed on the task gets the open feedback in its prompt.
 - Agent skill: [`skills/tms/SKILL.md`](skills/tms/SKILL.md) (copy to `~/.claude/skills/tms`).
 
 ## Worktrees and Worktrunk

@@ -164,7 +164,9 @@ impl<'a> Launcher<'a> {
             ),
         };
         if let Some(feedback) = self.open_feedback(task.id)? {
-            prompt.push_str(&format!("\n\n## Review feedback to address\n\n{feedback}\n"));
+            prompt.push_str(&format!(
+                "\n\n## Review feedback to address\n\nThe reviewer sent the work back. Start by addressing this feedback, then submit again:\n\n{feedback}\n"
+            ));
         }
         let vars = BTreeMap::from([
             ("model", session.model.clone().unwrap_or_default()),
@@ -422,13 +424,17 @@ impl<'a> Launcher<'a> {
         let (host_name, _) = self.host_runner_of(task, &old);
         let host = self.require_host(&host_name)?;
         let running = self.alive(host, &old.name)? == Some(true);
-        if running && target.action == FeedbackAction::Resume {
+        // Typing into a terminal cannot be confirmed (a dialog or half-typed input eats it), so it is
+        // only used for an agent that is mid-work, or when the host cannot end the terminal. An idle
+        // agent (submitted or stopped) is resumed instead: the feedback becomes its prompt.
+        let busy = old.is_live(self.ctx.now(), self.ctx.lease);
+        if running && target.action == FeedbackAction::Resume && (busy || host.stop.is_none()) {
             if let Some(send) = &host.send {
                 return self.send_feedback(actor, task, &old, host, send);
             }
         }
         if running {
-            // Restart, or a host that cannot type into the session: end it first.
+            // Restart, an idle agent, or a host that cannot type into the session: end it first.
             let stop = host.stop.as_ref().ok_or_else(|| {
                 Error::NotAllowed(format!(
                     "'{}' is still running and {host_name} cannot stop it; stop it by hand",
@@ -575,6 +581,28 @@ impl<'a> Launcher<'a> {
         render(&host.attach, &self.host_vars(host, VIEW))
     }
 
+    /// Agents of a task that a terminal can attach to: started by tms and
+    /// with their terminal still open, whatever their state (working,
+    /// submitted or stopped). A host that cannot tell is trusted for agents
+    /// that still count towards the task.
+    pub fn attachable(&self, task: TaskId) -> Result<Vec<Session>> {
+        let mut out = Vec::new();
+        for s in self.ctx.store.sessions_for(task)? {
+            let Some(host) = s.host.as_deref().and_then(|h| self.cfg.hosts.get(h)) else { continue };
+            if !self.shell.has(&host.bin) {
+                continue;
+            }
+            let open = match self.alive(host, &s.name)? {
+                Some(alive) => alive,
+                None => s.state.is_engaged(),
+            };
+            if open {
+                out.push(s);
+            }
+        }
+        Ok(out)
+    }
+
     /// The command that attaches a terminal to a running agent.
     pub fn attach_command(&self, name: &str) -> Result<String> {
         let session = self.ctx.store.session(name)?;
@@ -644,7 +672,7 @@ impl<'a> Launcher<'a> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::domain::{NoteKind, SessionState, Stack, Stage};
+    use crate::domain::{AgentStatus, NoteKind, SessionState, Stack, Stage};
     use crate::infra::git::tests::repo;
     use crate::infra::git::GitCli;
     use crate::ports::{Clock, CmdOutput};
@@ -671,6 +699,10 @@ pub(crate) mod tests {
         }
         pub(crate) fn lines(&self) -> Vec<String> {
             self.lines.borrow().clone()
+        }
+        /// Every terminal session ends, as if the host was restarted.
+        pub(crate) fn end_all(&self) {
+            self.sessions.borrow_mut().clear();
         }
         fn word_after<'l>(line: &'l str, flag: &str) -> &'l str {
             line.split_whitespace().skip_while(|w| *w != flag).nth(1).unwrap_or_default().trim_start_matches('=')
@@ -1266,11 +1298,10 @@ pub(crate) mod tests {
         assert!(d.targets.iter().all(|t| t.ok));
         let lines = f.shell.lines()[before..].to_vec();
 
-        // Resume into an open terminal: the feedback is typed into it.
-        let sent: Vec<&String> = lines.iter().filter(|l| l.contains("send-keys")).collect();
-        assert_eq!(sent.len(), 1, "{lines:#?}");
-        assert!(sent[0].contains(&be.name) && sent[0].contains("Expired codes still apply"), "{}", sent[0]);
-        assert!(sent[0].contains("tms agent claim T-1"));
+        // Resume an idle agent whose terminal is still open: the terminal ends and its own
+        // conversation resumes with the feedback as the prompt. Nothing is typed into a terminal.
+        assert!(!lines.iter().any(|l| l.contains("send-keys")), "{lines:#?}");
+        assert_resumed_with_feedback(&lines, be);
         let be_now = f.w.store.session(&be.name).unwrap();
         assert_eq!((be_now.state, &be_now.conversation), (SessionState::Starting, &be.conversation));
 
@@ -1284,8 +1315,14 @@ pub(crate) mod tests {
         assert_ne!(f.w.store.session(&fe.name).unwrap().conversation, fe.conversation);
 
         // New agent: the configured prompt template plus the feedback.
-        let started: Vec<&String> =
-            lines.iter().filter(|l| l.contains("new-session") && !l.contains(&fe.name)).collect();
+        let started: Vec<&String> = lines
+            .iter()
+            .filter(|l| {
+                l.contains("new-session")
+                    && !l.contains(&format!("-s {} ", fe.name))
+                    && !l.contains(&format!("-s {} ", be.name))
+            })
+            .collect();
         assert_eq!(started.len(), 1, "{lines:#?}");
         assert!(started[0].contains("working on task T-1 (Coupon codes)"), "{}", started[0]);
         assert!(started[0].contains("Review feedback to address") && started[0].contains("Expired codes still apply"));
@@ -1310,7 +1347,7 @@ pub(crate) mod tests {
         let t = f.task(Stack::Backend);
         let be = f.start(t.id, &["dev:be"]).unwrap().remove(0).session;
         f.submit_all(t.id);
-        f.shell.sessions.borrow_mut().clear(); // the agent's terminal has ended
+        // The agent's terminal stays open after the submit, as with a real runner.
         let before = f.shell.lines().len();
         let d = f.reject(t.id, Stage::Ready, &[(FeedbackAction::Resume, &be.name)]);
         assert_eq!(f.shell.lines().len(), before, "nothing runs for Ready");
@@ -1320,11 +1357,11 @@ pub(crate) mod tests {
         let d = f.dispatch(d.id).unwrap();
         assert_eq!(d.status, DispatchStatus::Done, "{:?}", d.targets);
         assert_eq!(d.targets[0].outcome.as_deref(), Some(format!("resumed {}", be.name).as_str()));
-        let line = f.shell.lines().into_iter().rev().find(|l| l.contains("new-session")).unwrap();
-        let conv = be.conversation.as_deref().unwrap();
-        assert!(line.contains(&format!("claude --resume {conv}")), "the conversation is kept: {line}");
-        assert!(line.contains("Expired codes still apply"), "{line}");
+        let lines = f.shell.lines()[before..].to_vec();
+        assert_resumed_with_feedback(&lines, &be);
+        assert!(!lines.iter().any(|l| l.contains("send-keys")), "{lines:#?}");
         assert_eq!(f.w.store.task(t.id).unwrap().stage, Stage::InProgress);
+        assert_eq!(f.w.store.session(&be.name).unwrap().state, SessionState::Starting);
         assert_eq!(review::open_dispatch(&f.w.ctx(), t.id).unwrap(), None);
 
         // A plain resume later still carries the open feedback.
@@ -1332,6 +1369,123 @@ pub(crate) mod tests {
         f.with(|l| l.resume(ME, t.id, &[])).unwrap();
         let line = f.shell.lines().into_iter().rev().find(|l| l.contains("new-session")).unwrap();
         assert!(line.contains("Expired codes still apply"), "{line}");
+    }
+
+    /// The session's terminal was ended once, then restarted exactly once with its own
+    /// conversation and a prompt that leads with the review feedback.
+    fn assert_resumed_with_feedback(lines: &[String], s: &Session) {
+        let kill = lines.iter().position(|l| l.contains("kill-session") && l.contains(&s.name));
+        let starts: Vec<usize> =
+            (0..lines.len()).filter(|i| lines[*i].contains(&format!("new-session -d -s {} ", s.name))).collect();
+        assert_eq!(starts.len(), 1, "started once: {lines:#?}");
+        assert!(kill.is_some_and(|k| k < starts[0]), "the open terminal ends first: {lines:#?}");
+        let line = &lines[starts[0]];
+        let conv = s.conversation.as_deref().unwrap();
+        assert!(line.contains(&format!("claude --resume {conv}")), "the conversation is kept: {line}");
+        assert!(
+            line.contains("Start by addressing this feedback") && line.contains("Expired codes still apply"),
+            "{line}"
+        );
+        assert!(line.contains("tms agent claim T-1"), "{line}");
+    }
+
+    #[test]
+    fn a_resumed_agent_starts_over_instead_of_showing_its_submitted_100() {
+        let f = fixture(&["tmux", "claude"]);
+        let t = f.task(Stack::Backend);
+        let be = f.start(t.id, &["dev:be"]).unwrap().remove(0).session;
+        f.submit_all(t.id);
+        assert_eq!(f.w.store.session(&be.name).unwrap().progress, 100);
+        assert_eq!(f.w.store.task(t.id).unwrap().progress, 100);
+        for stage in [Stage::InProgress, Stage::Ready] {
+            let d = f.reject(t.id, stage, &[(FeedbackAction::Resume, &be.name)]);
+            assert_eq!(f.w.store.task(t.id).unwrap().progress, 0, "{stage}: sent back");
+            assert_eq!(f.dispatch(d.id).unwrap().status, DispatchStatus::Done);
+            let s = f.w.store.session(&be.name).unwrap();
+            assert_eq!((s.status(f.w.clock.now(), f.w.ctx().lease), s.progress), (AgentStatus::Starting, 0), "{stage}");
+            assert_eq!(f.w.store.task(t.id).unwrap().progress, 0, "{stage}");
+            // Working on it again, progress is the agent's own.
+            agents::claim(&f.w.ctx(), t.id, ClaimRequest { name: Some(be.name.clone()), ..Default::default() })
+                .unwrap();
+            agents::progress(&f.w.ctx(), &be.name, 40, None).unwrap();
+            assert_eq!(f.w.store.task(t.id).unwrap().progress, 40);
+            f.w.clock.advance(chrono::Duration::seconds(5));
+            let ev = agents::EvidenceInput {
+                kind: crate::domain::EvidenceKind::Note,
+                title: "checked again".into(),
+                command: None,
+                exit_code: None,
+                body: String::new(),
+                passed: None,
+                verified: false,
+            };
+            agents::add_evidence(&f.w.ctx(), &be.name, ev).unwrap();
+            agents::submit(&f.w.ctx(), &be.name, "fixed").unwrap();
+            assert_eq!(f.w.store.task(t.id).unwrap().progress, 100);
+            f.w.clock.advance(chrono::Duration::seconds(5));
+        }
+    }
+
+    #[test]
+    fn a_session_left_at_100_by_an_older_version_restarts_from_zero() {
+        let f = fixture(&["tmux", "claude"]);
+        let t = f.task(Stack::Backend);
+        let be = f.start(t.id, &["dev:be"]).unwrap().remove(0).session;
+        f.submit_all(t.id);
+        review::request_changes(&f.w.ctx(), ME, t.id, "Again").unwrap();
+        // What an older tms left behind: stopped, still at 100%.
+        let mut old = f.w.store.session(&be.name).unwrap();
+        old.progress = 100;
+        f.w.store.update_session(&old).unwrap();
+        f.shell.end_all();
+        let s = f.with(|l| l.resume(ME, t.id, &[])).unwrap().remove(0).session;
+        assert_eq!((s.state, s.progress), (SessionState::Starting, 0));
+        // Partial progress of a paused agent is kept.
+        agents::claim(&f.w.ctx(), t.id, ClaimRequest { name: Some(be.name.clone()), ..Default::default() }).unwrap();
+        agents::progress(&f.w.ctx(), &be.name, 60, None).unwrap();
+        f.with(|l| l.stop(ME, &be.name, "")).unwrap();
+        assert_eq!(f.with(|l| l.resume(ME, t.id, &[])).unwrap()[0].session.progress, 60);
+    }
+
+    #[test]
+    fn manual_run_resumes_an_agent_whose_terminal_has_ended() {
+        let f = fixture(&["tmux", "claude"]);
+        let t = f.task(Stack::Backend);
+        let be = f.start(t.id, &["dev:be"]).unwrap().remove(0).session;
+        f.submit_all(t.id);
+        let d = f.reject(t.id, Stage::Ready, &[(FeedbackAction::Resume, &be.name)]);
+        f.shell.end_all();
+        let before = f.shell.lines().len();
+        assert_eq!(f.dispatch(d.id).unwrap().status, DispatchStatus::Done);
+        let lines = f.shell.lines()[before..].to_vec();
+        assert!(!lines.iter().any(|l| l.contains("kill-session")), "nothing to end: {lines:#?}");
+        let line = lines.iter().find(|l| l.contains("new-session")).unwrap();
+        assert!(line.contains(&format!("claude --resume {}", be.conversation.as_deref().unwrap())), "{line}");
+        assert!(line.contains("Expired codes still apply"), "{line}");
+    }
+
+    #[test]
+    fn an_agent_mid_work_gets_the_feedback_typed_in_not_restarted() {
+        let f = fixture(&["tmux", "claude"]);
+        let t = f.task(Stack::Backend);
+        let be = f.start(t.id, &["dev:be"]).unwrap().remove(0).session;
+        f.submit_all(t.id);
+        let d = f.reject(t.id, Stage::Ready, &[(FeedbackAction::Resume, &be.name)]);
+        // Before the saved feedback runs, the agent picks the task up again and is working.
+        agents::claim(&f.w.ctx(), t.id, ClaimRequest { name: Some(be.name.clone()), ..Default::default() }).unwrap();
+        let before = f.shell.lines().len();
+        let d = f.dispatch(d.id).unwrap();
+        assert_eq!(d.targets[0].outcome.as_deref(), Some(format!("sent to the running session {}", be.name).as_str()));
+        let lines = f.shell.lines()[before..].to_vec();
+        assert!(!lines.iter().any(|l| l.contains("kill-session") || l.contains("new-session")), "{lines:#?}");
+        let sent: Vec<&String> = lines.iter().filter(|l| l.contains("send-keys")).collect();
+        assert_eq!(sent.len(), 1, "{lines:#?}");
+        assert!(
+            sent[0].contains("Expired codes still apply") && sent[0].contains("tms agent claim T-1"),
+            "{}",
+            sent[0]
+        );
+        assert_eq!(f.w.store.session(&be.name).unwrap().state, SessionState::Active, "still its claim");
     }
 
     #[test]
@@ -1375,6 +1529,47 @@ pub(crate) mod tests {
         f.w.clock.advance(chrono::Duration::seconds(5));
         f.submit_all(t.id);
         assert_eq!(f.with(|l| l.open_feedback(t.id)).unwrap(), None, "addressed by the new submit");
+    }
+
+    #[test]
+    fn attachable_means_an_open_terminal_whatever_the_state() {
+        let f = fixture(&["tmux", "claude"]);
+        let t = f.task(Stack::FullStack);
+        let l = f.start(t.id, &["dev:be", "dev:fe"]).unwrap();
+        let (be, fe) = (l[0].session.name.clone(), l[1].session.name.clone());
+        let names = || f.with(|l| l.attachable(t.id)).unwrap().into_iter().map(|s| s.name).collect::<Vec<_>>();
+        assert_eq!(names(), vec![be.clone(), fe.clone()], "starting");
+        f.submit_all(t.id);
+        assert_eq!(names(), vec![be.clone(), fe.clone()], "submitted, task in Review");
+        review::request_changes(&f.w.ctx(), ME, t.id, "Again").unwrap();
+        // An agent that only claimed (no terminal from tms) is never offered.
+        let qa = ClaimRequest { role: "qa".into(), stack: Some(AgentStack::Be), ..Default::default() };
+        agents::claim(&f.w.ctx(), t.id, qa).unwrap();
+        assert_eq!(f.w.store.session(&be).unwrap().state, SessionState::Stopped);
+        assert_eq!(names(), vec![be.clone(), fe.clone()], "stopped, terminal still open");
+        f.with(|l| l.stop(ME, &be, "")).unwrap_err(); // already stopped: its terminal stays
+        f.shell.sessions.borrow_mut().remove(&be);
+        assert_eq!(names(), vec![fe.clone()], "a closed terminal cannot be attached to");
+        f.end_all_and_check_empty(t.id);
+    }
+
+    impl Fixture {
+        fn end_all_and_check_empty(&self, task: TaskId) {
+            self.shell.end_all();
+            assert!(self.with(|l| l.attachable(task)).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn attachable_without_a_liveness_check_trusts_engaged_agents() {
+        let mut f = fixture(&["tmux", "claude"]);
+        f.cfg.hosts.get_mut("tmux").unwrap().alive = None;
+        let t = f.task(Stack::Backend);
+        let name = f.start(t.id, &["dev:be"]).unwrap().remove(0).session.name;
+        f.submit_all(t.id);
+        assert_eq!(f.with(|l| l.attachable(t.id)).unwrap().len(), 1, "submitted counts");
+        review::request_changes(&f.w.ctx(), ME, t.id, "Again").unwrap();
+        assert!(f.with(|l| l.attachable(t.id)).unwrap().is_empty(), "{name} stopped: cannot tell, so not offered");
     }
 
     #[test]

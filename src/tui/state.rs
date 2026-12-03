@@ -87,6 +87,8 @@ pub enum Hit {
     /// A row of the current view's list or table.
     Row(usize),
     Criterion(usize),
+    /// An agent in the task details sidebar, by position; a click attaches to it.
+    Agent(usize),
     /// A footer hint.
     Action(Action),
     /// Anywhere inside a dialog.
@@ -857,9 +859,18 @@ impl<'a> Ui<'a> {
                 };
                 let again = *row == r;
                 *row = r;
+                if again && self.in_agents() {
+                    // An agent's own "open" is its terminal, the same as A.
+                    let name = self.agent_rows().get(r).map(|s| s.name.clone())?;
+                    return self.session_chosen(&PickPurpose::Attach, &name);
+                }
                 if again {
                     self.open();
                 }
+            }
+            Hit::Agent(i) => {
+                let name = self.data.detail.as_ref().and_then(|d| d.agents.get(i)).map(|s| s.name.clone())?;
+                return self.session_chosen(&PickPurpose::Attach, &name);
             }
             Hit::Criterion(i) => {
                 let again = self.detail.as_ref().is_some_and(|d| d.criterion == i && d.tab == Tab::Overview);
@@ -1759,6 +1770,16 @@ impl<'a> Ui<'a> {
         let now = ctx.now();
         let candidates: Vec<String> = if self.view == View::Agents && self.detail.is_none() {
             self.agent_rows().get(self.agent_row).map(|s| vec![s.name.clone()]).unwrap_or_default()
+        } else if purpose == PickPurpose::Attach {
+            // Any agent with an open terminal, in any stage: a submitted agent's terminal stays open.
+            let id = self.selected_task()?.id;
+            match self.app.launcher(&ctx).attachable(id) {
+                Ok(list) => list.into_iter().map(|s| s.name).collect(),
+                Err(e) => {
+                    self.fail(e);
+                    return None;
+                }
+            }
         } else {
             let id = self.selected_task()?.id;
             self.sessions_of(id).iter().filter(|s| s.is_live(now, ctx.lease)).map(|s| s.name.clone()).collect()
@@ -1797,14 +1818,14 @@ impl<'a> Ui<'a> {
     fn session_chosen(&mut self, purpose: &PickPurpose, name: &str) -> Option<Effect> {
         let app = self.app;
         if *purpose == PickPurpose::Attach && name == "*" {
-            let ctx = app.ctx();
             let id = self.selected_task_id()?;
-            let names: Vec<String> = self
-                .sessions_of(id)
-                .iter()
-                .filter(|s| s.is_live(ctx.now(), ctx.lease))
-                .map(|s| s.name.clone())
-                .collect();
+            let names = match app.launcher(&app.ctx()).attachable(id) {
+                Ok(list) => list.into_iter().map(|s| s.name).collect::<Vec<_>>(),
+                Err(e) => {
+                    self.fail(e);
+                    return None;
+                }
+            };
             return self.attach_many(&names);
         }
         if *purpose == PickPurpose::Attach {

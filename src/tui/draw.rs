@@ -22,7 +22,7 @@ use crate::domain::agent::{combined_progress, is_paused};
 use crate::domain::naming::short_name;
 use crate::domain::task::format_id;
 use crate::domain::usage::{format_cost, format_tokens};
-use crate::domain::{AgentStatus, LogLevel, NoteKind, Priority, Session, Stage, Task, TokenCounts};
+use crate::domain::{AgentStatus, LogLevel, NoteKind, Priority, Session, Stage, Task, UsageSummary};
 use crate::services::tasks::TaskDetail;
 
 /// Cuts `s` to at most `width` columns, ending in `…` when something was cut.
@@ -60,6 +60,25 @@ fn is_agent_cell(key: &str) -> bool {
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let (w, h) = (w.min(area.width), h.min(area.height));
     Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h }
+}
+
+/// Tokens and estimated cost of one session's rows in a task's usage. The cost
+/// leaves out models without a price and is `None` when none has one.
+fn session_usage(usage: Option<&UsageSummary>, session: &str) -> (u64, Option<f64>) {
+    usage
+        .map(|u| u.rows.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| r.session == session)
+        .fold((0, None), |(n, c), r| (n + r.tokens.total(), add_cost(c, r.cost)))
+}
+
+/// Adds a cost that may be unknown: unknown plus known is the known part.
+fn add_cost(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (None, None) => None,
+        (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+    }
 }
 
 struct Section {
@@ -514,8 +533,14 @@ impl Painter<'_, '_> {
         f.render_widget(Line::from(spans), area);
         let room = (area.width as usize).saturating_sub(used + 2);
         let total = ui.data.usage.values().filter_map(|u| u.cost).fold(0.0, |a, b| a + b);
+        let tokens: u64 = ui.data.usage.values().map(|u| u.tokens.total()).sum();
         let cost = Span::styled(
-            format!("{} {} ", self.icon("cost"), format_cost(Some(total)).trim_start_matches('$')),
+            format!(
+                "{} tokens · {} {} ",
+                format_tokens(tokens),
+                self.icon("cost"),
+                format_cost(Some(total)).trim_start_matches('$')
+            ),
             Style::new().fg(t.muted),
         );
         let right = if let Some(toast) = &ui.toast {
@@ -1107,20 +1132,7 @@ impl Painter<'_, '_> {
                 };
                 let status = self.status(s);
                 let color = self.status_color(status);
-                let mut tokens = TokenCounts::default();
-                let mut cost = None;
-                for row in ui
-                    .data
-                    .usage
-                    .get(&s.task_id)
-                    .map(|u| u.rows.as_slice())
-                    .unwrap_or_default()
-                    .iter()
-                    .filter(|r| r.session == s.name)
-                {
-                    tokens.input += row.tokens.total();
-                    cost = Some(cost.unwrap_or(0.0) + row.cost.unwrap_or(0.0));
-                }
+                let (tokens, cost) = session_usage(ui.data.usage.get(&s.task_id), &s.name);
                 let stage = ui.task(s.task_id).map_or(t.yellow, |task| self.stage_color(task.stage));
                 let seen = if s.state.is_engaged() {
                     ago(self.now, s.last_seen())
@@ -1154,11 +1166,11 @@ impl Painter<'_, '_> {
                         Style::new().fg(if status == AgentStatus::Stale { t.orange } else { t.muted }),
                     )),
                     Cell::from(Span::styled(
-                        if tokens.is_zero() { String::new() } else { format_tokens(tokens.input) },
+                        if tokens == 0 { String::new() } else { format_tokens(tokens) },
                         Style::new().fg(t.muted),
                     )),
                     Cell::from(Span::styled(
-                        if tokens.is_zero() { String::new() } else { format_cost(cost) },
+                        if tokens == 0 { String::new() } else { format_cost(cost) },
                         Style::new().fg(t.muted),
                     )),
                     Cell::from(Span::styled(s.note.clone().unwrap_or_default(), Style::new().fg(t.muted))),
@@ -1190,6 +1202,13 @@ impl Painter<'_, '_> {
             header.insert(0, &group_title);
         }
         let mut title = format!("Sessions · {}", sessions.len());
+        let (tokens, cost) = sessions.iter().fold((0, None), |(n, c), s| {
+            let (sn, sc) = session_usage(ui.data.usage.get(&s.task_id), &s.name);
+            (n + sn, add_cost(c, sc))
+        });
+        if tokens > 0 {
+            title.push_str(&format!(" · {} tokens · {}", format_tokens(tokens), format_cost(cost)));
+        }
         if grouped {
             title.push_str(&format!(" · by {}", ui.agent_group.label()));
         }
@@ -1619,12 +1638,15 @@ impl Painter<'_, '_> {
 
         let live = data.agents.iter().filter(|s| s.is_live(self.now, ui.app.ctx().lease)).count();
         let mut agents = Vec::new();
+        // First line of each agent, for clicks.
+        let mut starts = Vec::new();
         for s in &data.agents {
             let status = self.status(s);
             let color = self.status_color(status);
             if !agents.is_empty() {
                 agents.push(Line::default());
             }
+            starts.push(agents.len());
             agents.push(Line::from(vec![
                 Span::styled(format!("{} ", self.icon(status.as_str())), Style::new().fg(color)),
                 Span::styled(fit(&s.name, width.saturating_sub(2)), Style::new().fg(t.text)),
@@ -1665,16 +1687,18 @@ impl Painter<'_, '_> {
             tok("cache write", summary.tokens.cache_write + summary.tokens.cache_write_1h),
             tok("cache read", summary.tokens.cache_read),
         ];
-        let mut per_session: Vec<(String, f64)> = Vec::new();
+        let mut per_session: Vec<(String, u64, Option<f64>)> = Vec::new();
         for r in &summary.rows {
-            let name = short_name(&r.session);
-            match per_session.iter_mut().find(|(n, _)| *n == name) {
-                Some((_, c)) => *c += r.cost.unwrap_or(0.0),
-                None => per_session.push((name, r.cost.unwrap_or(0.0))),
+            if !per_session.iter().any(|(n, ..)| *n == r.session) {
+                let (n, c) = session_usage(Some(&summary), &r.session);
+                per_session.push((r.session.clone(), n, c));
             }
         }
-        if summary.cost.is_some() && !per_session.is_empty() {
-            let text: Vec<String> = per_session.iter().map(|(n, c)| format!("{n} {}", format_cost(Some(*c)))).collect();
+        if !per_session.is_empty() {
+            let text: Vec<String> = per_session
+                .iter()
+                .map(|(n, tok, c)| format!("{} {} tok {}", short_name(n), format_tokens(*tok), format_cost(*c)))
+                .collect();
             usage.push(Line::from(Span::styled(fit(&text.join(" · "), width), Style::new().fg(t.muted))));
         }
         if !summary.unpriced.is_empty() {
@@ -1683,9 +1707,10 @@ impl Painter<'_, '_> {
                 Style::new().fg(t.orange),
             )));
         }
-        let usage_title = match summary.cost {
-            Some(_) => format!("Usage · {} est.", format_cost(summary.cost)),
-            None => "Usage".to_string(),
+        let usage_title = match (summary.tokens.total(), summary.cost) {
+            (0, _) => "Usage".to_string(),
+            (n, Some(_)) => format!("Usage · {} tokens · {} est.", format_tokens(n), format_cost(summary.cost)),
+            (n, None) => format!("Usage · {} tokens", format_tokens(n)),
         };
 
         let details_h = details.len() as u16 + 2;
@@ -1699,6 +1724,15 @@ impl Painter<'_, '_> {
         ])
         .areas(area);
         f.render_widget(Paragraph::new(details).block(self.panel("Details", false)), a);
+        for (i, start) in starts.into_iter().enumerate() {
+            // Three lines per agent, inside the border.
+            for line in start..start + 3 {
+                let y = b.y + 1 + line as u16;
+                if y + 1 < b.y + b.height {
+                    ui.hit(Rect { y, height: 1, ..b }, Hit::Agent(i));
+                }
+            }
+        }
         f.render_widget(Paragraph::new(agents).block(self.panel(&agents_title, false)), b);
         f.render_widget(Paragraph::new(usage).block(self.panel(&usage_title, false)), c);
     }
