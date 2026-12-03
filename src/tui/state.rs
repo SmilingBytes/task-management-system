@@ -1160,6 +1160,7 @@ impl<'a> Ui<'a> {
         }
         let mut form = Form::new(title, fields);
         form.focus = 1;
+        form.button = Some("Save".to_string());
         form
     }
 
@@ -1212,6 +1213,9 @@ impl<'a> Ui<'a> {
         let mut form = Form::new(&format!("Start agents on {}", task.key()), fields);
         form.focus = focus.min(form.fields.len().saturating_sub(1));
         form.footer = "enter start · ctrl-a add agent · ctrl-x remove · esc cancel".to_string();
+        form.subtitle = Some((task.title.clone(), format!("{} · {}", task.key(), task.stack.as_str())));
+        form.button = Some(format!("Start {} agent{}", rows.len(), if rows.len() == 1 { "" } else { "s" }));
+        form.branch = Some(task.branch.clone());
         form
     }
 

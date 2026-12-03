@@ -730,15 +730,9 @@ fn start_dialog_launches_agents_in_the_chosen_host() {
     press(&mut ui, "l s");
     assert_eq!(ui.selected_task_id(), Some(1));
     let s = screen(&ui);
-    for part in [
-        "Start agents on T-1",
-        "Session host",
-        "‹ tmux ›",
-        "Agent runner",
-        "Agent 1 role",
-        "Agent 2 side",
-        "ctrl-a add agent",
-    ] {
+    for part in
+        ["Start agents on T-1", "Session host", "‹ tmux ›", "Agent runner", "ROLE", "SESSION NAME", "ctrl-a add agent"]
+    {
         assert!(s.contains(part), "start dialog lacks {part:?}:\n{s}");
     }
     // Hosts that are not installed are labelled as such.
@@ -1235,9 +1229,10 @@ fn drawing_covers_the_less_common_states() {
         "{s}"
     );
 
-    // With a project filter the card shows the branch instead of the project.
+    // With a project filter the card leaves the project name out.
     press(&mut ui, "esc 1 p j enter");
-    assert!(screen(&ui).contains("feat/t-2-fix-cart-total"));
+    let s = screen(&ui);
+    assert!(s.contains("T-2 · feat · be") && !s.contains("feat · be · "), "{s}");
     // Blocked and archived tasks say so in the detail view; old events show their date.
     tasks::set_archived(&ctx, ME, 3, true).unwrap();
     fx.clock.advance(chrono::Duration::days(2));
@@ -1256,4 +1251,64 @@ fn drawing_covers_the_less_common_states() {
     press(&mut ui, "esc esc 2 G D");
     let s = screen(&ui);
     assert!(s.contains("-two"), "{s}");
+}
+
+/// Writes the screens used in the README as JSON cell dumps into `$TMS_SHOTS`.
+/// `docs/render_shots.py` turns them into PNGs.
+#[test]
+#[ignore = "regenerates the README screenshots"]
+fn shots() {
+    use ratatui::style::{Color, Modifier};
+    let Ok(dir) = std::env::var("TMS_SHOTS") else { return };
+    let fx = Fx::seeded();
+    for (title, stack, stage) in [
+        ("Wishlist sharing", Stack::Frontend, Stage::Backlog),
+        ("Rate-limit login", Stack::Backend, Stage::Backlog),
+        ("Extract price formatter", Stack::Frontend, Stage::Ready),
+        ("Webhook retries", Stack::Backend, Stage::Ready),
+    ] {
+        fx.task(title, stack, stage);
+    }
+    let review = fx.task("Order history page", Stack::Backend, Stage::Ready);
+    fx.submit(&review);
+    for (n, stack, pct, note) in [
+        (6, Stack::Frontend, 40, "wiring the coupon field into the cart"),
+        (7, Stack::Backend, 70, "writing the idempotency test"),
+    ] {
+        let name = fx.claim(n, if stack == Stack::Frontend { AgentStack::Fe } else { AgentStack::Be });
+        agents::progress(&fx.app.ctx(), &name, pct, Some(note)).unwrap();
+    }
+    let mut ui = fx.ui();
+    let dump = |ui: &Ui, name: &str| {
+        let (w, h) = (130u16, 36u16);
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal.draw(|f| draw(f, ui)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let rgb = |c: Color| match c {
+            Color::Rgb(r, g, b) => serde_json::json!([r, g, b]),
+            _ => serde_json::Value::Null,
+        };
+        let mut cells = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let c = &buf[(x, y)];
+                let m = c.modifier;
+                cells.push(serde_json::json!({
+                    "s": c.symbol(), "fg": rgb(c.fg), "bg": rgb(c.bg),
+                    "b": m.contains(Modifier::BOLD), "u": m.contains(Modifier::UNDERLINED),
+                    "d": m.contains(Modifier::CROSSED_OUT),
+                }));
+            }
+        }
+        let out = serde_json::json!({"w": w, "h": h, "cells": cells});
+        std::fs::write(format!("{dir}/{name}.json"), out.to_string()).unwrap();
+    };
+    dump(&ui, "board");
+    press(&mut ui, "l l");
+    press(&mut ui, "enter");
+    dump(&ui, "detail");
+    press(&mut ui, "esc 4");
+    dump(&ui, "agents");
+    press(&mut ui, "1 h h h h l s");
+    dump(&ui, "start");
 }

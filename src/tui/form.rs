@@ -164,6 +164,12 @@ pub struct Form {
     pub error: Option<String>,
     /// Key reminder drawn at the bottom.
     pub footer: String,
+    /// What the form is about: a bold name and a muted line of facts.
+    pub subtitle: Option<(String, String)>,
+    /// The label of the primary button drawn beside the key reminder.
+    pub button: Option<String>,
+    /// The task branch, used to preview agent session names.
+    pub branch: Option<String>,
 }
 
 impl Form {
@@ -174,6 +180,9 @@ impl Form {
             focus: 0,
             error: None,
             footer: "enter save · tab next · esc cancel".to_string(),
+            subtitle: None,
+            button: None,
+            branch: None,
         }
     }
 
