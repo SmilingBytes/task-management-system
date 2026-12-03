@@ -147,8 +147,9 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         f.render_widget(msg.style(Style::new().fg(t.muted)), centered(area, area.width, 2));
         return;
     }
+    let head_height = if ui.detail.is_some() { 2 } else { 4 };
     let [head, body, foot] =
-        Layout::vertical([Constraint::Length(2), Constraint::Min(0), Constraint::Length(1)]).areas(area);
+        Layout::vertical([Constraint::Length(head_height), Constraint::Min(0), Constraint::Length(1)]).areas(area);
     p.header(f, head);
     let body =
         if ui.detail.is_some() { body } else { Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body } };
@@ -309,14 +310,26 @@ impl Painter<'_, '_> {
         }
     }
 
-    /// An active tab is accent text with an accent underline; others are muted.
+    /// An active tab is bold accent text, marked by `underbar` on the row below; others are muted.
     fn tab_style(&self, active: bool) -> Style {
         let t = &self.ui.theme;
         if active {
-            Style::new().fg(t.accent).add_modifier(Modifier::BOLD | Modifier::UNDERLINED).underline_color(t.accent)
+            Style::new().fg(t.accent).add_modifier(Modifier::BOLD)
         } else {
             Style::new().fg(t.muted)
         }
+    }
+
+    /// The active marker under a tab or stage title: a bar with tapered ends, `╺━━━╸`,
+    /// drawn on its own row so it sits clear of the text.
+    fn underbar(&self, f: &mut Frame, rect: Rect, color: Color) {
+        let w = rect.width as usize;
+        let bar = match (self.ui.icons.set, w) {
+            (IconSet::Ascii, _) => "-".repeat(w),
+            (_, 0..=2) => "━".repeat(w),
+            _ => format!("╺{}╸", "━".repeat(w - 2)),
+        };
+        f.render_widget(Line::from(Span::styled(bar, Style::new().fg(color))), rect);
     }
 
     /// A filled pill such as ` key `: in the Nerd tier its end spaces become
@@ -348,7 +361,8 @@ impl Painter<'_, '_> {
     fn header(&self, f: &mut Frame, area: Rect) {
         let ui = self.ui;
         let t = &ui.theme;
-        let [top, tabs] = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
+        // Logo row, a blank row, the tabs, then the active tab's bar.
+        let [top, _, tabs, bar] = Layout::vertical([Constraint::Length(1); 4]).areas(area);
         let ctx = ui.app.ctx();
         let logo =
             Span::styled(format!(" {} TMS", self.icon("logo")), Style::new().fg(t.accent).add_modifier(Modifier::BOLD));
@@ -425,6 +439,11 @@ impl Painter<'_, '_> {
             let pill = self.tab_style(active);
             let start = spans.len();
             spans.push(Span::raw(" "));
+            if active {
+                let n = if count > 0 { count.to_string().len() + 1 } else { 0 };
+                let width = (view.label().width() + n) as u16;
+                self.underbar(f, Rect { x: x + 1, width, ..bar }, t.accent);
+            }
             spans.push(Span::styled(view.label(), pill));
             if count > 0 {
                 spans.push(Span::styled(format!(" {count}"), pill.fg(t.magenta).add_modifier(Modifier::BOLD)));
@@ -604,7 +623,7 @@ impl Painter<'_, '_> {
                 continue;
             }
             let cap = self.pill(format!(" {} ", keys.join(" ")), Style::new().bg(t.selection).fg(t.text));
-            let text = Span::styled(format!("{label}   "), Style::new().fg(t.muted));
+            let text = Span::styled(format!(" {label}   "), Style::new().fg(t.muted));
             let width = (cap.iter().map(|s| s.content.width()).sum::<usize>() + text.content.width()) as u16;
             if x + width > area.right() {
                 break;
@@ -716,9 +735,15 @@ impl Painter<'_, '_> {
             let focused = i == ui.column;
             let mut title = Style::new().fg(t.text);
             if focused {
-                // The stage h/l moved to: bold, underlined in its colour.
-                title =
-                    title.add_modifier(Modifier::BOLD | Modifier::UNDERLINED).underline_color(self.stage_color(stage));
+                // The stage h/l moved to: bold, with a bar in its colour on the row below.
+                title = title.add_modifier(Modifier::BOLD);
+                let width = (stage.label().width() + format!("  {}", tasks.len()).len()) as u16;
+                let x = col.x + format!(" {} ", self.dot(stage.as_str())).width() as u16;
+                self.underbar(
+                    f,
+                    Rect { x, y: col.y + 1, width: width.min(col.right().saturating_sub(x)), height: 1 },
+                    self.stage_color(stage),
+                );
             }
             let head = Line::from(vec![
                 Span::styled(format!(" {} ", self.dot(stage.as_str())), Style::new().fg(self.stage_color(stage))),
@@ -729,7 +754,7 @@ impl Painter<'_, '_> {
 
             // Cards have different heights, so work out how many fit and
             // slide the window until the selected one is inside it.
-            let cards = Rect { y: col.y + 2, height: col.height.saturating_sub(2), ..col };
+            let cards = Rect { y: col.y + 3, height: col.height.saturating_sub(3), ..col };
             let rendered: Vec<Vec<Line<'static>>> =
                 tasks.iter().map(|task| self.card_lines(task, cards.width.saturating_sub(4) as usize)).collect();
             let heights: Vec<u16> = rendered.iter().map(|l| l.len() as u16 + 2).collect();
@@ -1730,7 +1755,10 @@ impl Painter<'_, '_> {
         let side_width = if area.width >= 100 { (area.width * 37 / 100).clamp(36, 52) } else { 0 };
         let [main, side] =
             Layout::horizontal([Constraint::Min(30), Constraint::Length(side_width)]).spacing(1).areas(area);
-        let [tabs, content] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(main);
+        // Tabs, the active tab's bar, a blank row, then the content.
+        let [tabs, bar, _, content] =
+            Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Length(1), Constraint::Min(0)])
+                .areas(main);
         let mut tab_spans = vec![Span::raw(" ")];
         let mut x = tabs.x + 1;
         for tab in Tab::ALL {
@@ -1745,6 +1773,10 @@ impl Painter<'_, '_> {
             let pill = self.tab_style(active);
             let start = tab_spans.len();
             tab_spans.push(Span::raw(" "));
+            if active {
+                let n = count.filter(|n| *n > 0).map_or(0, |n| n.to_string().len() + 1);
+                self.underbar(f, Rect { x: x + 1, width: (tab.label().width() + n) as u16, ..bar }, t.accent);
+            }
             tab_spans.push(Span::styled(tab.label(), pill));
             if let Some(n) = count.filter(|n| *n > 0) {
                 tab_spans.push(Span::styled(

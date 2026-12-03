@@ -813,7 +813,7 @@ fn start_dialog_launches_agents_in_the_chosen_host() {
     assert!(
         s.contains("dev@feat/t-1-coupon-codes-be")
             && s.contains("starting")
-            && s.contains("A attach")
+            && s.contains("A  attach")
             && s.contains("tmux"),
         "{s}"
     );
@@ -1108,7 +1108,7 @@ fn review_queue_approves_merges_and_sends_back() {
         "Changes",
         "1 commit(s) on feat/t-4-order-history",
         "work.txt",
-        "a approve",
+        "a  approve",
     ] {
         assert!(s.contains(part), "review lacks {part:?}:\n{s}");
     }
@@ -1672,12 +1672,15 @@ fn active_tabs_are_underlined_and_pills_are_rounded() {
     terminal.draw(|f| draw(f, &ui)).unwrap();
     let buf = terminal.backend().buffer().clone();
     let row = |y: u16| (0..130).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
-    // Row two holds the view tabs: the active one is underlined in the accent colour, with no fill.
-    let x = row(1).find("Board").map(|b| row(1)[..b].chars().count() as u16).unwrap();
-    let cell = &buf[(x, 1)];
-    assert!(cell.modifier.contains(ratatui::style::Modifier::UNDERLINED));
-    assert_eq!((cell.fg, cell.underline_color), (ui.theme.accent, ui.theme.accent));
-    assert_eq!(cell.bg, ui.theme.bg, "no faded background");
+    // A blank row parts the logo from the tabs; the active tab, with no fill,
+    // has a tapered accent bar on the row below it rather than a tight underline.
+    assert!(row(1).trim().is_empty(), "{}", row(1));
+    let x = row(2).find("Board").map(|b| row(2)[..b].chars().count() as u16).unwrap();
+    let cell = &buf[(x, 2)];
+    assert!(!cell.modifier.contains(ratatui::style::Modifier::UNDERLINED));
+    assert_eq!((cell.fg, cell.bg), (ui.theme.accent, ui.theme.bg), "no faded background");
+    assert_eq!((buf[(x, 3)].symbol(), buf[(x, 3)].fg), ("╺", ui.theme.accent));
+    assert_eq!(buf[(x + 4, 3)].symbol(), "╸");
     // The footer's key caps end in rounded half circles.
     assert!(row(35).contains('\u{e0b6}') && row(35).contains('\u{e0b4}'), "{}", row(35));
 }
