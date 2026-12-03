@@ -1,0 +1,60 @@
+# Example tms configuration. Copy what you need to
+# $XDG_CONFIG_HOME/tms/config.toml (usually ~/.config/tms/config.toml).
+#
+# Your file is merged over the built-in defaults, so write only what you
+# change. `tms config --default` prints every default with comments and
+# `tms config` prints the merged result.
+
+[ui]
+theme = "tokyo-night"   # tokyo-night | tokyo-night-storm | tokyo-night-day | catppuccin-mocha | gruvbox-dark
+icons = "auto"          # auto | nerd | unicode | ascii
+refresh_ms = 1000
+
+[agent]
+lease_secs = 900        # a claim without a heartbeat for this long is stale
+require_evidence = true # agents must attach evidence before submitting
+default_role = "dev"
+default_host = "tmux"   # tmux | herdr | tuios | rex, or one you define below
+default_runner = "claude"
+
+# Key bindings replace the defaults of that action. `tms config --keys` lists
+# every action. Sequences are written with spaces.
+[keys]
+# quit = ["ctrl-c", "Z Z"]
+# start-agents = ["s", "f5"]
+# help = []              # an empty list unbinds
+
+# Icon overrides. `tms config --icons` lists the names.
+[icons]
+# agent = "🤖"
+
+# A theme of your own: name a base and change what you like. Themes can also
+# live in ~/.config/tms/themes/<name>.toml with the same keys.
+[themes.mine]
+base = "tokyo-night"
+accent = "#ff9e64"
+selection = "#33467c"
+
+# Another session host. {session}, {dir} and {command} are filled in by tms.
+# [hosts.zellij]
+# bin = "zellij"
+# start = "cd {dir} && zellij --session {session} run -- sh -c {command}"
+# attach = "zellij attach {session}"
+# stop = "zellij delete-session --force {session}"
+# install_hint = "Arch: sudo pacman -S zellij"
+# replace = { "/" = "_", "@" = "_" }
+
+# Another agent runner. {model}, {conversation}, {session}, {prompt}, {brief}
+# and {task} are available; text in [brackets] is dropped when its placeholder
+# is empty. Runners without `usage` report tokens with `tms agent usage`.
+# [runners.codex]
+# bin = "codex"
+# start = "codex [--model {model}] {prompt}"
+# install_hint = "npm install -g @openai/codex"
+
+# Prices in US dollars per million tokens. A key ending in * matches every
+# model id starting with it; the longest match wins.
+# [pricing."my-local-model*"]
+# input = 0.0
+# output = 0.0
+# cache_read = 0.0
