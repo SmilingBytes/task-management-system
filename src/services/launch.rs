@@ -211,6 +211,14 @@ impl<'a> Launcher<'a> {
         })
     }
 
+/// Every agent on the task as `@session-name`, for `{agents}`.
+    fn team(&self, task: TaskId) -> String {
+        let sessions = self.ctx.store.sessions_for(task).unwrap_or_default();
+        let names: Vec<String> =
+            sessions.iter().filter(|s| s.state.is_engaged()).map(|s| format!("@{}", s.name)).collect();
+        names.join(", ")
+    }
+
     /// What a starting prompt can mention about the agent and its task.
     fn prompt_vars(
         &self,
@@ -230,6 +238,7 @@ impl<'a> Launcher<'a> {
             ("workdir", session.workdir.clone().unwrap_or_default()),
             ("role", session.role.clone()),
             ("stack", session.stack.as_str().to_string()),
+            ("agents", self.team(task.id)),
         ])
     }
 
@@ -283,8 +292,9 @@ impl<'a> Launcher<'a> {
             Ok(())
         })?;
 
-        let mut started: Vec<Launched> = Vec::new();
-        for (spec, prompt) in req.agents.iter().zip(prompts) {
+        // Register every session first so each prompt's {agents} names the whole team.
+        let mut sessions = Vec::new();
+        for spec in &req.agents {
             let info = LaunchInfo {
                 host: Some(host_name.clone()),
                 runner: Some(runner_name.clone()),
@@ -297,11 +307,24 @@ impl<'a> Launcher<'a> {
                 stack: Some(spec.stack),
                 model: spec.model.clone(),
             };
-            let session = agents::register_launch(ctx, actor, task.id, claim, info)?;
-            match self.spawn(host, runner, &task, &session, Some(prompt)) {
+            match agents::register_launch(ctx, actor, task.id, claim, info) {
+                Ok(session) => sessions.push(session),
+                Err(e) => {
+                    for s in &sessions {
+                        let _ = agents::launch_failed(ctx, &s.name);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        let mut started: Vec<Launched> = Vec::new();
+        for (i, (session, prompt)) in sessions.iter().zip(prompts).enumerate() {
+            match self.spawn(host, runner, &task, session, Some(prompt)) {
                 Ok(l) => started.push(l),
                 Err(e) => {
-                    let _ = agents::launch_failed(ctx, &session.name);
+                    for s in &sessions[i..] {
+                        let _ = agents::launch_failed(ctx, &s.name);
+                    }
                     let done: Vec<&str> = started.iter().map(|l| l.session.name.as_str()).collect();
                     let note = if done.is_empty() {
                         String::new()
@@ -979,6 +1002,24 @@ pub(crate) mod tests {
             l[0].brief.as_str(),
         ] {
             assert!(line.contains(part), "{part:?} missing in {line}");
+        }
+    }
+
+    #[test]
+    fn prompts_name_the_whole_team_and_tagged_agents() {
+        let mut f = fixture(&["tmux", "claude"]);
+        f.cfg.prompts.insert("team".into(), "I am {session}. Team: {agents}. Ask {@dev-fe} about the UI.".into());
+        let t = f.task(Stack::FullStack);
+        let agents = vec![AgentSpec::parse("dev:be").unwrap(), AgentSpec::parse("dev:fe").unwrap()];
+        f.with(|l| l.start(ME, StartRequest { task: t.id, agents, prompt: Some("team".into()), ..Default::default() }))
+            .unwrap();
+        let lines: Vec<String> = f.shell.lines().into_iter().filter(|l| l.contains("new-session")).collect();
+        assert_eq!(lines.len(), 2);
+        let (be, fe) = ("dev@feat/t-1-coupon-codes-be", "dev@feat/t-1-coupon-codes-fe");
+        for line in &lines {
+            // The first agent's prompt already names the second one.
+            assert!(line.contains(&format!("Team: @{be}, @{fe}.")), "{line}");
+            assert!(line.contains(&format!("Ask @{fe} about the UI.")), "{line}");
         }
     }
 

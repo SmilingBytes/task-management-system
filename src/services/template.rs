@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::domain::naming::SessionName;
+use crate::domain::AgentStack;
 use crate::error::{Error, Result};
 
 /// Quotes a value so `sh` reads it as exactly one word.
@@ -86,7 +88,7 @@ pub fn render(template: &str, vars: &BTreeMap<&str, String>) -> Result<String> {
 
 /// Placeholders a starting prompt can use.
 pub const PROMPT_VARS: &[&str] =
-    &["session", "task", "title", "project", "branch", "base", "brief", "workdir", "role", "stack"];
+    &["session", "task", "title", "project", "branch", "base", "brief", "workdir", "role", "stack", "agents"];
 
 /// Fills a prompt template: `{name}` becomes the value as is (no quoting,
 /// the prompt is one argument). Braces around anything that is not a plain
@@ -97,6 +99,13 @@ pub fn fill_text(template: &str, vars: &BTreeMap<&str, String>) -> Result<String
     while let Some(open) = rest.find('{') {
         out.push_str(&rest[..open]);
         let after = &rest[open + 1..];
+        // `{@dev-be}`: the `@session-name` of the task's agent with that role and stack.
+        if let Some(tag) = after.find('}').map(|c| &after[..c]).and_then(|t| t.strip_prefix('@')) {
+            out.push('@');
+            out.push_str(&agent_tag(tag, vars.get("branch").map_or("", String::as_str))?);
+            rest = &after[tag.len() + 2..];
+            continue;
+        }
         let name = after
             .find('}')
             .map(|c| &after[..c])
@@ -120,6 +129,27 @@ pub fn fill_text(template: &str, vars: &BTreeMap<&str, String>) -> Result<String
     }
     out.push_str(rest);
     Ok(out.trim().to_string())
+}
+
+/// The session name `role-stack` or `role-stack-n` stands for on `branch`.
+fn agent_tag(tag: &str, branch: &str) -> Result<String> {
+    let bad = || {
+        Error::Config(format!(
+            "{{@{tag}}} is not an agent tag: write {{@<role>-be}} or {{@<role>-fe}}, adding -2, -3 … for a second agent"
+        ))
+    };
+    let parts: Vec<&str> = tag.split('-').collect();
+    let (role, stack, seq) = match parts[..] {
+        [role, stack] => (role, stack, 1),
+        [role, stack, n] => (role, stack, n.parse::<u32>().map_err(|_| bad())?),
+        _ => return Err(bad()),
+    };
+    let stack = match stack {
+        "be" => AgentStack::Be,
+        "fe" => AgentStack::Fe,
+        _ => return Err(bad()),
+    };
+    SessionName::new(role, branch, stack, seq).map(|n| n.to_string()).map_err(|_| bad())
 }
 
 /// Rewrites characters a host does not accept in session names.
@@ -196,6 +226,21 @@ mod tests {
         assert_eq!(e.exit_code(), 2);
         assert!(e.to_string().contains("unknown placeholder {tsk} in prompt"), "{e}");
         assert_eq!(fill_text("dangling {task", &v).unwrap(), "dangling {task");
+    }
+
+    #[test]
+    fn agent_tags_name_the_sessions_of_the_task() {
+        let v = vars(&[("branch", "feat/t-8-config"), ("agents", "@dev@feat/t-8-config-be, @dev@feat/t-8-config-fe")]);
+        let out = fill_text("Ask {@dev-be} and {@qa-fe-2}. Team: {agents}. Mail a@b {x@y", &v).unwrap();
+        assert_eq!(
+            out,
+            "Ask @dev@feat/t-8-config-be and @qa@feat/t-8-config-fe-2. Team: @dev@feat/t-8-config-be, @dev@feat/t-8-config-fe. Mail a@b {x@y"
+        );
+        for bad in ["{@dev}", "{@dev-xx}", "{@Dev-be}", "{@dev-be-x}", "{@dev-be-0}", "{@}"] {
+            let e = fill_text(bad, &v).unwrap_err();
+            assert_eq!(e.exit_code(), 2);
+            assert!(e.to_string().contains("not an agent tag"), "{bad}: {e}");
+        }
     }
 
     #[test]
