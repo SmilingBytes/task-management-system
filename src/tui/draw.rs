@@ -53,7 +53,7 @@ fn short_model(model: &str) -> String {
 }
 
 fn is_agent_cell(key: &str) -> bool {
-    ["role.", "side.", "model.", "prompt."].iter().any(|p| key.starts_with(p))
+    ["role.", "side.", "model.", "prompt.", "extra."].iter().any(|p| key.starts_with(p))
 }
 
 /// A rectangle of at most `w` × `h` in the middle of `area`.
@@ -124,6 +124,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
             View::Review => p.review(f, body),
             View::Agents => p.agents(f, body),
             View::Projects => p.projects(f, body),
+            View::Config => p.config(f, body),
         },
     }
     p.footer(f, foot);
@@ -449,6 +450,7 @@ impl Painter<'_, '_> {
             View::Projects => {
                 &[(New, "new"), (Edit, "edit"), (Open, "open board"), (Archive, "archive"), (Help, "help")]
             }
+            View::Config => &[(Edit, "edit"), (New, "new template"), (Help, "help")],
         }));
         list
     }
@@ -510,6 +512,10 @@ impl Painter<'_, '_> {
                 Some(Span::styled(text, Style::new().fg(t.muted)))
             }
             View::Projects => None,
+            View::Config => ui
+                .config_rows()
+                .get(ui.config_row)
+                .map(|r| Span::styled(format!("{} ", r.about), Style::new().fg(t.muted))),
         }
     }
 
@@ -927,14 +933,15 @@ impl Painter<'_, '_> {
 
     /// Boxed sections stacked top to bottom and scrolled as one page.
     /// Returns the position (`30/66`) when there is more than one page.
-    fn sections(&self, f: &mut Frame, area: Rect, list: Vec<Section>, scroll: usize) -> Option<String> {
+    fn sections(&self, f: &mut Frame, area: Rect, list: Vec<Section>, scroll: usize, spaced: bool) -> Option<String> {
         let t = &self.ui.theme;
+        let gap = spaced as u16;
         let inner_width = area.width.saturating_sub(4).max(1) as usize;
         let heights: Vec<u16> = list
             .iter()
             .map(|s| s.lines.iter().map(|l| l.width().max(1).div_ceil(inner_width)).sum::<usize>() as u16 + 2)
             .collect();
-        let total: u16 = heights.iter().sum();
+        let total: u16 = heights.iter().sum::<u16>() + gap * (heights.len() as u16).saturating_sub(1);
         let mut page = Buffer::empty(Rect::new(0, 0, area.width, total.max(1)));
         page.set_style(page.area, Style::new().bg(t.bg).fg(t.text));
         let max = (total as usize).saturating_sub(area.height as usize);
@@ -949,12 +956,22 @@ impl Painter<'_, '_> {
                     self.ui.hit(Rect { y: area.y + row as u16, height: 1, ..area }, *hit);
                 }
             }
-            let block = self.panel(&section.title, section.accent).padding(Padding::horizontal(1));
+            let mut block = self.panel(&section.title, section.accent).padding(Padding::horizontal(1));
+            if spaced {
+                // The title sits inset on the top border: ╭─ title ───╮
+                let border = Style::new().fg(if section.accent { t.focus } else { t.border });
+                let color = if section.accent { t.accent } else { t.text };
+                block = self.bordered().border_style(border).padding(Padding::horizontal(1)).title(Line::from(vec![
+                    Span::styled("─", border),
+                    Span::styled(format!(" {} ", self.icon(&section.title)), Style::new().fg(color)),
+                    Span::styled(format!("{} ", section.title), Style::new().fg(color).add_modifier(Modifier::BOLD)),
+                ]));
+            }
             Paragraph::new(section.lines)
                 .wrap(Wrap { trim: false })
                 .block(block)
                 .render(Rect::new(0, y, area.width, *height), &mut page);
-            y += height;
+            y += height + gap;
         }
         self.ui.page.set(area.height as usize);
         self.ui.max_scroll.set(max);
@@ -1102,7 +1119,7 @@ impl Painter<'_, '_> {
             accent: false,
             hits: Vec::new(),
         });
-        self.sections(f, Rect { y: right.y + 2, height: right.height.saturating_sub(2), ..right }, list, 0);
+        self.sections(f, Rect { y: right.y + 2, height: right.height.saturating_sub(2), ..right }, list, 0, false);
     }
 
     fn agents(&self, f: &mut Frame, area: Rect) {
@@ -1293,6 +1310,67 @@ impl Painter<'_, '_> {
         );
     }
 
+    fn config(&self, f: &mut Frame, area: Rect) {
+        let ui = self.ui;
+        let t = &ui.theme;
+        let defaults: std::collections::BTreeMap<String, String> =
+            crate::config::Config::defaults().settings().into_iter().map(|s| (s.key, s.value)).collect();
+        let rows = ui.config_rows();
+        let count = rows.len();
+        let group = rows.get(ui.config_row).map_or("", |r| r.group);
+        let head = Line::from(vec![
+            Span::styled(" Configuration", Style::new().fg(t.text).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                format!("  {group} · {count} settings · h/l jumps between categories"),
+                Style::new().fg(t.faint),
+            ),
+        ]);
+        f.render_widget(head, Rect { height: 1, ..area });
+
+        // One box per category, its title on the top border, a blank line between boxes.
+        let width = area.width.saturating_sub(4) as usize;
+        let key_w = 32.min(width / 3);
+        let value_w = (width * 3 / 10).max(8);
+        let about_w = width.saturating_sub(key_w + value_w + 4);
+        let mut list: Vec<Section> = Vec::new();
+        // y: the page line of the next row; a new box adds the last one's bottom border, the gap and its top border.
+        let (mut sel_y, mut y) = (0usize, 0usize);
+        for (index, r) in rows.into_iter().enumerate() {
+            if list.last().is_none_or(|s| s.title != r.group) {
+                y += if list.is_empty() { 1 } else { 3 };
+                list.push(Section { title: r.group.to_string(), lines: Vec::new(), accent: false, hits: Vec::new() });
+            }
+            let s = list.last_mut().expect("pushed above");
+            let selected = index == ui.config_row;
+            // Settings the user changed stand out from the defaults.
+            let changed = r.group != "file" && defaults.get(&r.key).is_none_or(|d| *d != r.value);
+            let shown = r.value.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+            let mut style = Style::new();
+            if selected {
+                style = style.bg(t.selection).add_modifier(Modifier::BOLD);
+                s.accent = true;
+                sel_y = y;
+            }
+            y += 1;
+            let cell = |text: &str, w: usize| format!("{:<w$}", fit(text, w));
+            s.hits.push((s.lines.len(), Hit::Row(index)));
+            s.lines.push(Line::from(vec![
+                Span::styled(
+                    cell(r.key.strip_prefix(&format!("{}.", r.group)).unwrap_or(&r.key), key_w),
+                    style.fg(t.blue),
+                ),
+                Span::styled("  ", style),
+                Span::styled(cell(shown, value_w), style.fg(if changed { t.accent } else { t.text })),
+                Span::styled("  ", style),
+                Span::styled(cell(&r.about, about_w), style.fg(t.muted)),
+            ]));
+        }
+        let body = Rect { y: area.y + 2, height: area.height.saturating_sub(2), ..area };
+        // Keep the selected row and the bottom border of its box in view.
+        let scroll = (sel_y + 2).saturating_sub(body.height as usize);
+        self.sections(f, body, list, scroll, true);
+    }
+
     // ---- task detail -----------------------------------------------------
 
     fn criterion_line(&self, done: bool, text: &str, selected: bool) -> Line<'static> {
@@ -1375,11 +1453,7 @@ impl Painter<'_, '_> {
     }
 
     fn when(&self, at: DateTime<Utc>) -> String {
-        if at.date_naive() == self.now.date_naive() {
-            at.format("%H:%M").to_string()
-        } else {
-            at.format("%m-%d %H:%M").to_string()
-        }
+        self.ui.app.cfg.time.when(at, self.now)
     }
 
     fn tab_lines(&self, d: &Detail, data: &TaskDetail, width: usize) -> Vec<Line<'static>> {
@@ -1613,7 +1687,7 @@ impl Painter<'_, '_> {
         f.render_widget(Line::from(tab_spans), tabs);
         let position = if d.tab == Tab::Overview {
             let width = content.width.saturating_sub(4) as usize;
-            self.sections(f, content, self.overview_sections(d, data, width), d.scroll)
+            self.sections(f, content, self.overview_sections(d, data, width), d.scroll, false)
         } else {
             let content = Rect { x: content.x + 1, width: content.width.saturating_sub(2), ..content };
             let lines = self.tab_lines(d, data, content.width as usize);
@@ -1810,9 +1884,9 @@ impl Painter<'_, '_> {
         let t = &self.ui.theme;
         let table = form.fields.iter().any(|x| x.key == "role.0");
         let plain: Vec<(usize, &super::form::Field)> =
-            form.fields.iter().enumerate().filter(|(_, x)| !is_agent_cell(&x.key)).collect();
+            form.fields.iter().enumerate().filter(|(_, x)| !(table && is_agent_cell(&x.key))).collect();
         let label_width = plain.iter().map(|(_, x)| x.label.width()).max().unwrap_or(0);
-        let width = (if table { 92 } else { 76 }).min(area.width.saturating_sub(4));
+        let width = (if table { 112 } else { 76 }).min(area.width.saturating_sub(4));
         let message_color = if form.error.is_some() { t.red } else { t.muted };
         let message = form.error.clone().or_else(|| form.focused().map(|field| field.hint.clone())).unwrap_or_default();
         let wrap = (width as usize).saturating_sub(4).max(1);
@@ -1910,20 +1984,22 @@ impl Painter<'_, '_> {
         // Agents as one table: role, side, model and the session name that follows.
         if table {
             y += 1;
-            let cols = [4u16, 12, 8, 14, 16];
+            let cols = [4u16, 12, 8, 14, 16, 22];
             let head = Line::from(Span::styled(
                 format!(
-                    " {:<c0$}{:<c1$}{:<c2$}{:<c3$}{:<c4$}SESSION NAME",
+                    " {:<c0$}{:<c1$}{:<c2$}{:<c3$}{:<c4$}{:<c5$}SESSION NAME",
                     "#",
                     "ROLE",
                     "SIDE",
                     "MODEL",
                     "PROMPT",
+                    "EXTRA PROMPT",
                     c0 = cols[0] as usize,
                     c1 = cols[1] as usize,
                     c2 = cols[2] as usize,
                     c3 = cols[3] as usize,
-                    c4 = cols[4] as usize
+                    c4 = cols[4] as usize,
+                    c5 = cols[5] as usize
                 ),
                 Style::new().fg(t.faint).add_modifier(Modifier::BOLD),
             ));
@@ -1939,7 +2015,7 @@ impl Painter<'_, '_> {
                     Rect { x, width: cols[0], ..row_rect(ry) },
                 );
                 x += cols[0];
-                for (k, key) in ["role", "side", "model", "prompt"].iter().enumerate() {
+                for (k, key) in ["role", "side", "model", "prompt", "extra"].iter().enumerate() {
                     let id = format!("{key}.{n}");
                     let Some(index) = form.fields.iter().position(|x| x.key == id) else { continue };
                     let field = &form.fields[index];
@@ -1963,8 +2039,9 @@ impl Painter<'_, '_> {
                         }
                         FieldKind::Text { input, .. } => {
                             let (piece, col) = self.text_window(field, input, focused, w as usize - 2);
-                            if piece.is_empty() && !focused && *key == "model" {
-                                let hint = Span::styled(" default", Style::new().fg(t.faint).bg(t.panel));
+                            if piece.is_empty() && !focused && matches!(*key, "model" | "extra") {
+                                let shown = if *key == "model" { " default" } else { " -" };
+                                let hint = Span::styled(shown, Style::new().fg(t.faint).bg(t.panel));
                                 f.render_widget(Paragraph::new(Line::from(hint)).style(style), cell);
                             } else {
                                 f.render_widget(Paragraph::new(format!(" {piece}")).style(style), cell);

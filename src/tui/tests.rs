@@ -127,11 +127,19 @@ impl Fx {
         agents::log(&ctx, &name, LogLevel::Warn, "one test is slow").unwrap();
         agents::decide(&ctx, &name, "Kept the old API because clients depend on it").unwrap();
         self.evidence(&name);
+        self.meet_criteria(task.id, &name);
         let tokens =
             TokenCounts { input: 12_000, output: 3_400, cache_write: 20_000, cache_write_1h: 0, cache_read: 450_000 };
         agents::report_usage(&ctx, &name, "claude-sonnet-5-5", tokens, Some("m1")).unwrap();
         agents::submit(&ctx, &name, "All done").unwrap();
         name
+    }
+
+    /// Work goes to review only with every criterion met.
+    pub fn meet_criteria(&self, task: i64, name: &str) {
+        for c in self.app.store.criteria(task).unwrap() {
+            agents::check_criterion(&self.app.ctx(), name, c.position, true).unwrap();
+        }
     }
 
     pub fn evidence(&self, name: &str) {
@@ -210,6 +218,9 @@ fn gallery() {
     show(&mut ui, "3", "review");
     show(&mut ui, "4", "agents");
     show(&mut ui, "5", "projects");
+    show(&mut ui, "6", "config");
+    show(&mut ui, "enter", "config: edit a setting");
+    show(&mut ui, "esc", "back from the setting");
     show(&mut ui, "3 enter", "detail overview");
     show(&mut ui, "l", "detail activity");
     show(&mut ui, "l", "detail logs");
@@ -627,7 +638,7 @@ fn detail_view_tabs_criteria_and_notes() {
         "Description",
         "Show past orders",
         "Constraints",
-        "Acceptance criteria · 0 of 2",
+        "Acceptance criteria · 2 of 2",
         "Definition of done",
         "Details",
         "feat/t-4-order-history",
@@ -646,10 +657,10 @@ fn detail_view_tabs_criteria_and_notes() {
     assert!(narrow.contains("Show past orders") && !narrow.contains("cache read"), "{narrow}");
 
     press(&mut ui, "j space");
-    assert_eq!(toast(&ui), "Criterion 2 is met");
-    assert!(screen(&ui).contains("✓ 2. It is tested"));
+    assert_eq!(toast(&ui), "Criterion 2 is open again");
+    assert!(screen(&ui).contains("○ 2. It is tested"));
     press(&mut ui, "space k space");
-    assert_eq!(toast(&ui), "Criterion 1 is met");
+    assert_eq!(toast(&ui), "Criterion 1 is open again");
     assert!(screen(&ui).contains("Acceptance criteria · 1 of 2"));
     press(&mut ui, "c");
     type_text(&mut ui, "It is fast");
@@ -749,8 +760,9 @@ fn start_dialog_launches_agents_in_the_chosen_host() {
     for part in [
         "Start agents on T-1",
         "session host",
-        "‹ tmux ›",
+        "tmux",
         "agent runner",
+        "EXTRA PROMPT",
         "PROMPT",
         "ROLE",
         "SESSION NAME",
@@ -769,22 +781,27 @@ fn start_dialog_launches_agents_in_the_chosen_host() {
 
     // Add a third agent, give it a role and a model, then remove the second.
     press(&mut ui, "ctrl-a");
-    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 14 && form.focus == 10));
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 17 && form.focus == 12));
     press(&mut ui, "ctrl-u");
     type_text(&mut ui, "qa");
     press(&mut ui, "tab tab");
     type_text(&mut ui, "opus");
     press(&mut ui, "shift-tab shift-tab shift-tab ctrl-x");
     assert!(
-        matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 10 && form.get("role.1") == "qa" && form.get("model.1") == "opus")
+        matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 12 && form.get("role.1") == "qa" && form.get("model.1") == "opus")
     );
     press(&mut ui, "ctrl-x ctrl-x");
-    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 6), "the last agent stays");
-    press(&mut ui, "ctrl-a ctrl-y enter");
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 7), "the last agent stays");
+    // Each agent can get its own extra prompt.
+    press(&mut ui, "ctrl-a tab tab tab tab");
+    type_text(&mut ui, "Focus on the API");
+    press(&mut ui, "enter");
     let started = toast(&ui);
     assert!(started.starts_with("Started dev@feat/t-1-coupon-codes-be, ") && started.contains("-fe"), "{started}");
     let lines = fx.shell.lines();
-    assert_eq!(lines.iter().filter(|l| l.contains("tmux new-session")).count(), 2, "{lines:#?}");
+    let starts: Vec<&String> = lines.iter().filter(|l| l.contains("tmux new-session")).collect();
+    assert_eq!(starts.len(), 2, "{lines:#?}");
+    assert!(!starts[0].contains("Focus on the API") && starts[1].contains("Focus on the API"), "{starts:#?}");
     let t = fx.app.store.task(1).unwrap();
     assert_eq!((t.host.as_deref(), t.runner.as_deref(), t.stage), (Some("tmux"), Some("claude"), Stage::InProgress));
 
@@ -860,8 +877,13 @@ fn start_dialog_launches_agents_in_the_chosen_host() {
     press(&mut ui, "R");
     assert!(screen(&ui).contains("Resume agents of T-1") && screen(&ui).contains("All 2"));
     press(&mut ui, "j enter");
+    assert!(screen(&ui).contains("Resume T-1") && screen(&ui).contains("dev·be"), "{}", screen(&ui));
+    type_text(&mut ui, "Rebase on main first");
+    let before = fx.shell.lines().len();
+    press(&mut ui, "enter");
     assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-be");
-    press(&mut ui, "R enter");
+    assert!(fx.shell.lines()[before..].iter().any(|l| l.contains("Rebase on main first")));
+    press(&mut ui, "R enter enter");
     assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-fe");
     press(&mut ui, "R");
     assert_eq!(toast(&ui), "T-1 has no stopped or stale agent to resume");
@@ -935,6 +957,7 @@ fn attach_works_from_every_task_view_in_every_stage() {
     let submit = |fx: &Fx| {
         agents::claim(&fx.app.ctx(), t.id, ClaimRequest { name: Some(name.clone()), ..Default::default() }).unwrap();
         fx.evidence(&name);
+        fx.meet_criteria(t.id, &name);
         agents::submit(&fx.app.ctx(), &name, "done").unwrap();
     };
     submit(&fx);
@@ -1075,7 +1098,7 @@ fn review_queue_approves_merges_and_sends_back() {
         "Queue",
         "Order history",
         "T-4 · submitted just now",
-        "Criteria · 0 of 2 met",
+        "Criteria · 2 of 2 met",
         "Verification · 1",
         "cargo test",
         "12 passed",
@@ -1106,13 +1129,14 @@ fn review_queue_approves_merges_and_sends_back() {
     fx.clock.advance(chrono::Duration::seconds(60));
     fx.evidence(&name);
     agents::submit(&fx.app.ctx(), &name, "Fixed").unwrap();
+    assert_eq!(fx.app.store.task(4).unwrap().stage, Stage::Review, "criteria met before the feedback still count");
     crate::ports::Git::checkout(&GitCli, fx.be.path(), "main").unwrap();
     ui.reload();
     press(&mut ui, "enter a");
     let s = screen(&ui);
     assert!(
         s.contains("Approve T-4?")
-            && s.contains("2 acceptance criteria are still unticked.")
+            && !s.contains("still unticked")
             && s.contains("○ also merge feat/t-4-order-history locally")
             && s.contains("Nothing is ever pushed."),
         "{s}"
@@ -1419,6 +1443,7 @@ fn drawing_covers_the_less_common_states() {
     // A task submitted without evidence and without a branch.
     let bare = fx.task("No proof", Stack::Backend, Stage::Ready);
     let name = fx.claim(bare.id, AgentStack::Be);
+    fx.meet_criteria(bare.id, &name);
     agents::submit(&ctx, &name, "trust me").unwrap();
     crate::services::review::request_changes(&ctx, ME, bare.id, "Show your work").unwrap();
     let name = fx.claim(bare.id, AgentStack::Be);
@@ -1645,18 +1670,21 @@ fn shots() {
     }
     // Readable paths instead of temp dirs: the repositories are copied to a
     // directory literally named `~` in a stage dir that becomes the working
-    // directory, so `~/src/shop-api` still resolves for git. Only this
+    // directory, so `~/src/plexor-api` still resolves for git. Only this
     // ignored test changes the process cwd.
     let stage = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(stage.path().join("~/src")).unwrap();
-    for (from, to) in [(fx.be.path(), "~/src/shop-api"), (fx.fe.path(), "~/src/shop-web")] {
+    for (from, to) in [(fx.be.path(), "~/src/plexor-api"), (fx.fe.path(), "~/src/plexor-web")] {
         let ok = std::process::Command::new("cp").arg("-a").arg(from).arg(stage.path().join(to)).status().unwrap();
         assert!(ok.success());
     }
     std::env::set_current_dir(stage.path()).unwrap();
+    // The screenshots show a project named plexor.
     let paths = crate::services::projects::ProjectPatch {
-        backend_path: Some("~/src/shop-api".into()),
-        frontend_path: Some("~/src/shop-web".into()),
+        name: Some("plexor".into()),
+        description: Some("Storefront and checkout".into()),
+        backend_path: Some("~/src/plexor-api".into()),
+        frontend_path: Some("~/src/plexor-web".into()),
         ..Default::default()
     };
     crate::services::projects::edit(&ctx, ME, "shop", paths).unwrap();
@@ -1692,7 +1720,9 @@ fn shots() {
     press(&mut ui, "esc 4 S j enter G k space space");
     dump(&ui, "agents");
     press(&mut ui, "esc S enter");
-    press(&mut ui, "1 h h h h l s tab tab tab tab tab l");
+    press(&mut ui, "1 h h h h l s tab tab tab tab tab l tab");
+    type_text(&mut ui, "Agree the API with {@dev-fe} first");
+    ui.toast = None;
     dump(&ui, "start");
     press(&mut ui, "esc 3");
     dump(&ui, "review");
@@ -1700,6 +1730,9 @@ fn shots() {
     dump(&ui, "list");
     press(&mut ui, "5 j e");
     dump(&ui, "project");
+    press(&mut ui, "esc 6");
+    ui.toast = None;
+    dump(&ui, "config");
 }
 
 #[test]
@@ -1753,4 +1786,109 @@ fn back_and_the_logo_lead_home() {
     assert!(ui.detail.is_some());
     click(&mut ui, "TMS");
     assert!((ui.detail.is_none(), ui.view) == (true, View::Board), "the logo goes home");
+}
+
+fn config_row(ui: &mut Ui, key: &str) {
+    ui.config_row = ui.config_rows().iter().position(|r| r.key == key).unwrap();
+}
+
+#[test]
+fn config_view_validates_and_saves_settings_and_templates() {
+    let mut fx = Fx::seeded();
+    let file = fx.app.paths.config_file.clone();
+    {
+        let mut ui = fx.ui();
+        press(&mut ui, "6");
+        assert_eq!(ui.view, View::Config);
+        let s = screen(&ui);
+        for part in [" Config ", "Configuration", "─ ◷ time ─", "timezone", "UTC", "now 2026-01-01 00:00"] {
+            assert!(s.contains(part), "config view lacks {part:?}:\n{s}");
+        }
+        // h and l jump between categories.
+        let group = |ui: &Ui| ui.config_rows()[ui.config_row].group;
+        for g in ["time", "agent", "hosts", "runners", "keys", "icons", "prompts", "pricing", "file", "file"] {
+            press(&mut ui, "l");
+            assert_eq!(group(&ui), g);
+        }
+        press(&mut ui, "h");
+        assert_eq!(group(&ui), "pricing");
+        assert!(screen(&ui).contains("─ ¤ pricing"), "the selected category scrolls into view");
+        assert!(screen(&ui).contains("pricing") && screen(&ui).contains("USD per million"), "{}", screen(&ui));
+        press(&mut ui, "h h h");
+        assert!(screen(&ui).contains("prompts.bugfix") || ui.config_rows().iter().any(|r| r.key == "prompts.bugfix"));
+
+        // A free-text setting: a bad value is explained and nothing is written.
+        config_row(&mut ui, "time.timezone");
+        press(&mut ui, "enter ctrl-u");
+        type_text(&mut ui, "Mars/Base");
+        assert_eq!(press(&mut ui, "enter"), None);
+        assert!(form_error(&ui).contains("not an IANA timezone"), "{}", form_error(&ui));
+        assert!(!file.exists());
+        press(&mut ui, "ctrl-u");
+        type_text(&mut ui, "Asia/Tokyo");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved time.timezone".into())));
+        assert!(ui.dialog.is_none());
+
+        // A choice cycles through its options.
+        config_row(&mut ui, "time.time_format");
+        press(&mut ui, "e space");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved time.time_format".into())));
+
+        // A new template, then an edit of it.
+        press(&mut ui, "n");
+        assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::Template(None), .. })));
+        type_text(&mut ui, "bugfix");
+        press(&mut ui, "enter");
+        assert!(form_error(&ui).contains("taken"), "{}", form_error(&ui));
+        press(&mut ui, "ctrl-u");
+        type_text(&mut ui, "hotfix");
+        press(&mut ui, "tab");
+        ui.editor_done("Hotfix {task} on {branch}.\n");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Created template hotfix".into())));
+    }
+    // What the terminal loop does on Reload: load the file again.
+    fx.app.cfg = Config::load(&fx.app.paths).unwrap();
+    assert_eq!(fx.app.cfg.time.timezone, "Asia/Tokyo");
+    assert_eq!(fx.app.cfg.time.time_format, "12h");
+    assert_eq!(fx.app.cfg.prompt("hotfix").unwrap(), "Hotfix {task} on {branch}.");
+    {
+        let mut ui = fx.ui();
+        press(&mut ui, "6");
+        assert!(screen(&ui).contains("now 2026-01-01 9:00 AM"), "{}", screen(&ui));
+        config_row(&mut ui, "prompts.hotfix");
+        press(&mut ui, "enter");
+        ui.editor_done("Hotfix {task} quickly");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved template hotfix".into())));
+        // The whole file: a broken edit is refused.
+        config_row(&mut ui, "config.toml");
+        press(&mut ui, "enter");
+        ui.editor_done("[ui\n");
+        press(&mut ui, "enter");
+        assert!(form_error(&ui).contains("config.toml"), "{}", form_error(&ui));
+        press(&mut ui, "esc");
+        // The new template is offered when starting agents.
+        press(&mut ui, "1 s");
+        let Some(Dialog::Form { form, .. }) = &ui.dialog else { panic!("expected the start dialog") };
+        let prompt = form.fields.iter().find(|f| f.key.starts_with("prompt.")).unwrap();
+        assert!(
+            matches!(&prompt.kind, super::form::FieldKind::Choice { options, .. } if options.iter().any(|(v, _)| v == "hotfix")),
+            "{prompt:?}"
+        );
+    }
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("timezone = \"Asia/Tokyo\"") && text.contains("Hotfix {task} quickly"), "{text}");
+}
+
+#[test]
+fn timestamps_follow_the_configured_zone_and_format() {
+    let mut fx = Fx::seeded();
+    fx.clock.advance(chrono::Duration::days(2));
+    fx.app.cfg.time.timezone = "America/New_York".into();
+    fx.app.cfg.time.date_format = "%d/%m/%Y".into();
+    fx.app.cfg.time.time_format = "12h".into();
+    let mut ui = fx.ui();
+    press(&mut ui, "2 enter");
+    // Created at 2026-01-01 00:00 UTC: the evening before in New York.
+    let s = screen(&ui);
+    assert!(s.contains("31/12/2025 7:00 PM"), "{s}");
 }

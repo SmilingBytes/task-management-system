@@ -20,6 +20,11 @@ default_prompt = "default" # entry of [prompts] new agents start with
 
 # Key bindings replace the defaults of that action. `tms config --keys` lists
 # every action. Sequences are written with spaces.
+[time]
+date_format = "%d/%m/%Y"      # strftime pattern; default %Y-%m-%d
+time_format = "12h"           # 24h | 12h
+timezone = "Europe/Berlin"    # IANA timezone; default UTC
+
 [keys]
 # quit = ["ctrl-c", "Z Z"]
 # start-agents = ["s", "f5"]

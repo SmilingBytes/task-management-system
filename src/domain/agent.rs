@@ -143,6 +143,8 @@ pub struct AgentSpec {
     pub model: Option<String>,
     /// Starting prompt template; `None` uses the run's or the configured default.
     pub prompt: Option<String>,
+    /// Text typed for this agent alone, added after its prompt.
+    pub extra: Option<String>,
 }
 
 impl AgentSpec {
@@ -161,7 +163,7 @@ impl AgentSpec {
         })?;
         check_role(role)?;
         let model = parts.next().map(str::trim).filter(|m| !m.is_empty()).map(str::to_string);
-        Ok(AgentSpec { role: role.to_string(), stack: stack.parse()?, model, prompt })
+        Ok(AgentSpec { role: role.to_string(), stack: stack.parse()?, model, prompt, extra: None })
     }
 }
 

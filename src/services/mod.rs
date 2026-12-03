@@ -13,6 +13,7 @@ pub mod usage;
 
 use chrono::{DateTime, Duration, Utc};
 
+use crate::config::TimeConfig;
 use crate::domain::TaskId;
 use crate::error::Result;
 use crate::infra::store::Store;
@@ -26,11 +27,13 @@ pub struct Ctx<'a> {
     pub lease: Duration,
     /// Whether an agent must attach evidence before it can submit.
     pub require_evidence: bool,
+    /// How dates and times are shown in what the services write.
+    pub time: TimeConfig,
 }
 
 impl<'a> Ctx<'a> {
     pub fn new(store: &'a Store, clock: &'a dyn Clock) -> Self {
-        Ctx { store, clock, lease: Duration::seconds(900), require_evidence: true }
+        Ctx { store, clock, lease: Duration::seconds(900), require_evidence: true, time: TimeConfig::default() }
     }
 
     pub fn now(&self) -> DateTime<Utc> {

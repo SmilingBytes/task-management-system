@@ -28,7 +28,7 @@ use crate::services::tasks::{TaskInput, TaskPatch};
 use crate::services::{agents, brief, human_actor, projects, review, tasks, usage, Ctx};
 use crate::tui::action::Action;
 use crate::tui::keymap::Keymap;
-use args::{AgentCmd, Cli, Command, CriterionCmd, ProjectCmd, RunArgs, TaskCmd, TaskFields};
+use args::{AgentCmd, Cli, Command, ConfigCmd, CriterionCmd, ProjectCmd, RunArgs, TaskCmd, TaskFields};
 
 /// Longest captured command output kept as evidence, in bytes.
 const EVIDENCE_OUTPUT_LIMIT: usize = 16_000;
@@ -52,6 +52,7 @@ impl<'a> App<'a> {
             clock: self.clock,
             lease: Duration::seconds(self.cfg.agent.lease_secs),
             require_evidence: self.cfg.agent.require_evidence,
+            time: self.cfg.time.clone(),
         }
     }
 
@@ -159,6 +160,7 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
                         stack: *s,
                         model: None,
                         prompt: None,
+                        extra: None,
                     })
                     .collect()
             } else {
@@ -169,7 +171,7 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
             p.emit(&launched, |l| render::launched(l, "Started"))?;
         }
         Command::Resume { task, sessions } => {
-            let launched = app.launcher(&ctx).resume(&me, parse_id(&task)?, &sessions)?;
+            let launched = app.launcher(&ctx).resume(&me, parse_id(&task)?, &sessions, &BTreeMap::new())?;
             p.emit(&launched, |l| render::launched(l, "Resumed"))?;
         }
         Command::Attach { sessions, task } => {
@@ -271,9 +273,9 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
                     None => format!("{head} Resume its agents with `tms resume {key}`."),
                     Some(d) if d.status == DispatchStatus::Pending => format!(
                         "{head}\n{}\nNothing was started. Run `tms feedback {key} --run` when it should begin.",
-                        render::dispatch(d)
+                        render::dispatch(d, &app.cfg.time)
                     ),
-                    Some(d) => format!("{head}\n{}", render::dispatch(d)),
+                    Some(d) => format!("{head}\n{}", render::dispatch(d, &app.cfg.time)),
                 }
             })?;
         }
@@ -283,20 +285,20 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
                 let open = review::open_dispatch(&ctx, id)?
                     .ok_or_else(|| Error::NotAllowed(format!("T-{id} has no saved feedback waiting for its agents")))?;
                 let d = app.launcher(&ctx).dispatch(&me, open.id)?;
-                p.emit(&d, render::dispatch)?;
+                p.emit(&d, |d| render::dispatch(d, &app.cfg.time))?;
             } else {
                 let all = app.store.dispatches(app.store.task(id)?.id)?;
                 p.emit(&all, |all| {
                     if all.is_empty() {
                         return format!("T-{id} has no feedback dispatches");
                     }
-                    all.iter().map(render::dispatch).collect::<Vec<_>>().join("\n\n")
+                    all.iter().map(|d| render::dispatch(d, &app.cfg.time)).collect::<Vec<_>>().join("\n\n")
                 })?;
             }
         }
         Command::Audit { task } => {
             let events = app.store.events(app.store.task(parse_id(&task)?)?.id)?;
-            p.emit(&events, |e| render::events(e))?;
+            p.emit(&events, |e| render::events(e, &app.cfg.time))?;
         }
         Command::Usage { task, no_collect } => match task {
             Some(t) => {
@@ -323,7 +325,13 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
             p.emit(&json!({ "brief": text }), |_| text.clone())?;
         }
         Command::Agent(cmd) => agent(cmd, app, &ctx, &mut p)?,
-        Command::PrintConfig { keys, icons: show_icons, default } => {
+        Command::PrintConfig { action: Some(ConfigCmd::Get { key }), .. } => {
+            let value = app.cfg.get(&key).ok_or_else(|| Error::Invalid(format!("{key} is not a setting")))?;
+            p.emit(&value, |v| v.clone())?;
+        }
+        // Set runs before the configuration is loaded, see `bootstrap`.
+        Command::PrintConfig { action: Some(ConfigCmd::Set { .. }), .. } => {}
+        Command::PrintConfig { keys, icons: show_icons, default, action: None } => {
             let text = if default {
                 crate::config::DEFAULT_TOML.to_string()
             } else if keys {
@@ -458,7 +466,7 @@ fn task(cmd: TaskCmd, app: &App, ctx: &Ctx, me: &str, p: &mut Printer) -> Result
             let u = usage::summary(ctx, &app.cfg.pricing, id)?;
             let value = json!({"task": d.task, "project": d.project, "criteria": d.criteria, "agents": d.agents,
                 "events": d.events, "logs": d.logs, "evidence": d.evidence, "notes": d.notes, "usage": u});
-            p.emit(&value, |_| render::detail(&d, &u, ctx.now(), ctx.lease))
+            p.emit(&value, |_| render::detail(&d, &u, ctx.now(), ctx.lease, &app.cfg.time))
         }
         TaskCmd::Move { task, stage } => {
             let t = tasks::move_to(ctx, me, parse_id(&task)?, stage.parse()?)?;
@@ -697,14 +705,31 @@ fn bootstrap(cli: Cli) -> Result<()> {
             write!(stdout.lock(), "{}", crate::config::DEFAULT_TOML)?;
             return Ok(());
         }
+        // Works on a file that does not load, so a bad value can be fixed.
+        Some(Command::PrintConfig { action: Some(ConfigCmd::Set { key, value }), .. }) => {
+            crate::config::edit::set(&paths, key, value)?;
+            if !cli.json {
+                writeln!(stdout.lock(), "Saved {key} in {}", paths.config_file.display())?;
+            }
+            return Ok(());
+        }
         _ => {}
     }
-    let cfg = Config::load(&paths)?;
+    // The TUI still opens on a broken file: on the defaults, saying why, so
+    // the file can be fixed from its configuration view.
+    let (cfg, notice) = match Config::load(&paths) {
+        Ok(cfg) => (cfg, None),
+        Err(Error::Config(e)) if matches!(cli.command, None | Some(Command::Tui)) => {
+            let text = format!("{e}\n\ntms is using its built-in defaults. Fix the file in the Config view (6).");
+            (Config::defaults(), Some(Error::Config(text)))
+        }
+        Err(e) => return Err(e),
+    };
     let store = Store::open(&paths.db_file)?;
     let clock = crate::ports::SystemClock;
     let shell = crate::infra::shell::SystemShell;
     let git = crate::infra::git::GitCli;
-    let app = App {
+    let mut app = App {
         paths,
         cfg,
         store,
@@ -722,7 +747,7 @@ fn bootstrap(cli: Cli) -> Result<()> {
     };
     match outcome {
         Outcome::Done => Ok(()),
-        Outcome::Tui => crate::tui::run(&app),
+        Outcome::Tui => crate::tui::run(&mut app, notice),
         Outcome::Exec(command) => exec(&command),
     }
 }

@@ -68,8 +68,7 @@ fn render_detail(ctx: &Ctx, d: &TaskDetail, session: Option<&str>) -> String {
     if !feedback.is_empty() {
         out.push_str("\n## Review feedback to address\n\n");
         for n in feedback {
-            let _ =
-                writeln!(out, "- {} ({}): {}", n.at.format("%Y-%m-%d %H:%M"), n.author, n.body.replace('\n', "\n  "));
+            let _ = writeln!(out, "- {} ({}): {}", ctx.time.stamp(n.at), n.author, n.body.replace('\n', "\n  "));
         }
     }
     let decisions: Vec<_> = d.notes.iter().filter(|n| n.kind == NoteKind::Decision).collect();
@@ -204,5 +203,15 @@ mod tests {
         assert!(!brief.contains("You are:"));
         assert!(!brief.contains("Other agents"));
         assert_eq!(render(&w.ctx(), 99, None).unwrap_err().exit_code(), 3);
+        // Feedback is dated in the configured zone and format, not UTC.
+        assert!(brief.contains("- 2026-01-01 00:00 (human:me)"), "{brief}");
+        let mut ctx = w.ctx();
+        ctx.time = crate::config::TimeConfig {
+            date_format: "%d/%m/%Y".into(),
+            time_format: "12h".into(),
+            timezone: "Asia/Tokyo".into(),
+        };
+        let brief = render(&ctx, t.id, None).unwrap();
+        assert!(brief.contains("- 01/01/2026 9:00 AM (human:me)"), "{brief}");
     }
 }

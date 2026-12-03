@@ -1,7 +1,9 @@
 //! Configuration: built-in defaults merged with the user's TOML file.
 
+pub mod edit;
 pub mod icons;
 pub mod theme;
+pub mod time;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -12,6 +14,7 @@ use crate::domain::Price;
 use crate::error::{Error, Result};
 pub use icons::{IconSet, Icons};
 pub use theme::{Theme, ThemeDef};
+pub use time::TimeConfig;
 
 /// The defaults that ship inside the binary.
 pub const DEFAULT_TOML: &str = include_str!("default.toml");
@@ -106,6 +109,7 @@ pub struct RunnerConfig {
 pub struct Config {
     pub ui: UiConfig,
     pub agent: AgentConfig,
+    pub time: TimeConfig,
     #[serde(default)]
     pub keys: BTreeMap<String, Vec<String>>,
     #[serde(default)]
@@ -214,16 +218,25 @@ impl Config {
     /// Loads the user's file (if there is one) over the defaults, plus any
     /// theme files next to it.
     pub fn load(paths: &Paths) -> Result<Config> {
+        Config::load_text(paths, &Config::read_user(paths)?)
+    }
+
+    /// The user's file as it is on disk; empty when there is none.
+    pub fn read_user(paths: &Paths) -> Result<String> {
+        match std::fs::read_to_string(&paths.config_file) {
+            Ok(text) => Ok(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(e) => Err(Error::Config(format!("cannot read {}: {e}", paths.config_file.display()))),
+        }
+    }
+
+    /// Like [`Config::load`], with `user` standing in for the file's text.
+    pub fn load_text(paths: &Paths, user: &str) -> Result<Config> {
         let in_file = |e: Error| match e {
             Error::Config(m) => Error::Config(format!("{}: {m}", paths.config_file.display())),
             other => other,
         };
-        let user = match std::fs::read_to_string(&paths.config_file) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(Error::Config(format!("cannot read {}: {e}", paths.config_file.display()))),
-        };
-        let mut cfg = Config::parse(&user).map_err(in_file)?;
+        let mut cfg = Config::parse(user).map_err(in_file)?;
         if let Ok(entries) = std::fs::read_dir(paths.themes_dir()) {
             let mut files: Vec<PathBuf> =
                 entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "toml")).collect();
@@ -266,6 +279,7 @@ impl Config {
         if self.ui.refresh_ms < 100 {
             return bad("ui.refresh_ms must be at least 100".to_string());
         }
+        self.time.validate().map_err(Error::Config)?;
         crate::domain::naming::check_role(&self.agent.default_role).map_err(|e| Error::Config(e.to_string()))?;
         for (name, h) in &self.hosts {
             for (field, text) in [("bin", &h.bin), ("start", &h.start), ("attach", &h.attach)] {

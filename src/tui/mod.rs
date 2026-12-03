@@ -23,23 +23,55 @@ use crate::config::{icons, State};
 use crate::error::{Error, Result};
 use state::{Effect, Ui};
 
-/// Opens the terminal UI and runs it until the user quits.
-pub fn run(app: &App) -> Result<()> {
+/// Opens the terminal UI and runs it until the user quits. `notice` is
+/// shown first (a configuration that could not be loaded, say). When the
+/// configuration view saves a change, the configuration is loaded again and
+/// the UI rebuilt on it, so the change applies without a restart.
+pub fn run(app: &mut App, notice: Option<Error>) -> Result<()> {
     if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
         return Err(Error::Io(std::io::Error::other(
             "the terminal UI needs an interactive terminal; in scripts use the commands listed by `tms --help`",
         )));
     }
-    let remembered = State::load(&app.paths.state_file());
-    let (set, ask) = icons::choose(&app.cfg.ui.icons, remembered.icons.as_deref(), &|k| std::env::var(k).ok());
-    let mut ui = Ui::new(app, set, ask)?;
     let mut terminal = init();
-    let result = event_loop(&mut terminal, &mut ui);
+    let mut message: Option<Result<String>> = notice.map(Err);
+    let mut kept = None;
+    let result = loop {
+        let remembered = State::load(&app.paths.state_file());
+        let (set, ask) = icons::choose(&app.cfg.ui.icons, remembered.icons.as_deref(), &|k| std::env::var(k).ok());
+        let mut ui = match Ui::new(app, set, ask) {
+            Ok(ui) => ui,
+            Err(e) => break Err(e),
+        };
+        if let Some((view, row)) = kept {
+            ui.view = view;
+            ui.config_row = row;
+        }
+        match message.take() {
+            Some(Ok(text)) => ui.say(text),
+            Some(Err(e)) => ui.fail(e),
+            None => {}
+        }
+        match event_loop(&mut terminal, &mut ui) {
+            Ok(Some(saved)) => {
+                kept = Some((ui.view, ui.config_row));
+                drop(ui);
+                message = Some(crate::config::Config::load(&app.paths).map(|cfg| {
+                    app.cfg = cfg;
+                    saved
+                }));
+            }
+            Ok(None) => break Ok(()),
+            Err(e) => break Err(e),
+        }
+    };
     restore();
     result
 }
 
-fn event_loop(terminal: &mut DefaultTerminal, ui: &mut Ui) -> Result<()> {
+/// Runs until the user quits (`None`) or the configuration was saved
+/// (`Some` with the message to show after reloading it).
+fn event_loop(terminal: &mut DefaultTerminal, ui: &mut Ui) -> Result<Option<String>> {
     let interval = Duration::from_millis(ui.app.cfg.ui.refresh_ms.max(100));
     let mut last_tick = Instant::now();
     loop {
@@ -52,7 +84,8 @@ fn event_loop(terminal: &mut DefaultTerminal, ui: &mut Ui) -> Result<()> {
                 _ => None,
             };
             match effect {
-                Some(Effect::Quit) => return Ok(()),
+                Some(Effect::Quit) => return Ok(None),
+                Some(Effect::Reload(saved)) => return Ok(Some(saved)),
                 Some(effect) => perform(terminal, ui, effect)?,
                 None => {}
             }
@@ -88,7 +121,7 @@ fn outside<T>(terminal: &mut DefaultTerminal, work: impl FnOnce() -> T) -> Resul
 
 fn perform(terminal: &mut DefaultTerminal, ui: &mut Ui, effect: Effect) -> Result<()> {
     match effect {
-        Effect::Quit => {}
+        Effect::Quit | Effect::Reload(_) => {}
         Effect::Attach(command) => {
             let status = outside(terminal, || Command::new("sh").arg("-c").arg(&command).status())?;
             match status {

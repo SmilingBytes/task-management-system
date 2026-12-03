@@ -149,15 +149,15 @@ impl<'a> Launcher<'a> {
         task: &Task,
         session: &Session,
         start_prompt: Option<&str>,
+        extra: &str,
     ) -> Result<Launched> {
         let resume = start_prompt.is_none();
         let brief_file = self.write_brief(task, &session.name)?;
         let key = task.key();
+        let project = self.ctx.store.project(task.project_id)?;
+        let known = self.prompt_vars(task, &project, session, &brief_file);
         let mut prompt = match start_prompt {
-            Some(template) => {
-                let project = self.ctx.store.project(task.project_id)?;
-                fill_text(template, &self.prompt_vars(task, &project, session, &brief_file))?
-            }
+            Some(template) => fill_text(template, &known)?,
             None => format!(
                 "You are resuming work on task {key} as agent {name}. Run `tms brief {key}` to see the current state and any review feedback, run `tms agent claim {key}` to take the task again, then continue. Report progress with the tms CLI as described in the brief.",
                 name = session.name
@@ -167,6 +167,9 @@ impl<'a> Launcher<'a> {
             prompt.push_str(&format!(
                 "\n\n## Review feedback to address\n\nThe reviewer sent the work back. Start by addressing this feedback, then submit again:\n\n{feedback}\n"
             ));
+        }
+        if !extra.trim().is_empty() {
+            prompt.push_str(&format!("\n\n{}", fill_text(extra, &known)?));
         }
         let vars = BTreeMap::from([
             ("model", session.model.clone().unwrap_or_default()),
@@ -211,6 +214,14 @@ impl<'a> Launcher<'a> {
         })
     }
 
+    /// Every agent on the task as `@session-name`, for `{agents}`.
+    fn team(&self, task: TaskId) -> String {
+        let sessions = self.ctx.store.sessions_for(task).unwrap_or_default();
+        let names: Vec<String> =
+            sessions.iter().filter(|s| s.state.is_engaged()).map(|s| format!("@{}", s.name)).collect();
+        names.join(", ")
+    }
+
     /// What a starting prompt can mention about the agent and its task.
     fn prompt_vars(
         &self,
@@ -230,6 +241,7 @@ impl<'a> Launcher<'a> {
             ("workdir", session.workdir.clone().unwrap_or_default()),
             ("role", session.role.clone()),
             ("stack", session.stack.as_str().to_string()),
+            ("agents", self.team(task.id)),
         ])
     }
 
@@ -283,8 +295,9 @@ impl<'a> Launcher<'a> {
             Ok(())
         })?;
 
-        let mut started: Vec<Launched> = Vec::new();
-        for (spec, prompt) in req.agents.iter().zip(prompts) {
+        // Register every session first so each prompt's {agents} names the whole team.
+        let mut sessions = Vec::new();
+        for spec in &req.agents {
             let info = LaunchInfo {
                 host: Some(host_name.clone()),
                 runner: Some(runner_name.clone()),
@@ -297,11 +310,24 @@ impl<'a> Launcher<'a> {
                 stack: Some(spec.stack),
                 model: spec.model.clone(),
             };
-            let session = agents::register_launch(ctx, actor, task.id, claim, info)?;
-            match self.spawn(host, runner, &task, &session, Some(prompt)) {
+            match agents::register_launch(ctx, actor, task.id, claim, info) {
+                Ok(session) => sessions.push(session),
+                Err(e) => {
+                    for s in &sessions {
+                        let _ = agents::launch_failed(ctx, &s.name);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        let mut started: Vec<Launched> = Vec::new();
+        for (i, ((session, prompt), spec)) in sessions.iter().zip(prompts).zip(&req.agents).enumerate() {
+            match self.spawn(host, runner, &task, session, Some(prompt), spec.extra.as_deref().unwrap_or("")) {
                 Ok(l) => started.push(l),
                 Err(e) => {
-                    let _ = agents::launch_failed(ctx, &session.name);
+                    for s in &sessions[i..] {
+                        let _ = agents::launch_failed(ctx, &s.name);
+                    }
                     let done: Vec<&str> = started.iter().map(|l| l.session.name.as_str()).collect();
                     let note = if done.is_empty() {
                         String::new()
@@ -323,7 +349,14 @@ impl<'a> Launcher<'a> {
 
     /// Restarts stopped, released or stale sessions with their saved host,
     /// runner and conversation. With no names, resumes every resumable one.
-    pub fn resume(&self, actor: &str, task_id: TaskId, names: &[String]) -> Result<Vec<Launched>> {
+    /// `extra` holds text typed for one agent, by session name, added after its prompt.
+    pub fn resume(
+        &self,
+        actor: &str,
+        task_id: TaskId,
+        names: &[String],
+        extra: &BTreeMap<String, String>,
+    ) -> Result<Vec<Launched>> {
         let ctx = self.ctx;
         let task = ctx.store.task(task_id)?;
         task.check_claimable()?;
@@ -354,7 +387,10 @@ impl<'a> Launcher<'a> {
                 task.key()
             )));
         }
-        targets.iter().map(|old| self.relaunch(actor, &task, old, false)).collect()
+        targets
+            .iter()
+            .map(|old| self.relaunch(actor, &task, old, false, extra.get(&old.name).map_or("", String::as_str)))
+            .collect()
     }
 
     /// The host and runner a session ran with, falling back to the task's
@@ -367,7 +403,7 @@ impl<'a> Launcher<'a> {
 
     /// Starts a stopped session again under its own name. It keeps its
     /// conversation when the runner can resume it, unless `fresh`.
-    fn relaunch(&self, actor: &str, task: &Task, old: &Session, fresh: bool) -> Result<Launched> {
+    fn relaunch(&self, actor: &str, task: &Task, old: &Session, fresh: bool, extra: &str) -> Result<Launched> {
         let ctx = self.ctx;
         let (host_name, runner_name) = self.host_runner_of(task, old);
         let host = self.require_host(&host_name)?;
@@ -392,7 +428,7 @@ impl<'a> Launcher<'a> {
         let session = agents::register_launch(ctx, actor, task.id, claim, info)?;
         // A fresh conversation is a new agent: it gets the default starting prompt.
         let start = if keep { None } else { Some(self.cfg.prompt(&self.cfg.agent.default_prompt)?) };
-        self.spawn(host, runner, task, &session, start).inspect_err(|_| {
+        self.spawn(host, runner, task, &session, start, extra).inspect_err(|_| {
             let _ = agents::stop(ctx, "system", &session.name, "failed to resume");
         })
     }
@@ -447,7 +483,7 @@ impl<'a> Launcher<'a> {
             agents::stop(self.ctx, actor, &old.name, "restarted with review feedback")?;
         }
         let old = self.ctx.store.session(&old.name)?;
-        let l = self.relaunch(actor, task, &old, target.action == FeedbackAction::Restart)?;
+        let l = self.relaunch(actor, task, &old, target.action == FeedbackAction::Restart, "")?;
         let verb = if target.action == FeedbackAction::Restart { "restarted" } else { "resumed" };
         Ok(format!("{verb} {}", l.session.name))
     }
@@ -983,6 +1019,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn prompts_name_the_whole_team_and_tagged_agents() {
+        let mut f = fixture(&["tmux", "claude"]);
+        f.cfg.prompts.insert("team".into(), "I am {session}. Team: {agents}. Ask {@dev-fe} about the UI.".into());
+        let t = f.task(Stack::FullStack);
+        let mut agents = vec![AgentSpec::parse("dev:be").unwrap(), AgentSpec::parse("dev:fe").unwrap()];
+        agents[1].extra = Some("Show {@dev-be} the UI first.".into());
+        f.with(|l| l.start(ME, StartRequest { task: t.id, agents, prompt: Some("team".into()), ..Default::default() }))
+            .unwrap();
+        let lines: Vec<String> = f.shell.lines().into_iter().filter(|l| l.contains("new-session")).collect();
+        assert_eq!(lines.len(), 2);
+        let (be, fe) = ("dev@feat/t-1-coupon-codes-be", "dev@feat/t-1-coupon-codes-fe");
+        for line in &lines {
+            // The first agent's prompt already names the second one.
+            assert!(line.contains(&format!("Team: @{be}, @{fe}.")), "{line}");
+            assert!(line.contains(&format!("Ask @{fe} about the UI.")), "{line}");
+        }
+        assert!(
+            !lines[0].contains("UI first") && lines[1].contains(&format!("Show @{be} the UI first.")),
+            "{lines:#?}"
+        );
+    }
+
+    #[test]
     fn several_agents_open_side_by_side_in_one_view() {
         let f = fixture(&["tmux", "claude"]);
         let t = f.task(Stack::FullStack);
@@ -1195,14 +1254,14 @@ pub(crate) mod tests {
         let l = f.start(t.id, &["dev:be:opus", "dev:fe"]).unwrap();
         let (be, fe) = (l[0].session.clone(), l[1].session.clone());
 
-        let nothing = f.with(|l| l.resume(ME, t.id, &[])).unwrap_err();
+        let nothing = f.with(|l| l.resume(ME, t.id, &[], &BTreeMap::new())).unwrap_err();
         assert!(nothing.to_string().contains("no stopped or stale agent to resume"));
-        let running = f.with(|l| l.resume(ME, t.id, std::slice::from_ref(&be.name))).unwrap_err();
+        let running = f.with(|l| l.resume(ME, t.id, std::slice::from_ref(&be.name), &BTreeMap::new())).unwrap_err();
         assert!(running.to_string().contains("cannot be resumed"), "{running}");
 
         f.with(|l| l.stop(ME, &be.name, "")).unwrap();
         assert_eq!(f.with(|l| l.resumable(t.id)).unwrap().len(), 1);
-        let resumed = f.with(|l| l.resume(ME, t.id, &[])).unwrap();
+        let resumed = f.with(|l| l.resume(ME, t.id, &[], &BTreeMap::new())).unwrap();
         assert_eq!(resumed.len(), 1);
         let s = &resumed[0].session;
         assert_eq!(
@@ -1217,16 +1276,19 @@ pub(crate) mod tests {
 
         // A stale session whose terminal is still there must be attached to, not doubled.
         f.w.clock.advance(chrono::Duration::seconds(120));
-        let still = f.with(|l| l.resume(ME, t.id, std::slice::from_ref(&fe.name))).unwrap_err();
+        let still = f.with(|l| l.resume(ME, t.id, std::slice::from_ref(&fe.name), &BTreeMap::new())).unwrap_err();
         assert!(still.to_string().contains("is still running in tmux; attach to it instead"), "{still}");
         // Once the terminal is gone the stale session resumes.
         f.shell.sessions.borrow_mut().remove(&fe.name);
-        assert_eq!(f.with(|l| l.resume(ME, t.id, std::slice::from_ref(&fe.name))).unwrap()[0].session.name, fe.name);
+        assert_eq!(
+            f.with(|l| l.resume(ME, t.id, std::slice::from_ref(&fe.name), &BTreeMap::new())).unwrap()[0].session.name,
+            fe.name
+        );
 
-        assert_eq!(f.with(|l| l.resume(ME, t.id, &["ghost".into()])).unwrap_err().exit_code(), 3);
-        assert_eq!(f.with(|l| l.resume(ME, 99, &[])).unwrap_err().exit_code(), 3);
+        assert_eq!(f.with(|l| l.resume(ME, t.id, &["ghost".into()], &BTreeMap::new())).unwrap_err().exit_code(), 3);
+        assert_eq!(f.with(|l| l.resume(ME, 99, &[], &BTreeMap::new())).unwrap_err().exit_code(), 3);
         let other = f.task(Stack::Backend);
-        let foreign = f.with(|l| l.resume(ME, other.id, std::slice::from_ref(&be.name))).unwrap_err();
+        let foreign = f.with(|l| l.resume(ME, other.id, std::slice::from_ref(&be.name), &BTreeMap::new())).unwrap_err();
         assert!(foreign.to_string().contains("does not belong to T-2"));
     }
 
@@ -1238,10 +1300,10 @@ pub(crate) mod tests {
         let first = f.start(t.id, &["dev:be"]).unwrap().remove(0).session;
         f.with(|l| l.stop(ME, &first.name, "")).unwrap();
         *f.shell.fail_start.borrow_mut() = Some("coupon".into());
-        assert!(f.with(|l| l.resume(ME, t.id, &[])).is_err());
+        assert!(f.with(|l| l.resume(ME, t.id, &[], &BTreeMap::new())).is_err());
         assert_eq!(f.w.store.session(&first.name).unwrap().note.as_deref(), Some("failed to resume"));
         *f.shell.fail_start.borrow_mut() = None;
-        let again = f.with(|l| l.resume(ME, t.id, &[])).unwrap().remove(0).session;
+        let again = f.with(|l| l.resume(ME, t.id, &[], &BTreeMap::new())).unwrap().remove(0).session;
         assert_ne!(again.conversation, first.conversation);
         let line = f.shell.lines().into_iter().rev().find(|l| l.contains("new-session")).unwrap();
         assert!(line.contains("--session-id") && line.contains("Read your brief at"), "{line}");
@@ -1366,7 +1428,7 @@ pub(crate) mod tests {
 
         // A plain resume later still carries the open feedback.
         f.with(|l| l.stop(ME, &be.name, "")).unwrap();
-        f.with(|l| l.resume(ME, t.id, &[])).unwrap();
+        f.with(|l| l.resume(ME, t.id, &[], &BTreeMap::new())).unwrap();
         let line = f.shell.lines().into_iter().rev().find(|l| l.contains("new-session")).unwrap();
         assert!(line.contains("Expired codes still apply"), "{line}");
     }
@@ -1438,13 +1500,13 @@ pub(crate) mod tests {
         old.progress = 100;
         f.w.store.update_session(&old).unwrap();
         f.shell.end_all();
-        let s = f.with(|l| l.resume(ME, t.id, &[])).unwrap().remove(0).session;
+        let s = f.with(|l| l.resume(ME, t.id, &[], &BTreeMap::new())).unwrap().remove(0).session;
         assert_eq!((s.state, s.progress), (SessionState::Starting, 0));
         // Partial progress of a paused agent is kept.
         agents::claim(&f.w.ctx(), t.id, ClaimRequest { name: Some(be.name.clone()), ..Default::default() }).unwrap();
         agents::progress(&f.w.ctx(), &be.name, 60, None).unwrap();
         f.with(|l| l.stop(ME, &be.name, "")).unwrap();
-        assert_eq!(f.with(|l| l.resume(ME, t.id, &[])).unwrap()[0].session.progress, 60);
+        assert_eq!(f.with(|l| l.resume(ME, t.id, &[], &BTreeMap::new())).unwrap()[0].session.progress, 60);
     }
 
     #[test]
@@ -1525,7 +1587,7 @@ pub(crate) mod tests {
         review::request_changes(&f.w.ctx(), ME, t.id, "One").unwrap();
         assert_eq!(f.with(|l| l.open_feedback(t.id)).unwrap().as_deref(), Some("One"));
         f.shell.sessions.borrow_mut().clear();
-        f.with(|l| l.resume(ME, t.id, &[])).unwrap();
+        f.with(|l| l.resume(ME, t.id, &[], &BTreeMap::new())).unwrap();
         f.w.clock.advance(chrono::Duration::seconds(5));
         f.submit_all(t.id);
         assert_eq!(f.with(|l| l.open_feedback(t.id)).unwrap(), None, "addressed by the new submit");
