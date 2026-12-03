@@ -56,6 +56,7 @@ actions! {
     ViewReview => ("view-review", "Views", ["3"], "Review queue"),
     ViewAgents => ("view-agents", "Views", ["4"], "Agents"),
     ViewProjects => ("view-projects", "Views", ["5"], "Projects"),
+    ViewConfig => ("view-config", "Views", ["6"], "Configuration: settings, templates, date and time"),
     ToggleView => ("toggle-view", "Views", ["v"], "Switch between board and list"),
     PickProject => ("pick-project", "Views", ["p"], "Filter by project"),
     Search => ("search", "Views", ["/"], "Search tasks (agents in the agents view)"),

@@ -145,9 +145,23 @@ pub enum Command {
         /// Print the built-in defaults, with comments
         #[arg(long)]
         default: bool,
+        #[command(subcommand)]
+        action: Option<ConfigCmd>,
     },
     /// Print shell completions
     Completions { shell: CompletionShell },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigCmd {
+    /// Print one setting, such as time.timezone or prompts.default
+    Get { key: String },
+    /// Change one setting or starting prompt template in the configuration
+    /// file; the result is checked before it is saved
+    #[command(
+        after_help = "Examples:\n  tms config set time.timezone Europe/Berlin\n  tms config set time.time_format 12h\n  tms config set time.date_format %d/%m/%Y\n  tms config set prompts.hotfix \"$(cat hotfix.md)\""
+    )]
+    Set { key: String, value: String },
 }
 
 #[derive(Debug, Subcommand)]

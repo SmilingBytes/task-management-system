@@ -119,6 +119,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
             View::Review => p.review(f, body),
             View::Agents => p.agents(f, body),
             View::Projects => p.projects(f, body),
+            View::Config => p.config(f, body),
         },
     }
     p.footer(f, foot);
@@ -444,6 +445,7 @@ impl Painter<'_, '_> {
             View::Projects => {
                 &[(New, "new"), (Edit, "edit"), (Open, "open board"), (Archive, "archive"), (Help, "help")]
             }
+            View::Config => &[(Edit, "edit"), (New, "new template"), (Help, "help")],
         }));
         list
     }
@@ -505,6 +507,10 @@ impl Painter<'_, '_> {
                 Some(Span::styled(text, Style::new().fg(t.muted)))
             }
             View::Projects => None,
+            View::Config => ui
+                .config_rows()
+                .get(ui.config_row)
+                .map(|r| Span::styled(format!("{} ", r.about), Style::new().fg(t.muted))),
         }
     }
 
@@ -1267,6 +1273,37 @@ impl Painter<'_, '_> {
             &widths,
             rows,
             ui.project_row,
+        );
+    }
+
+    fn config(&self, f: &mut Frame, area: Rect) {
+        let ui = self.ui;
+        let t = &ui.theme;
+        let defaults = crate::config::Config::defaults();
+        let rows = ui.config_rows();
+        let count = rows.len();
+        let table_rows = rows
+            .into_iter()
+            .map(|r| {
+                // Settings the user changed stand out from the defaults.
+                let changed = defaults.get(&r.key).is_none_or(|d| d != r.value);
+                let value = Style::new().fg(if changed { t.accent } else { t.text });
+                Row::new(vec![
+                    Cell::from(Span::styled(r.key, Style::new().fg(t.blue))),
+                    Cell::from(Span::styled(r.value, value)),
+                    Cell::from(Span::styled(r.about, Style::new().fg(t.muted))),
+                ])
+            })
+            .collect();
+        use Constraint::{Length, Min, Percentage};
+        self.table(
+            f,
+            area,
+            &format!("Configuration · {count}"),
+            &["SETTING", "VALUE", "ABOUT"],
+            &[Length(24), Percentage(30), Min(10)],
+            table_rows,
+            ui.config_row,
         );
     }
 

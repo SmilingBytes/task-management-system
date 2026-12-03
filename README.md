@@ -147,7 +147,7 @@ Run `tms` to open the board.
 
 | Keys | Action |
 |---|---|
-| `1`–`5` | Board, list, review, agents, projects |
+| `1`–`6` | Board, list, review, agents, projects, configuration |
 | `h j k l`, `g g`, `G` | Move |
 | `enter`, `esc` | Open, back |
 | `n`, `e`, `d d` | New, edit, archive |
@@ -175,7 +175,7 @@ tms task     add | edit | list | show | move | block | archive | criterion | not
 tms run | resume | attach | stop | agents | hosts | prompts
 tms diff | approve | reject | feedback | audit | usage | brief
 tms agent    next | claim | progress | log | decide | criterion | evidence | usage | submit | release
-tms config [--default | --keys | --icons]
+tms config [--default | --keys | --icons] | get <key> | set <key> <value>
 ```
 
 - Add `--json` to any command that reports data.
@@ -274,6 +274,21 @@ Read {brief}, run `tms agent claim {task}`, keep commits small and explain each 
 - **Defaults:** `tms config --default` prints every setting with comments.
 - **Merged result:** `tms config` prints what TMS actually uses.
 - **Full example:** [`config.example.toml`](config.example.toml).
+- **In the TUI:** press `6` for the Configuration view. `enter` edits a setting, a starting prompt template or the whole file (`ctrl-e` opens `$EDITOR`); `n` adds a template. Changes are checked before they are saved and apply at once.
+- **From the shell:** `tms config set time.timezone Europe/Berlin`, `tms config get time.timezone`. Templates: `tms config set prompts.<name> "..."`.
+- **Edits keep your file's comments and layout.** A value that does not validate is refused and nothing is written.
+- **A broken file:** commands stop with the reason (exit 2); the TUI opens on the defaults and says why, so you can fix it there. `tms config set` works on a broken file too.
+
+### Date and time
+
+Times are stored in UTC. The `[time]` table only changes how they are shown, everywhere: board, list, task detail, agents, `tms task show`, `tms audit`.
+
+```toml
+[time]
+date_format = "%d/%m/%Y"     # strftime: %Y-%m-%d (default), %m/%d/%Y, %d %b %Y
+time_format = "12h"          # 24h (default) | 12h
+timezone = "Europe/Berlin"   # any IANA zone; daylight saving is followed. Default UTC
+```
 
 ### Example
 

@@ -28,7 +28,7 @@ use crate::services::tasks::{TaskInput, TaskPatch};
 use crate::services::{agents, brief, human_actor, projects, review, tasks, usage, Ctx};
 use crate::tui::action::Action;
 use crate::tui::keymap::Keymap;
-use args::{AgentCmd, Cli, Command, CriterionCmd, ProjectCmd, RunArgs, TaskCmd, TaskFields};
+use args::{AgentCmd, Cli, Command, ConfigCmd, CriterionCmd, ProjectCmd, RunArgs, TaskCmd, TaskFields};
 
 /// Longest captured command output kept as evidence, in bytes.
 const EVIDENCE_OUTPUT_LIMIT: usize = 16_000;
@@ -323,7 +323,13 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
             p.emit(&json!({ "brief": text }), |_| text.clone())?;
         }
         Command::Agent(cmd) => agent(cmd, app, &ctx, &mut p)?,
-        Command::PrintConfig { keys, icons: show_icons, default } => {
+        Command::PrintConfig { action: Some(ConfigCmd::Get { key }), .. } => {
+            let value = app.cfg.get(&key).ok_or_else(|| Error::Invalid(format!("{key} is not a setting")))?;
+            p.emit(&value, |v| v.clone())?;
+        }
+        // Set runs before the configuration is loaded, see `bootstrap`.
+        Command::PrintConfig { action: Some(ConfigCmd::Set { .. }), .. } => {}
+        Command::PrintConfig { keys, icons: show_icons, default, action: None } => {
             let text = if default {
                 crate::config::DEFAULT_TOML.to_string()
             } else if keys {
@@ -697,14 +703,31 @@ fn bootstrap(cli: Cli) -> Result<()> {
             write!(stdout.lock(), "{}", crate::config::DEFAULT_TOML)?;
             return Ok(());
         }
+        // Works on a file that does not load, so a bad value can be fixed.
+        Some(Command::PrintConfig { action: Some(ConfigCmd::Set { key, value }), .. }) => {
+            crate::config::edit::set(&paths, key, value)?;
+            if !cli.json {
+                writeln!(stdout.lock(), "Saved {key} in {}", paths.config_file.display())?;
+            }
+            return Ok(());
+        }
         _ => {}
     }
-    let cfg = Config::load(&paths)?;
+    // The TUI still opens on a broken file: on the defaults, saying why, so
+    // the file can be fixed from its configuration view.
+    let (cfg, notice) = match Config::load(&paths) {
+        Ok(cfg) => (cfg, None),
+        Err(Error::Config(e)) if matches!(cli.command, None | Some(Command::Tui)) => {
+            let text = format!("{e}\n\ntms is using its built-in defaults. Fix the file in the Config view (6).");
+            (Config::defaults(), Some(Error::Config(text)))
+        }
+        Err(e) => return Err(e),
+    };
     let store = Store::open(&paths.db_file)?;
     let clock = crate::ports::SystemClock;
     let shell = crate::infra::shell::SystemShell;
     let git = crate::infra::git::GitCli;
-    let app = App {
+    let mut app = App {
         paths,
         cfg,
         store,
@@ -722,7 +745,7 @@ fn bootstrap(cli: Cli) -> Result<()> {
     };
     match outcome {
         Outcome::Done => Ok(()),
-        Outcome::Tui => crate::tui::run(&app),
+        Outcome::Tui => crate::tui::run(&mut app, notice),
         Outcome::Exec(command) => exec(&command),
     }
 }

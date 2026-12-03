@@ -603,6 +603,28 @@ fn configuration_commands_and_errors() {
     assert!(env.fails(&["project", "list"], 2).contains("fly"));
     // The defaults can still be printed to repair a broken file.
     env.ok(&["config", "--default"]);
+    // ... and a setting can still be set, which repairs this one.
+    std::fs::write(env.path("config.toml"), "# mine\n[ui]\ntheme = \"nope\"\n").unwrap();
+    assert!(env.ok(&["config", "set", "ui.theme", "gruvbox-dark"]).contains("Saved ui.theme"));
+    assert_eq!(env.ok(&["config", "get", "ui.theme"]), "gruvbox-dark\n");
+    assert!(std::fs::read_to_string(env.path("config.toml")).unwrap().starts_with("# mine\n"));
+
+    // Date and time settings are checked and then used for every timestamp.
+    let err = env.fails(&["config", "set", "time.timezone", "Mars/Base"], 2);
+    assert!(err.contains("not an IANA timezone"), "{err}");
+    env.ok(&["config", "set", "time.timezone", "Asia/Dhaka"]);
+    env.ok(&["config", "set", "time.time_format", "12h"]);
+    env.ok(&["config", "set", "time.date_format", "%d %b %Y"]);
+    assert_eq!(env.json(&["config", "get", "time.timezone"]), "Asia/Dhaka");
+    env.ok(&["project", "add", "shop"]);
+    env.ok(&["task", "add", "--project", "shop", "A task"]);
+    let shown = env.ok(&["task", "show", "T-1"]);
+    assert!(shown.contains(" AM +06") || shown.contains(" PM +06"), "{shown}");
+    assert!(env.ok(&["audit", "T-1"]).contains("WHEN (Asia/Dhaka)"));
+    env.ok(&["config", "set", "prompts.hotfix", "Fix {task} fast"]);
+    assert_eq!(env.ok(&["config", "get", "prompts.hotfix"]), "Fix {task} fast\n");
+    assert!(env.fails(&["config", "set", "hosts.tmux", "x"], 2).contains("cannot be set here"));
+    std::fs::write(env.path("config.toml"), "[keys]\nfly = [\"f\"]\n").unwrap();
 
     let err = env.fails(&["--config", "missing.toml", "project", "list"], 2);
     assert!(err.contains("missing.toml does not exist"), "{err}");

@@ -210,6 +210,9 @@ fn gallery() {
     show(&mut ui, "3", "review");
     show(&mut ui, "4", "agents");
     show(&mut ui, "5", "projects");
+    show(&mut ui, "6", "config");
+    show(&mut ui, "enter", "config: edit a setting");
+    show(&mut ui, "esc", "back from the setting");
     show(&mut ui, "3 enter", "detail overview");
     show(&mut ui, "l", "detail activity");
     show(&mut ui, "l", "detail logs");
@@ -1724,4 +1727,105 @@ fn back_and_the_logo_lead_home() {
     assert!(ui.detail.is_some());
     click(&mut ui, "TMS");
     assert!((ui.detail.is_none(), ui.view) == (true, View::Board), "the logo goes home");
+}
+
+fn config_row(ui: &mut Ui, key: &str) {
+    ui.config_row = ui.config_rows().iter().position(|r| r.key == key).unwrap();
+}
+
+#[test]
+fn config_view_validates_and_saves_settings_and_templates() {
+    let mut fx = Fx::seeded();
+    let file = fx.app.paths.config_file.clone();
+    {
+        let mut ui = fx.ui();
+        press(&mut ui, "6");
+        assert_eq!(ui.view, View::Config);
+        let s = screen(&ui);
+        for part in [
+            " Config ",
+            "Configuration",
+            "time.timezone",
+            "UTC",
+            "prompts.bugfix",
+            "config.toml",
+            "now 2026-01-01 00:00",
+        ] {
+            assert!(s.contains(part), "config view lacks {part:?}:\n{s}");
+        }
+
+        // A free-text setting: a bad value is explained and nothing is written.
+        config_row(&mut ui, "time.timezone");
+        press(&mut ui, "enter ctrl-u");
+        type_text(&mut ui, "Mars/Base");
+        assert_eq!(press(&mut ui, "enter"), None);
+        assert!(form_error(&ui).contains("not an IANA timezone"), "{}", form_error(&ui));
+        assert!(!file.exists());
+        press(&mut ui, "ctrl-u");
+        type_text(&mut ui, "Asia/Tokyo");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved time.timezone".into())));
+        assert!(ui.dialog.is_none());
+
+        // A choice cycles through its options.
+        config_row(&mut ui, "time.time_format");
+        press(&mut ui, "e space");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved time.time_format".into())));
+
+        // A new template, then an edit of it.
+        press(&mut ui, "n");
+        assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::Template(None), .. })));
+        type_text(&mut ui, "bugfix");
+        press(&mut ui, "enter");
+        assert!(form_error(&ui).contains("taken"), "{}", form_error(&ui));
+        press(&mut ui, "ctrl-u");
+        type_text(&mut ui, "hotfix");
+        press(&mut ui, "tab");
+        ui.editor_done("Hotfix {task} on {branch}.\n");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Created template hotfix".into())));
+    }
+    // What the terminal loop does on Reload: load the file again.
+    fx.app.cfg = Config::load(&fx.app.paths).unwrap();
+    assert_eq!(fx.app.cfg.time.timezone, "Asia/Tokyo");
+    assert_eq!(fx.app.cfg.time.time_format, "12h");
+    assert_eq!(fx.app.cfg.prompt("hotfix").unwrap(), "Hotfix {task} on {branch}.");
+    {
+        let mut ui = fx.ui();
+        press(&mut ui, "6");
+        config_row(&mut ui, "prompts.hotfix");
+        assert!(screen(&ui).contains("now 2026-01-01 9:00 AM"), "{}", screen(&ui));
+        press(&mut ui, "enter");
+        ui.editor_done("Hotfix {task} quickly");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved template hotfix".into())));
+        // The whole file: a broken edit is refused.
+        config_row(&mut ui, "config.toml");
+        press(&mut ui, "enter");
+        ui.editor_done("[ui\n");
+        press(&mut ui, "enter");
+        assert!(form_error(&ui).contains("config.toml"), "{}", form_error(&ui));
+        press(&mut ui, "esc");
+        // The new template is offered when starting agents.
+        press(&mut ui, "1 s");
+        let Some(Dialog::Form { form, .. }) = &ui.dialog else { panic!("expected the start dialog") };
+        let prompt = form.fields.iter().find(|f| f.key.starts_with("prompt.")).unwrap();
+        assert!(
+            matches!(&prompt.kind, super::form::FieldKind::Choice { options, .. } if options.iter().any(|(v, _)| v == "hotfix")),
+            "{prompt:?}"
+        );
+    }
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("timezone = \"Asia/Tokyo\"") && text.contains("Hotfix {task} quickly"), "{text}");
+}
+
+#[test]
+fn timestamps_follow_the_configured_zone_and_format() {
+    let mut fx = Fx::seeded();
+    fx.clock.advance(chrono::Duration::days(2));
+    fx.app.cfg.time.timezone = "America/New_York".into();
+    fx.app.cfg.time.date_format = "%d/%m/%Y".into();
+    fx.app.cfg.time.time_format = "12h".into();
+    let mut ui = fx.ui();
+    press(&mut ui, "2 enter");
+    // Created at 2026-01-01 00:00 UTC: the evening before in New York.
+    let s = screen(&ui);
+    assert!(s.contains("31/12/2025 7:00 PM"), "{s}");
 }

@@ -13,9 +13,10 @@ use super::action::Action;
 use super::form::{Field, Form, FormEvent, TextInput};
 use super::keymap::{seq_to_string, Key, Keymap, Lookup};
 use crate::cli::{render, App};
+use crate::config::edit::{self as config_edit, SETTINGS};
 use crate::config::icons::{IconSet, Icons};
 use crate::config::theme::Theme;
-use crate::config::State as Remembered;
+use crate::config::{Config, State as Remembered};
 use crate::domain::project::{parse_meta, parse_worktrunk, worktrunk_label};
 use crate::domain::task::format_id;
 use crate::domain::AgentStatus;
@@ -66,7 +67,7 @@ macro_rules! str_enum_local {
 }
 
 str_enum_local! {
-    View { Board => "Board", List => "List", Review => "Review", Agents => "Agents", Projects => "Projects" }
+    View { Board => "Board", List => "List", Review => "Review", Agents => "Agents", Projects => "Projects", Config => "Config" }
 }
 str_enum_local! {
     Tab { Overview => "Overview", Activity => "Activity", Logs => "Logs", Evidence => "Evidence", Notes => "Notes" }
@@ -113,6 +114,8 @@ pub enum Effect {
     Copy(String),
     /// Edit this text in `$EDITOR`; the result goes to [`Ui::editor_done`].
     Editor(String),
+    /// The configuration file changed: load it again and say this.
+    Reload(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +133,12 @@ pub enum FormPurpose {
     Note(TaskId),
     Search,
     AgentSearch,
+    /// One of the settings in `config::edit::SETTINGS`.
+    Setting(String),
+    /// A starting prompt template: a new one, or the named one.
+    Template(Option<String>),
+    /// The whole configuration file.
+    ConfigFile,
 }
 
 /// How the agents view groups its rows.
@@ -266,6 +275,22 @@ pub struct Preview {
     pub diffs: Vec<RepoDiff>,
 }
 
+/// Key of the configuration view's row for the whole file.
+pub const CONFIG_FILE_ROW: &str = "config.toml";
+
+/// One row of the configuration view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigRow {
+    pub key: String,
+    pub value: String,
+    pub about: String,
+}
+
+fn template_hint() -> String {
+    let vars: Vec<String> = crate::services::template::PROMPT_VARS.iter().map(|v| format!("{{{v}}}")).collect();
+    format!("ctrl-e opens your editor · placeholders: {}", vars.join(" "))
+}
+
 /// How far a task in review is checked: criteria met of total, evidence
 /// attached and evidence that failed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -322,6 +347,7 @@ pub struct Ui<'a> {
     pub agent_group: AgentGroup,
     pub agent_marks: BTreeSet<String>,
     pub project_row: usize,
+    pub config_row: usize,
     pub detail: Option<Detail>,
     pub dialog: Option<Dialog>,
     pub pending: Vec<Key>,
@@ -380,6 +406,7 @@ impl<'a> Ui<'a> {
             agent_group: AgentGroup::None,
             agent_marks: BTreeSet::new(),
             project_row: 0,
+            config_row: 0,
             detail: None,
             dialog: None,
             pending: Vec::new(),
@@ -659,7 +686,7 @@ impl<'a> Ui<'a> {
             View::List => self.list_tasks().get(self.list_row).map(|t| t.id),
             View::Review => self.review_tasks().get(self.review_row).map(|t| t.id),
             View::Agents => self.agent_rows().get(self.agent_row).map(|s| s.task_id),
-            View::Projects => None,
+            View::Projects | View::Config => None,
         }
     }
 
@@ -681,13 +708,13 @@ impl<'a> Ui<'a> {
         self.toast = Some(Toast { text: text.into(), error: false, ticks: TOAST_TICKS });
     }
 
-    fn say_error(&mut self, text: impl Into<String>) {
+    pub(crate) fn say_error(&mut self, text: impl Into<String>) {
         self.toast = Some(Toast { text: text.into(), error: true, ticks: TOAST_TICKS * 2 });
     }
 
     /// Reports a failed action: short messages as a toast, long ones (such as
     /// install instructions) in a window that stays until dismissed.
-    fn fail(&mut self, e: Error) {
+    pub(crate) fn fail(&mut self, e: Error) {
         let text = e.to_string();
         if text.chars().count() > 70 || text.contains('\n') || matches!(e, Error::MissingTool(_)) {
             self.dialog = Some(Dialog::Text(TextView {
@@ -856,6 +883,7 @@ impl<'a> Ui<'a> {
                     View::Review => &mut self.review_row,
                     View::Agents => &mut self.agent_row,
                     View::Projects => &mut self.project_row,
+                    View::Config => &mut self.config_row,
                 };
                 let again = *row == r;
                 *row = r;
@@ -1015,6 +1043,7 @@ impl<'a> Ui<'a> {
             ViewReview => self.show(View::Review),
             ViewAgents => self.show(View::Agents),
             ViewProjects => self.show(View::Projects),
+            ViewConfig => self.show(View::Config),
             ToggleView => self.show(if self.view == View::Board { View::List } else { View::Board }),
             PickProject => {
                 let mut items = vec![PickItem::new("All projects", "", "")];
@@ -1360,6 +1389,7 @@ impl<'a> Ui<'a> {
             View::Review => self.review_tasks().len(),
             View::Agents => self.agent_rows().len(),
             View::Projects => self.data.projects.len(),
+            View::Config => self.config_rows().len(),
         };
         let row = match self.view {
             View::Board => &mut self.rows[self.column],
@@ -1367,6 +1397,7 @@ impl<'a> Ui<'a> {
             View::Review => &mut self.review_row,
             View::Agents => &mut self.agent_row,
             View::Projects => &mut self.project_row,
+            View::Config => &mut self.config_row,
         };
         move_by(row, len, by);
     }
@@ -1374,6 +1405,9 @@ impl<'a> Ui<'a> {
     fn open(&mut self) {
         if self.detail.is_some() {
             return;
+        }
+        if self.view == View::Config {
+            return self.edit_setting();
         }
         if self.view == View::Projects {
             if let Some(p) = self.selected_project() {
@@ -1500,6 +1534,14 @@ impl<'a> Ui<'a> {
             self.form(FormPurpose::Note(id), Form::new(&title, vec![field]));
         } else if self.view == View::Projects && self.detail.is_none() {
             self.form(FormPurpose::NewProject, project_form("New project", None, self.app.shell.has("wt")));
+        } else if self.view == View::Config && self.detail.is_none() {
+            let cfg = &self.app.cfg;
+            let start = cfg.prompt(&cfg.agent.default_prompt).unwrap_or_default();
+            let fields = vec![
+                Field::text("name", "Name", "").hint("Letters, digits, - and _"),
+                Field::long("text", "Template", start).hint(&template_hint()),
+            ];
+            self.form(FormPurpose::Template(None), Form::new("New template", fields));
         } else if self.data.projects.is_empty() {
             self.say("Create a project first");
             self.form(FormPurpose::NewProject, project_form("New project", None, self.app.shell.has("wt")));
@@ -1516,7 +1558,9 @@ impl<'a> Ui<'a> {
     }
 
     fn edit_item(&mut self) {
-        if self.view == View::Projects && self.detail.is_none() {
+        if self.view == View::Config && self.detail.is_none() {
+            self.edit_setting();
+        } else if self.view == View::Projects && self.detail.is_none() {
             if let Some(p) = self.selected_project().cloned() {
                 self.form(
                     FormPurpose::EditProject(p.name.clone()),
@@ -1860,6 +1904,20 @@ impl<'a> Ui<'a> {
                     }
                     self.dialog = Some(Dialog::Form { purpose, form });
                 }
+                FormEvent::Submit
+                    if matches!(
+                        purpose,
+                        FormPurpose::Setting(_) | FormPurpose::Template(_) | FormPurpose::ConfigFile
+                    ) =>
+                {
+                    match self.save_config(&purpose, &form) {
+                        Ok(message) => return Some(Effect::Reload(message)),
+                        Err(e) => {
+                            form.error = Some(e.to_string());
+                            self.dialog = Some(Dialog::Form { purpose, form });
+                        }
+                    }
+                }
                 FormEvent::Submit => {
                     if let Err(e) = self.submit(&purpose, &form) {
                         form.error = Some(e.to_string());
@@ -1960,11 +2018,104 @@ impl<'a> Ui<'a> {
         }
     }
 
+    /// The rows of the configuration view: every setting, every starting
+    /// prompt template, then the file itself for everything else.
+    pub fn config_rows(&self) -> Vec<ConfigRow> {
+        let cfg = &self.app.cfg;
+        let now = self.app.clock.now();
+        let mut rows: Vec<ConfigRow> = SETTINGS
+            .iter()
+            .map(|(key, about)| {
+                let about = if key.starts_with("time.") {
+                    format!("now {} · {about}", cfg.time.stamp(now))
+                } else {
+                    about.to_string()
+                };
+                ConfigRow { key: key.to_string(), value: cfg.get(key).unwrap_or_default(), about }
+            })
+            .collect();
+        rows.extend(cfg.prompts.iter().map(|(name, text)| ConfigRow {
+            key: format!("prompts.{name}"),
+            value: text.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().to_string(),
+            about: "Starting prompt template".to_string(),
+        }));
+        rows.push(ConfigRow {
+            key: CONFIG_FILE_ROW.to_string(),
+            value: self.app.paths.config_file.display().to_string(),
+            about: "The whole file: hosts, runners, keys, icons, pricing, themes".to_string(),
+        });
+        rows
+    }
+
+    /// Opens the editor for the selected row of the configuration view.
+    fn edit_setting(&mut self) {
+        let Some(row) = self.config_rows().into_iter().nth(self.config_row) else { return };
+        let cfg = &self.app.cfg;
+        let (purpose, title, field) = if row.key == CONFIG_FILE_ROW {
+            let text = match Config::read_user(&self.app.paths) {
+                Ok(text) => text,
+                Err(e) => return self.fail(e),
+            };
+            let field = Field::long("text", "config.toml", &text)
+                .hint("ctrl-e opens your editor · checked before it is saved · `tms config --default` shows every key");
+            (FormPurpose::ConfigFile, format!("Edit {}", row.value), field)
+        } else if let Some(name) = row.key.strip_prefix("prompts.") {
+            let field = Field::long("text", "Template", cfg.prompt(name).unwrap_or_default()).hint(&template_hint());
+            (FormPurpose::Template(Some(name.to_string())), format!("Template {name}"), field)
+        } else {
+            let field = match cfg.choices(&row.key) {
+                Some(options) => {
+                    let options: Vec<&str> = options.iter().map(String::as_str).collect();
+                    Field::pick("value", &row.key, &options, &row.value)
+                }
+                None => Field::text("value", &row.key, &row.value),
+            };
+            (FormPurpose::Setting(row.key.clone()), format!("Set {}", row.key), field.hint(&row.about))
+        };
+        self.form(purpose, Form::new(&title, vec![field]));
+    }
+
+    /// Validates and writes a change from the configuration view.
+    fn save_config(&mut self, purpose: &FormPurpose, form: &Form) -> Result<String> {
+        let paths = &self.app.paths;
+        Ok(match purpose {
+            FormPurpose::Setting(key) => {
+                config_edit::set(paths, key, &form.get("value"))?;
+                if key == "ui.theme" {
+                    // A theme picked with the cycle key would otherwise win at the next start.
+                    let mut remembered = Remembered::load(&paths.state_file());
+                    remembered.theme = None;
+                    remembered.save(&paths.state_file())?;
+                }
+                format!("Saved {key}")
+            }
+            FormPurpose::Template(None) => {
+                let name = form.get("name").trim().to_string();
+                if name.is_empty() || self.app.cfg.prompts.contains_key(&name) {
+                    return Err(Error::Invalid(format!("Give the template a new name ('{name}' is taken or empty)")));
+                }
+                config_edit::set(paths, &format!("prompts.{name}"), &form.get("text"))?;
+                format!("Created template {name}")
+            }
+            FormPurpose::Template(Some(name)) => {
+                config_edit::set(paths, &format!("prompts.{name}"), &form.get("text"))?;
+                format!("Saved template {name}")
+            }
+            _ => {
+                config_edit::save(paths, &form.get("text"))?;
+                format!("Saved {}", paths.config_file.display())
+            }
+        })
+    }
+
     fn submit(&mut self, purpose: &FormPurpose, form: &Form) -> Result<()> {
         let app = self.app;
         let ctx = app.ctx();
         let me = self.me.clone();
         let message = match purpose {
+            FormPurpose::Setting(_) | FormPurpose::Template(_) | FormPurpose::ConfigFile => {
+                self.save_config(purpose, form)?
+            }
             FormPurpose::Search => {
                 self.search = form.get("q").trim().to_string();
                 self.reload();
