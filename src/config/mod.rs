@@ -246,6 +246,8 @@ impl Config {
             }
         }
         self.theme(&self.ui.theme)?;
+        crate::tui::keymap::Keymap::new(&self.keys)?;
+        Icons::new(IconSet::Ascii, &self.icons)?;
         Ok(())
     }
 
@@ -393,6 +395,8 @@ mod tests {
             ("[runners.claude]\nusage = \"magic\"", "is not known"),
             ("[pricing.m]\ninput = -1.0\noutput = 1.0", "negative"),
             ("[pricing.m]\ninput = 1.0\noutput = 1.0\ncached = 2.0", "unknown field"),
+            ("[keys]\nfly = [\"x\"]", "keys.fly is not an action"),
+            ("[icons]\nsparkle = \"*\"", "icons.sparkle is not an icon name"),
         ];
         for (toml, expect) in cases {
             let err = Config::from_user_toml(toml).unwrap_err();
