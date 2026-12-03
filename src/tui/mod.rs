@@ -1,0 +1,188 @@
+//! The terminal user interface.
+
+pub mod action;
+pub mod draw;
+pub mod form;
+pub mod keymap;
+pub mod state;
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+use std::io::{IsTerminal, Write};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::DefaultTerminal;
+
+use crate::cli::App;
+use crate::config::{icons, State};
+use crate::error::{Error, Result};
+use state::{Effect, Ui};
+
+/// Opens the terminal UI and runs it until the user quits.
+pub fn run(app: &App) -> Result<()> {
+    if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
+        return Err(Error::Io(std::io::Error::other(
+            "the terminal UI needs an interactive terminal; in scripts use the commands listed by `tms --help`",
+        )));
+    }
+    let remembered = State::load(&app.paths.state_file());
+    let (set, ask) = icons::choose(&app.cfg.ui.icons, remembered.icons.as_deref(), &|k| std::env::var(k).ok());
+    let mut ui = Ui::new(app, set, ask)?;
+    let mut terminal = ratatui::init();
+    let result = event_loop(&mut terminal, &mut ui);
+    ratatui::restore();
+    result
+}
+
+fn event_loop(terminal: &mut DefaultTerminal, ui: &mut Ui) -> Result<()> {
+    let interval = Duration::from_millis(ui.app.cfg.ui.refresh_ms.max(100));
+    let mut last_tick = Instant::now();
+    loop {
+        terminal.draw(|f| draw::draw(f, ui))?;
+        let wait = interval.saturating_sub(last_tick.elapsed());
+        if event::poll(wait)? {
+            if let Event::Key(key) = event::read()? {
+                if key.kind != KeyEventKind::Release {
+                    match ui.handle_key(key.into()) {
+                        Some(Effect::Quit) => return Ok(()),
+                        Some(effect) => perform(terminal, ui, effect)?,
+                        None => {}
+                    }
+                }
+            }
+        }
+        if last_tick.elapsed() >= interval {
+            ui.tick();
+            last_tick = Instant::now();
+        }
+    }
+}
+
+/// Gives the terminal to another program, then takes it back.
+fn outside<T>(terminal: &mut DefaultTerminal, work: impl FnOnce() -> T) -> Result<T> {
+    ratatui::restore();
+    let out = work();
+    *terminal = ratatui::init();
+    terminal.clear()?;
+    Ok(out)
+}
+
+fn perform(terminal: &mut DefaultTerminal, ui: &mut Ui, effect: Effect) -> Result<()> {
+    match effect {
+        Effect::Quit => {}
+        Effect::Attach(command) => {
+            let status = outside(terminal, || Command::new("sh").arg("-c").arg(&command).status())?;
+            match status {
+                Ok(s) if s.success() => {}
+                Ok(s) => ui.say(format!("The session host ended with {s}")),
+                Err(e) => ui.say(format!("Could not run the session host: {e}")),
+            }
+            ui.reload();
+        }
+        Effect::Editor(text) => match outside(terminal, || edit(&text))? {
+            Ok(edited) => ui.editor_done(&edited),
+            Err(e) => ui.say(format!("Could not open the editor: {e}")),
+        },
+        Effect::Copy(text) => {
+            // OSC 52: the terminal puts the text on the system clipboard.
+            let mut out = std::io::stdout();
+            write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
+            out.flush()?;
+        }
+        Effect::OpenLink(url) => match opener() {
+            Some(bin) => match Command::new(bin)
+                .arg(&url)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                Ok(_) => ui.say(format!("Opened {url}")),
+                Err(e) => ui.say(format!("Could not open the link: {e}")),
+            },
+            None => ui.say(format!("No opener found (xdg-open or open). The link is {url}")),
+        },
+    }
+    Ok(())
+}
+
+fn opener() -> Option<&'static str> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    ["xdg-open", "open"].into_iter().find(|bin| crate::infra::shell::on_path(bin, &path))
+}
+
+/// The editor command: `$VISUAL`, then `$EDITOR`, then `vi`.
+pub fn editor_command(get: &dyn Fn(&str) -> Option<String>) -> String {
+    ["VISUAL", "EDITOR"]
+        .iter()
+        .filter_map(|k| get(k))
+        .map(|v| v.trim().to_string())
+        .find(|v| !v.is_empty())
+        .unwrap_or_else(|| "vi".to_string())
+}
+
+/// Opens `text` in the user's editor and returns what they saved.
+fn edit(text: &str) -> std::io::Result<String> {
+    let file = std::env::temp_dir().join(format!("tms-edit-{}.md", uuid::Uuid::new_v4()));
+    std::fs::write(&file, text)?;
+    let editor = editor_command(&|k| std::env::var(k).ok());
+    // The editor setting may carry arguments ("code -w"), so let the shell split it.
+    let status = Command::new("sh").arg("-c").arg(format!("{editor} \"$1\"")).arg("sh").arg(&file).status();
+    let result = match status {
+        Ok(s) if s.success() => std::fs::read_to_string(&file),
+        Ok(s) => Err(std::io::Error::other(format!("`{editor}` ended with {s}"))),
+        Err(e) => Err(e),
+    };
+    let _ = std::fs::remove_file(&file);
+    result
+}
+
+/// Standard base64 with padding.
+pub fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().fold(0u32, |acc, b| (acc << 8) | u32::from(*b)) << (8 * (3 - chunk.len()));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(TABLE[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod unit {
+    use super::*;
+
+    #[test]
+    fn base64_matches_the_standard_vectors() {
+        for (plain, encoded) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(plain.as_bytes()), encoded);
+        }
+        assert_eq!(base64("T-12 ✓".as_bytes()), "VC0xMiDinJM=");
+    }
+
+    #[test]
+    fn editor_prefers_visual_then_editor_then_vi() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+        };
+        assert_eq!(editor_command(&env(&[("VISUAL", "nvim"), ("EDITOR", "nano")])), "nvim");
+        assert_eq!(editor_command(&env(&[("VISUAL", "  "), ("EDITOR", "nano -w")])), "nano -w");
+        assert_eq!(editor_command(&env(&[])), "vi");
+    }
+}

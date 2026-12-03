@@ -1,0 +1,293 @@
+# tms default configuration.
+#
+# Your own file ($XDG_CONFIG_HOME/tms/config.toml, or $TMS_CONFIG) is merged
+# over this one table by table, so you only write what you change.
+# `tms config` shows the merged result.
+
+[ui]
+theme = "tokyo-night"
+# auto | nerd | unicode | ascii. "auto" asks once whether Nerd Font glyphs
+# render in your terminal and remembers the answer.
+icons = "auto"
+# How often the TUI checks the database for changes made by agents.
+refresh_ms = 1000
+
+[agent]
+# A claim without a heartbeat for this long is shown as stale and may be
+# taken over or resumed.
+lease_secs = 900
+# Agents must attach at least one piece of evidence before submitting.
+require_evidence = true
+default_role = "dev"
+default_host = "tmux"
+default_runner = "claude"
+
+# Key bindings: action = ["key", "other key"]. Keys look like "j", "G",
+# "ctrl-d", "enter", "space", "g g" (a sequence). An empty list unbinds.
+# `tms config --keys` lists every action with its current keys.
+[keys]
+
+# Icon overrides: name = "glyph". `tms config --icons` lists the names.
+[icons]
+
+# ---- session hosts -------------------------------------------------------
+# A session host keeps an agent's terminal alive so you can attach to it.
+# None is bundled: tms runs whichever of these you have installed.
+#
+# Placeholders: {session} agent session name, {dir} repository path,
+# {command} the agent command line (passed as one shell word).
+# `alive` and `stop` are optional. `replace` rewrites characters the host
+# does not accept in session names.
+
+[hosts.tmux]
+bin = "tmux"
+start = "tmux new-session -d -s {session} -c {dir} {command}"
+# Inside tmux, switch the current client instead of nesting a second one.
+attach = "if test -n \"$TMUX\"; then tmux switch-client -t ={session}; else tmux attach-session -t ={session}; fi"
+alive = "tmux has-session -t ={session}"
+stop = "tmux kill-session -t ={session}"
+install_hint = "Arch: sudo pacman -S tmux · Debian/Ubuntu: sudo apt install tmux · macOS: brew install tmux"
+replace = { "." = "_", ":" = "_" }
+
+# The three presets below were written from each project's documentation and
+# have not been run against the real tool. If one misbehaves, correct the
+# command lines here; nothing else in tms depends on them.
+
+[hosts.herdr]
+bin = "herdr"
+start = "herdr new --name {session} --cwd {dir} -- sh -c {command}"
+attach = "herdr attach {session}"
+alive = "herdr status {session}"
+stop = "herdr kill {session}"
+install_hint = "curl -fsSL https://herdr.dev/install.sh | sh · macOS/Linux: brew install herdr"
+untested = true
+
+[hosts.tuios]
+bin = "tuios"
+start = "cd {dir} && tuios new -d {session} -- sh -c {command}"
+attach = "tuios attach {session}"
+stop = "tuios kill-session {session}"
+install_hint = "Arch: yay -S tuios-bin · macOS/Linux: brew install tuios"
+replace = { "/" = "_", "@" = "_" }
+untested = true
+
+[hosts.rex]
+bin = "rex"
+start = "rex run --name {session} --cwd {dir} -- sh -c {command}"
+attach = "rex attach {session}"
+stop = "rex kill {session}"
+install_hint = "See https://rex.superlogical.com for installation"
+untested = true
+
+# ---- agent runners -------------------------------------------------------
+# A runner is the agent program started inside the session host.
+#
+# Placeholders: {model}, {conversation} (an id tms generates so the same
+# conversation can be resumed), {session}, {prompt} (the kick-off prompt),
+# {brief} (path of the task brief file), {task} (T-<id>).
+# Text in [square brackets] is dropped when a placeholder inside it is empty.
+
+[runners.claude]
+bin = "claude"
+models = ["sonnet", "opus", "haiku", "fable"]
+start = "claude [--model {model}] --session-id {conversation} --name {session} {prompt}"
+resume = "claude --resume {conversation} {prompt}"
+# Reads token usage from Claude Code's own transcripts.
+usage = "claude-transcript"
+transcripts = "~/.claude/projects"
+install_hint = "npm install -g @anthropic-ai/claude-code"
+
+# ---- pricing -------------------------------------------------------------
+# US dollars per million tokens, used to estimate cost from token counts.
+# A key ending in * matches every model id that starts with it. A model
+# without an entry shows tokens but no cost. cache_write is the 5-minute
+# cache write price, cache_write_1h the 1-hour one. Checked against Anthropic's published prices in Nov 2026;
+# adjust if your rates differ.
+
+[pricing."claude-fable-5-2*"]
+input = 8.0
+output = 40.0
+cache_write = 10.0
+cache_write_1h = 16.0
+cache_read = 0.20
+
+[pricing."claude-mythos-5-2*"]
+input = 8.0
+output = 40.0
+cache_write = 10.0
+cache_write_1h = 16.0
+cache_read = 0.20
+
+[pricing."claude-fable-5-1*"]
+input = 10.0
+output = 50.0
+cache_write = 12.5
+cache_write_1h = 20.0
+cache_read = 0.25
+
+[pricing."claude-opus-5-5*"]
+input = 4.0
+output = 20.0
+cache_write = 5.0
+cache_write_1h = 8.0
+cache_read = 0.20
+
+[pricing."claude-opus-5*"]
+input = 5.0
+output = 25.0
+cache_write = 6.25
+cache_write_1h = 10.0
+cache_read = 0.50
+
+[pricing."claude-opus-4-8*"]
+input = 5.0
+output = 25.0
+cache_write = 6.25
+cache_write_1h = 10.0
+cache_read = 0.50
+
+[pricing."claude-opus-4-7*"]
+input = 5.0
+output = 25.0
+cache_write = 6.25
+cache_write_1h = 10.0
+cache_read = 0.50
+
+[pricing."claude-opus-4-6*"]
+input = 5.0
+output = 25.0
+cache_write = 6.25
+cache_write_1h = 10.0
+cache_read = 0.50
+
+[pricing."claude-opus-4-5*"]
+input = 5.0
+output = 25.0
+cache_write = 6.25
+cache_write_1h = 10.0
+cache_read = 0.50
+
+# Opus 4 and 4.1.
+[pricing."claude-opus-4*"]
+input = 15.0
+output = 75.0
+cache_write = 18.75
+cache_write_1h = 30.0
+cache_read = 1.50
+
+[pricing."claude-sonnet-5-5*"]
+input = 2.0
+output = 10.0
+cache_write = 2.5
+cache_write_1h = 4.0
+cache_read = 0.10
+
+[pricing."claude-sonnet-5*"]
+input = 2.0
+output = 10.0
+cache_write = 2.5
+cache_write_1h = 4.0
+cache_read = 0.20
+
+[pricing."claude-sonnet-4-6*"]
+input = 3.0
+output = 15.0
+cache_write = 3.75
+cache_write_1h = 6.0
+cache_read = 0.30
+
+[pricing."claude-haiku-5-5*"]
+input = 0.10
+output = 0.50
+cache_write = 0.125
+cache_write_1h = 0.2
+cache_read = 0.01
+
+[pricing."claude-haiku-4-5*"]
+input = 1.0
+output = 5.0
+cache_write = 1.25
+cache_write_1h = 2.0
+cache_read = 0.10
+
+# ---- themes --------------------------------------------------------------
+# Colours are "#rrggbb". A theme may name a `base` and override a few
+# colours. Files in <config dir>/themes/<name>.toml are loaded as themes too.
+
+[themes.tokyo-night]
+bg = "#1a1b26"
+panel = "#1f2335"
+border = "#3b4261"
+focus = "#7aa2f7"
+text = "#c0caf5"
+muted = "#a9b1d6"
+faint = "#565f89"
+accent = "#7aa2f7"
+selection = "#283457"
+green = "#9ece6a"
+yellow = "#e0af68"
+red = "#f7768e"
+blue = "#7aa2f7"
+magenta = "#bb9af7"
+cyan = "#7dcfff"
+orange = "#ff9e64"
+
+[themes.tokyo-night-storm]
+base = "tokyo-night"
+bg = "#24283b"
+panel = "#1f2335"
+selection = "#2e3c64"
+
+[themes.tokyo-night-day]
+bg = "#e1e2e7"
+panel = "#d0d5e3"
+border = "#a8aecb"
+focus = "#2e7de9"
+text = "#3760bf"
+muted = "#6172b0"
+faint = "#848cb5"
+accent = "#2e7de9"
+selection = "#b7c1e3"
+green = "#587539"
+yellow = "#8c6c3e"
+red = "#f52a65"
+blue = "#2e7de9"
+magenta = "#9854f1"
+cyan = "#007197"
+orange = "#b15c00"
+
+[themes.catppuccin-mocha]
+bg = "#1e1e2e"
+panel = "#181825"
+border = "#45475a"
+focus = "#89b4fa"
+text = "#cdd6f4"
+muted = "#bac2de"
+faint = "#6c7086"
+accent = "#cba6f7"
+selection = "#313244"
+green = "#a6e3a1"
+yellow = "#f9e2af"
+red = "#f38ba8"
+blue = "#89b4fa"
+magenta = "#cba6f7"
+cyan = "#89dceb"
+orange = "#fab387"
+
+[themes.gruvbox-dark]
+bg = "#282828"
+panel = "#1d2021"
+border = "#504945"
+focus = "#fabd2f"
+text = "#ebdbb2"
+muted = "#d5c4a1"
+faint = "#928374"
+accent = "#fabd2f"
+selection = "#3c3836"
+green = "#b8bb26"
+yellow = "#fabd2f"
+red = "#fb4934"
+blue = "#83a598"
+magenta = "#d3869b"
+cyan = "#8ec07c"
+orange = "#fe8019"

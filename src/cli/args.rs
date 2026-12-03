@@ -1,0 +1,451 @@
+//! Command-line grammar.
+
+use clap::{Args, Parser, Subcommand};
+use clap_complete::Shell as CompletionShell;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "tms",
+    version,
+    about = "Task management for humans and AI agents",
+    long_about = "Task management for humans and AI agents.\n\nRun without a command to open the TUI. Every command accepts --json.\n\nExit status: 0 ok · 1 failure · 2 bad input · 3 not found · 4 not allowed in the current state · 5 claim conflict or claim lost · 6 session host or agent runner not installed"
+)]
+pub struct Cli {
+    /// Print machine-readable JSON instead of text
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Database file (default: $XDG_DATA_HOME/tms/tms.db)
+    #[arg(long, global = true, value_name = "FILE")]
+    pub db: Option<String>,
+    /// Configuration file (default: $XDG_CONFIG_HOME/tms/config.toml)
+    #[arg(long, global = true, value_name = "FILE")]
+    pub config: Option<String>,
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Open the terminal UI (the default)
+    Tui,
+    /// Manage projects
+    #[command(subcommand)]
+    Project(ProjectCmd),
+    /// Manage tasks
+    #[command(subcommand)]
+    Task(TaskCmd),
+    /// Start agents on a task inside a session host
+    Run(RunArgs),
+    /// Resume stopped or stale agents of a task
+    Resume {
+        task: String,
+        /// Sessions to resume (default: every resumable one)
+        sessions: Vec<String>,
+    },
+    /// Attach your terminal to a running agent
+    Attach { session: String },
+    /// Stop a running agent (it stays resumable)
+    Stop {
+        session: String,
+        #[arg(short, long, default_value = "")]
+        message: String,
+    },
+    /// List agent sessions
+    Agents {
+        /// Only this task
+        #[arg(long)]
+        task: Option<String>,
+    },
+    /// List configured session hosts and whether they are installed
+    Hosts,
+    /// Show what a task's branch changes
+    Diff {
+        task: String,
+        /// Print the full patch instead of the summary
+        #[arg(long)]
+        patch: bool,
+    },
+    /// Approve a task in Review (moves it to Done)
+    Approve {
+        task: String,
+        /// Also merge the branch into the base branch locally (never pushes)
+        #[arg(long)]
+        merge: bool,
+        #[arg(short, long)]
+        message: Option<String>,
+    },
+    /// Send a task in Review back with feedback
+    Reject {
+        task: String,
+        /// What needs to change
+        #[arg(short, long)]
+        message: String,
+    },
+    /// Show the audit trail of a task
+    Audit { task: String },
+    /// Show token usage and estimated cost
+    Usage {
+        /// One task (default: all tasks with usage)
+        task: Option<String>,
+        /// Do not read the runners' transcripts first
+        #[arg(long)]
+        no_collect: bool,
+    },
+    /// Print the brief an agent works from
+    Brief {
+        /// Task id (default: $TMS_TASK)
+        #[arg(env = "TMS_TASK")]
+        task: String,
+        /// Address the brief to this agent session
+        #[arg(long = "as", env = "TMS_AGENT", value_name = "SESSION")]
+        agent: Option<String>,
+    },
+    /// Commands for AI agents
+    #[command(subcommand)]
+    Agent(AgentCmd),
+    /// Print the merged configuration
+    #[command(name = "config")]
+    PrintConfig {
+        /// List every action with its keys
+        #[arg(long, conflicts_with_all = ["icons", "default"])]
+        keys: bool,
+        /// List every icon in its three tiers
+        #[arg(long, conflicts_with = "default")]
+        icons: bool,
+        /// Print the built-in defaults, with comments
+        #[arg(long)]
+        default: bool,
+    },
+    /// Print shell completions
+    Completions { shell: CompletionShell },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProjectCmd {
+    /// Create a project
+    Add {
+        name: String,
+        #[arg(short, long, default_value = "")]
+        description: String,
+        /// Path of the backend repository
+        #[arg(long, value_name = "PATH")]
+        backend: Option<String>,
+        /// Path of the frontend repository
+        #[arg(long, value_name = "PATH")]
+        frontend: Option<String>,
+        /// Branch that task branches start from and merge into
+        #[arg(long, value_name = "BRANCH")]
+        base: Option<String>,
+        /// Extra metadata, repeatable
+        #[arg(long = "meta", value_name = "KEY=VALUE")]
+        meta: Vec<String>,
+    },
+    /// Change a project
+    Edit {
+        project: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(short, long)]
+        description: Option<String>,
+        /// Backend repository path ("" clears it)
+        #[arg(long, value_name = "PATH")]
+        backend: Option<String>,
+        /// Frontend repository path ("" clears it)
+        #[arg(long, value_name = "PATH")]
+        frontend: Option<String>,
+        #[arg(long, value_name = "BRANCH")]
+        base: Option<String>,
+        #[arg(long = "meta", value_name = "KEY=VALUE")]
+        meta: Vec<String>,
+        #[arg(long = "unset-meta", value_name = "KEY")]
+        unset_meta: Vec<String>,
+        #[arg(long, conflicts_with = "restore")]
+        archive: bool,
+        #[arg(long)]
+        restore: bool,
+    },
+    /// List projects
+    List {
+        /// Include archived projects
+        #[arg(long)]
+        all: bool,
+    },
+    /// Show one project
+    Show { project: String },
+}
+
+#[derive(Debug, Args)]
+pub struct TaskFields {
+    /// feature, fix, hotfix, refactor, chore, docs, test or perf
+    #[arg(short = 't', long = "type", value_name = "TYPE")]
+    pub kind: Option<String>,
+    /// backend, frontend or full-stack
+    #[arg(short, long)]
+    pub stack: Option<String>,
+    /// low, normal, high or urgent
+    #[arg(long)]
+    pub priority: Option<String>,
+    /// Preferred AI model ("" clears it)
+    #[arg(long)]
+    pub model: Option<String>,
+    /// External link ("" clears it)
+    #[arg(long, value_name = "URL")]
+    pub link: Option<String>,
+    /// Git branch (default: <type>/t-<id>-<slug>)
+    #[arg(long)]
+    pub branch: Option<String>,
+    #[arg(short, long)]
+    pub description: Option<String>,
+    #[arg(long)]
+    pub goal: Option<String>,
+    #[arg(long)]
+    pub constraints: Option<String>,
+    /// Definition of done
+    #[arg(long)]
+    pub dod: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum TaskCmd {
+    /// Create a task
+    Add {
+        title: String,
+        #[arg(short, long)]
+        project: String,
+        #[command(flatten)]
+        fields: TaskFields,
+        /// Acceptance criterion, repeatable
+        #[arg(short = 'c', long = "criterion", value_name = "TEXT")]
+        criteria: Vec<String>,
+        /// Create in Ready instead of Backlog
+        #[arg(long)]
+        ready: bool,
+    },
+    /// Change a task
+    Edit {
+        task: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(short, long)]
+        project: Option<String>,
+        #[command(flatten)]
+        fields: TaskFields,
+    },
+    /// List tasks
+    List {
+        #[arg(short, long)]
+        project: Option<String>,
+        #[arg(long)]
+        stage: Option<String>,
+        #[arg(long)]
+        stack: Option<String>,
+        /// Match title, branch or id
+        #[arg(long)]
+        search: Option<String>,
+        /// Include archived tasks
+        #[arg(long)]
+        all: bool,
+    },
+    /// Show a task with criteria, agents, evidence and notes
+    Show { task: String },
+    /// Move a task to backlog, ready, in-progress or review
+    Move { task: String, stage: String },
+    /// Mark a task as blocked
+    Block {
+        task: String,
+        /// Why it is blocked
+        #[arg(short, long)]
+        message: String,
+    },
+    /// Clear the blocked flag
+    Unblock { task: String },
+    /// Set progress by hand (0-100)
+    Progress { task: String, percent: i64 },
+    /// Archive (cancel) a task
+    Archive { task: String },
+    /// Restore an archived task
+    Restore { task: String },
+    /// Manage acceptance criteria
+    #[command(subcommand)]
+    Criterion(CriterionCmd),
+    /// Add a note
+    Note { task: String, text: String },
+    /// Create the task branch in its repositories
+    Branch {
+        task: String,
+        /// Also check the branch out
+        #[arg(long)]
+        checkout: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CriterionCmd {
+    /// Add a criterion
+    Add { task: String, text: String },
+    /// Remove criterion number N
+    Rm { task: String, number: u32 },
+    /// Tick criterion number N
+    Check { task: String, number: u32 },
+    /// Untick criterion number N
+    Uncheck { task: String, number: u32 },
+}
+
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    pub task: String,
+    /// Agent to start as role:stack[:model], repeatable (e.g. dev:be:opus)
+    #[arg(short, long = "agent", value_name = "ROLE:STACK[:MODEL]")]
+    pub agents: Vec<String>,
+    /// Session host (default: the task's saved host, then agent.default_host)
+    #[arg(long)]
+    pub host: Option<String>,
+    /// Agent runner (default: the task's saved runner, then agent.default_runner)
+    #[arg(long)]
+    pub runner: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct Identity {
+    /// Your agent session name (default: $TMS_AGENT)
+    #[arg(long = "as", env = "TMS_AGENT", value_name = "SESSION")]
+    pub agent: String,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AgentCmd {
+    /// List tasks you could pick up, most urgent first
+    Next {
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Only tasks with an open be or fe side
+        #[arg(long)]
+        stack: Option<String>,
+    },
+    /// Take a task
+    Claim {
+        /// Task id (default: $TMS_TASK)
+        #[arg(env = "TMS_TASK")]
+        task: String,
+        /// Full session name; otherwise built from --role and --stack
+        #[arg(long = "as", env = "TMS_AGENT", value_name = "SESSION")]
+        agent: Option<String>,
+        #[arg(long)]
+        role: Option<String>,
+        /// be or fe (needed for full-stack tasks)
+        #[arg(long)]
+        stack: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// Say you are still working
+    Heartbeat {
+        #[command(flatten)]
+        id: Identity,
+        #[arg(short, long)]
+        message: Option<String>,
+    },
+    /// Report progress (0-100)
+    Progress {
+        percent: i64,
+        #[command(flatten)]
+        id: Identity,
+        #[arg(short, long)]
+        message: Option<String>,
+    },
+    /// Append a line to the execution log
+    Log {
+        message: String,
+        #[command(flatten)]
+        id: Identity,
+        /// info, warn or error
+        #[arg(long, default_value = "info")]
+        level: String,
+    },
+    /// Record a decision and why you made it
+    Decide {
+        text: String,
+        #[command(flatten)]
+        id: Identity,
+    },
+    /// Attach proof of completion or a verification result
+    Evidence {
+        #[command(flatten)]
+        id: Identity,
+        /// test, command, file, link or note
+        #[arg(long, default_value = "command")]
+        kind: String,
+        #[arg(long)]
+        title: String,
+        /// Run this command now and record its real output and exit status
+        #[arg(long, value_name = "COMMAND", conflicts_with_all = ["body", "passed", "failed"])]
+        run: Option<String>,
+        /// Output, path, URL or free text
+        #[arg(long)]
+        body: Option<String>,
+        /// The check passed (self-reported)
+        #[arg(long, conflicts_with = "failed")]
+        passed: bool,
+        /// The check failed (self-reported)
+        #[arg(long)]
+        failed: bool,
+    },
+    /// Tick an acceptance criterion
+    Criterion {
+        number: u32,
+        #[command(flatten)]
+        id: Identity,
+        /// Untick it instead
+        #[arg(long)]
+        undo: bool,
+    },
+    /// Report token usage (for runners tms cannot read usage from)
+    Usage {
+        #[command(flatten)]
+        id: Identity,
+        #[arg(long)]
+        model: String,
+        #[arg(long, default_value_t = 0)]
+        input: u64,
+        #[arg(long, default_value_t = 0)]
+        output: u64,
+        /// Tokens written to the cache (5-minute lifetime)
+        #[arg(long, default_value_t = 0)]
+        cache_write: u64,
+        /// Tokens written to the cache (1-hour lifetime)
+        #[arg(long, default_value_t = 0)]
+        cache_write_1h: u64,
+        /// Tokens read from the cache
+        #[arg(long, default_value_t = 0)]
+        cache_read: u64,
+        /// Id of the model response; reporting the same id again replaces it
+        #[arg(long = "id", value_name = "MESSAGE_ID")]
+        message_id: Option<String>,
+    },
+    /// Hand your work over for human review
+    Submit {
+        #[command(flatten)]
+        id: Identity,
+        /// Summary of what you did
+        #[arg(short, long)]
+        message: String,
+    },
+    /// Give the task back without finishing
+    Release {
+        #[command(flatten)]
+        id: Identity,
+        #[arg(short, long, default_value = "")]
+        message: String,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn grammar_is_consistent() {
+        Cli::command().debug_assert();
+    }
+}

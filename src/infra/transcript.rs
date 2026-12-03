@@ -1,0 +1,220 @@
+//! Reads token usage from Claude Code transcripts.
+//!
+//! Claude Code writes one JSON object per line to
+//! `<transcripts>/<project>/<conversation>.jsonl`; sub-agent transcripts live
+//! in `<transcripts>/<project>/<conversation>/**.jsonl`. Assistant lines carry
+//! the API response's `usage` block. Streaming repeats a message id with
+//! growing numbers, so the last line for each id wins.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+
+use crate::domain::TokenCounts;
+use crate::error::Result;
+
+/// Usage of one model response.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageRecord {
+    pub message_id: String,
+    pub model: String,
+    pub tokens: TokenCounts,
+    pub at: Option<DateTime<Utc>>,
+}
+
+/// Expands a leading `~` using the given home directory.
+pub fn expand_home(path: &str, home: Option<&str>) -> PathBuf {
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(h)) => Path::new(h).join(rest),
+        _ if path == "~" => PathBuf::from(home.unwrap_or("~")),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// Finds every transcript file that belongs to a conversation.
+pub fn find_files(root: &Path, conversation: &str) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    if conversation.is_empty() || conversation.contains(['/', '\\']) || conversation.contains("..") {
+        return files;
+    }
+    let mut dirs = vec![root.to_path_buf()];
+    if let Ok(entries) = std::fs::read_dir(root) {
+        dirs.extend(entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()));
+    }
+    for dir in dirs {
+        let main = dir.join(format!("{conversation}.jsonl"));
+        if main.is_file() {
+            files.push(main);
+            collect_jsonl(&dir.join(conversation), 0, &mut files);
+        }
+    }
+    files.sort();
+    files
+}
+
+fn collect_jsonl(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for path in entries.flatten().map(|e| e.path()) {
+        if path.is_dir() && depth < 4 {
+            collect_jsonl(&path, depth + 1, out);
+        } else if path.extension().is_some_and(|x| x == "jsonl") {
+            out.push(path);
+        }
+    }
+}
+
+fn count(usage: &Value, key: &str) -> u64 {
+    usage.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// Extracts the usage record from one transcript line, if it has one.
+pub fn parse_line(line: &str) -> Option<UsageRecord> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    if v.get("type")?.as_str()? != "assistant" {
+        return None;
+    }
+    let msg = v.get("message")?;
+    let usage = msg.get("usage")?;
+    let model = msg.get("model")?.as_str()?;
+    if model.starts_with('<') {
+        // Placeholder entries such as "<synthetic>" were never billed.
+        return None;
+    }
+    let created = count(usage, "cache_creation_input_tokens");
+    let one_hour = usage.get("cache_creation").map(|c| count(c, "ephemeral_1h_input_tokens")).unwrap_or(0).min(created);
+    let tokens = TokenCounts {
+        input: count(usage, "input_tokens"),
+        output: count(usage, "output_tokens"),
+        cache_write: created - one_hour,
+        cache_write_1h: one_hour,
+        cache_read: count(usage, "cache_read_input_tokens"),
+    };
+    Some(UsageRecord {
+        message_id: msg.get("id")?.as_str()?.to_string(),
+        model: model.to_string(),
+        tokens,
+        at: v
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.with_timezone(&Utc)),
+    })
+}
+
+/// Reads all usage of a conversation, one record per model response.
+pub fn read(root: &Path, conversation: &str) -> Result<Vec<UsageRecord>> {
+    let mut by_id: BTreeMap<String, UsageRecord> = BTreeMap::new();
+    for file in find_files(root, conversation) {
+        let text = String::from_utf8_lossy(&std::fs::read(&file)?).into_owned();
+        for rec in text.lines().filter_map(parse_line) {
+            by_id.insert(rec.message_id.clone(), rec);
+        }
+    }
+    Ok(by_id.into_values().collect())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A transcript line shaped like the ones Claude Code writes.
+    pub(crate) fn line(id: &str, model: &str, input: u64, output: u64, w5m: u64, w1h: u64, read: u64) -> String {
+        serde_json::json!({
+            "type": "assistant",
+            "sessionId": "conv",
+            "timestamp": "2026-12-02T19:15:38.983Z",
+            "isSidechain": false,
+            "message": {
+                "id": id,
+                "model": model,
+                "role": "assistant",
+                "usage": {
+                    "input_tokens": input,
+                    "output_tokens": output,
+                    "cache_creation_input_tokens": w5m + w1h,
+                    "cache_read_input_tokens": read,
+                    "cache_creation": {"ephemeral_5m_input_tokens": w5m, "ephemeral_1h_input_tokens": w1h},
+                    "service_tier": "standard"
+                }
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn parses_assistant_usage_lines() {
+        let rec = parse_line(&line("msg_1", "claude-opus-5-5", 2, 339, 100, 19141, 62866)).unwrap();
+        assert_eq!(rec.message_id, "msg_1");
+        assert_eq!(rec.model, "claude-opus-5-5");
+        assert_eq!(
+            rec.tokens,
+            TokenCounts { input: 2, output: 339, cache_write: 100, cache_write_1h: 19141, cache_read: 62866 }
+        );
+        assert_eq!(rec.at.unwrap().to_rfc3339(), "2026-12-02T19:15:38.983+00:00");
+    }
+
+    #[test]
+    fn tolerates_older_and_odd_lines() {
+        // No per-lifetime breakdown: all cache writes count at the 5-minute rate.
+        let old = r#"{"type":"assistant","message":{"id":"m","model":"x","usage":{"input_tokens":5,"cache_creation_input_tokens":7}}}"#;
+        let rec = parse_line(old).unwrap();
+        assert_eq!((rec.tokens.cache_write, rec.tokens.cache_write_1h, rec.tokens.output), (7, 0, 0));
+        assert_eq!(rec.at, None);
+        for skipped in [
+            "",
+            "not json",
+            r#"{"type":"user","message":{"id":"m","model":"x","usage":{}}}"#,
+            r#"{"type":"assistant","message":{"id":"m","model":"<synthetic>","usage":{"input_tokens":1}}}"#,
+            r#"{"type":"assistant","message":{"id":"m","model":"x"}}"#,
+            r#"{"type":"assistant","message":{"model":"x","usage":{}}}"#,
+            r#"{"type":"assistant"}"#,
+            r#"{"message":{}}"#,
+        ] {
+            assert!(parse_line(skipped).is_none(), "{skipped}");
+        }
+    }
+
+    #[test]
+    fn reads_a_conversation_with_sub_agents_and_dedupes_streamed_messages() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-srv-shop-api");
+        std::fs::create_dir_all(project.join("conv/subagents")).unwrap();
+        let main = [
+            line("msg_1", "claude-opus-5-5", 10, 5, 0, 0, 0),
+            line("msg_1", "claude-opus-5-5", 10, 50, 0, 0, 0),
+            "garbage".to_string(),
+            line("msg_2", "claude-opus-5-5", 1, 1, 1, 1, 1),
+        ]
+        .join("\n");
+        std::fs::write(project.join("conv.jsonl"), main).unwrap();
+        std::fs::write(project.join("conv/subagents/agent-a.jsonl"), line("msg_3", "claude-haiku-5-5", 7, 7, 0, 0, 0))
+            .unwrap();
+        std::fs::write(project.join("conv/subagents/notes.txt"), "ignored").unwrap();
+        std::fs::write(project.join("other.jsonl"), line("msg_9", "claude-opus-5-5", 999, 999, 0, 0, 0)).unwrap();
+
+        let recs = read(root.path(), "conv").unwrap();
+        assert_eq!(recs.iter().map(|r| r.message_id.as_str()).collect::<Vec<_>>(), vec!["msg_1", "msg_2", "msg_3"]);
+        assert_eq!(recs[0].tokens.output, 50, "the last line for a message wins");
+        assert_eq!(recs[2].model, "claude-haiku-5-5");
+
+        assert!(read(root.path(), "unknown").unwrap().is_empty());
+        assert!(read(&root.path().join("missing"), "conv").unwrap().is_empty());
+        for unsafe_id in ["", "../conv", "a/b", "a\\b"] {
+            assert!(find_files(root.path(), unsafe_id).is_empty());
+        }
+        // A transcript directly under the root is found too.
+        std::fs::write(root.path().join("flat.jsonl"), line("m", "x", 1, 1, 0, 0, 0)).unwrap();
+        assert_eq!(read(root.path(), "flat").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn home_expansion() {
+        assert_eq!(expand_home("~/.claude/projects", Some("/home/me")), PathBuf::from("/home/me/.claude/projects"));
+        assert_eq!(expand_home("~", Some("/home/me")), PathBuf::from("/home/me"));
+        assert_eq!(expand_home("~", None), PathBuf::from("~"));
+        assert_eq!(expand_home("/abs/path", Some("/home/me")), PathBuf::from("/abs/path"));
+        assert_eq!(expand_home("~/x", None), PathBuf::from("~/x"));
+    }
+}

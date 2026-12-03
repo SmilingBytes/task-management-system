@@ -1,0 +1,482 @@
+//! Configuration: built-in defaults merged with the user's TOML file.
+
+pub mod icons;
+pub mod theme;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::domain::Price;
+use crate::error::{Error, Result};
+pub use icons::{IconSet, Icons};
+pub use theme::{Theme, ThemeDef};
+
+/// The defaults that ship inside the binary.
+pub const DEFAULT_TOML: &str = include_str!("default.toml");
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiConfig {
+    pub theme: String,
+    /// `auto`, `nerd`, `unicode` or `ascii`.
+    pub icons: String,
+    pub refresh_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentConfig {
+    pub lease_secs: i64,
+    pub require_evidence: bool,
+    pub default_role: String,
+    pub default_host: String,
+    pub default_runner: String,
+}
+
+/// A terminal multiplexer (or similar) that keeps agent sessions alive.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostConfig {
+    /// Executable looked up on `PATH` to decide whether the host is installed.
+    pub bin: String,
+    pub start: String,
+    pub attach: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alive: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<String>,
+    #[serde(default)]
+    pub install_hint: String,
+    /// Characters to rewrite in session names the host cannot take verbatim.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub replace: BTreeMap<String, String>,
+    /// Preset written from documentation and not run against the real tool.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untested: bool,
+}
+
+/// An agent program started inside a session host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerConfig {
+    pub bin: String,
+    pub start: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<String>,
+    /// Models offered in the start dialog. Any other id can still be typed.
+    #[serde(default)]
+    pub models: Vec<String>,
+    /// How token usage is collected: `claude-transcript` or absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<String>,
+    /// Where the runner keeps its transcripts, for the usage collector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcripts: Option<String>,
+    #[serde(default)]
+    pub install_hint: String,
+}
+
+/// The merged configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub ui: UiConfig,
+    pub agent: AgentConfig,
+    #[serde(default)]
+    pub keys: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub icons: BTreeMap<String, String>,
+    #[serde(default)]
+    pub hosts: BTreeMap<String, HostConfig>,
+    #[serde(default)]
+    pub runners: BTreeMap<String, RunnerConfig>,
+    #[serde(default)]
+    pub pricing: BTreeMap<String, Price>,
+    #[serde(default)]
+    pub themes: BTreeMap<String, ThemeDef>,
+}
+
+/// Where tms keeps its files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paths {
+    pub config_file: PathBuf,
+    pub db_file: PathBuf,
+}
+
+fn env_path(get: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<PathBuf> {
+    get(key).filter(|v| !v.trim().is_empty()).map(PathBuf::from)
+}
+
+impl Paths {
+    /// Resolves paths from the given environment lookup. `TMS_CONFIG` and
+    /// `TMS_DB` win; otherwise the XDG base directories are used.
+    pub fn resolve(get: &dyn Fn(&str) -> Option<String>) -> Paths {
+        let home = env_path(get, "HOME").unwrap_or_else(|| PathBuf::from("."));
+        let config_home = env_path(get, "XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
+        let data_home = env_path(get, "XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
+        Paths {
+            config_file: env_path(get, "TMS_CONFIG").unwrap_or_else(|| config_home.join("tms/config.toml")),
+            db_file: env_path(get, "TMS_DB").unwrap_or_else(|| data_home.join("tms/tms.db")),
+        }
+    }
+
+    pub fn from_env() -> Paths {
+        Paths::resolve(&|k| std::env::var(k).ok())
+    }
+
+    /// Directory next to the database for briefs and remembered choices.
+    pub fn data_dir(&self) -> PathBuf {
+        self.db_file.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    pub fn themes_dir(&self) -> PathBuf {
+        self.config_file.parent().map(|d| d.join("themes")).unwrap_or_else(|| PathBuf::from("themes"))
+    }
+
+    pub fn state_file(&self) -> PathBuf {
+        self.data_dir().join("state.toml")
+    }
+}
+
+fn merge(base: &mut toml::Value, over: toml::Value) {
+    match (base, over) {
+        (toml::Value::Table(b), toml::Value::Table(o)) => {
+            for (k, v) in o {
+                match b.get_mut(&k) {
+                    Some(slot) => merge(slot, v),
+                    None => {
+                        b.insert(k, v);
+                    }
+                }
+            }
+        }
+        (slot, v) => *slot = v,
+    }
+}
+
+impl Config {
+    /// The built-in defaults.
+    pub fn defaults() -> Config {
+        Config::from_user_toml("").expect("the embedded default configuration is valid")
+    }
+
+    /// Defaults merged with the given user TOML text.
+    pub fn from_user_toml(user: &str) -> Result<Config> {
+        let cfg = Config::parse(user)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    fn parse(user: &str) -> Result<Config> {
+        let mut value: toml::Value = toml::from_str(DEFAULT_TOML).map_err(|e| Error::Config(e.to_string()))?;
+        let over: toml::Value = toml::from_str(user).map_err(|e| Error::Config(e.to_string()))?;
+        merge(&mut value, over);
+        value.try_into().map_err(|e: toml::de::Error| Error::Config(e.to_string()))
+    }
+
+    /// Loads the user's file (if there is one) over the defaults, plus any
+    /// theme files next to it.
+    pub fn load(paths: &Paths) -> Result<Config> {
+        let in_file = |e: Error| match e {
+            Error::Config(m) => Error::Config(format!("{}: {m}", paths.config_file.display())),
+            other => other,
+        };
+        let user = match std::fs::read_to_string(&paths.config_file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(Error::Config(format!("cannot read {}: {e}", paths.config_file.display()))),
+        };
+        let mut cfg = Config::parse(&user).map_err(in_file)?;
+        if let Ok(entries) = std::fs::read_dir(paths.themes_dir()) {
+            let mut files: Vec<PathBuf> =
+                entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "toml")).collect();
+            files.sort();
+            for file in files {
+                let name = file.file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
+                let text = std::fs::read_to_string(&file)?;
+                let def: ThemeDef =
+                    toml::from_str(&text).map_err(|e| Error::Config(format!("{}: {e}", file.display())))?;
+                cfg.themes.insert(name, def);
+            }
+        }
+        cfg.validate().map_err(in_file)?;
+        Ok(cfg)
+    }
+
+    fn validate(&self) -> Result<()> {
+        let bad = |m: String| Err(Error::Config(m));
+        if !["auto", "nerd", "unicode", "ascii"].contains(&self.ui.icons.as_str()) {
+            return bad(format!("ui.icons = \"{}\" must be auto, nerd, unicode or ascii", self.ui.icons));
+        }
+        if self.agent.lease_secs < 10 {
+            return bad("agent.lease_secs must be at least 10".to_string());
+        }
+        if self.ui.refresh_ms < 100 {
+            return bad("ui.refresh_ms must be at least 100".to_string());
+        }
+        crate::domain::naming::check_role(&self.agent.default_role).map_err(|e| Error::Config(e.to_string()))?;
+        for (name, h) in &self.hosts {
+            for (field, text) in [("bin", &h.bin), ("start", &h.start), ("attach", &h.attach)] {
+                if text.trim().is_empty() {
+                    return bad(format!("hosts.{name}.{field} must not be empty"));
+                }
+            }
+            if !h.start.contains("{command}") {
+                return bad(format!("hosts.{name}.start must contain {{command}}"));
+            }
+        }
+        for (name, r) in &self.runners {
+            if r.bin.trim().is_empty() || r.start.trim().is_empty() {
+                return bad(format!("runners.{name} needs both bin and start"));
+            }
+            if let Some(u) = &r.usage {
+                if u != "claude-transcript" {
+                    return bad(format!(
+                        "runners.{name}.usage = \"{u}\" is not known (expected \"claude-transcript\")"
+                    ));
+                }
+            }
+        }
+        for (model, p) in &self.pricing {
+            let all = [Some(p.input), Some(p.output), p.cache_write, p.cache_write_1h, p.cache_read];
+            if all.iter().flatten().any(|v| !v.is_finite() || *v < 0.0) {
+                return bad(format!("pricing.\"{model}\" has a negative or non-numeric price"));
+            }
+        }
+        self.theme(&self.ui.theme)?;
+        crate::tui::keymap::Keymap::new(&self.keys)?;
+        Icons::new(IconSet::Ascii, &self.icons)?;
+        Ok(())
+    }
+
+    /// Resolves a theme by name, following `base` links.
+    pub fn theme(&self, name: &str) -> Result<Theme> {
+        theme::resolve(&self.themes, name)
+    }
+
+    /// Theme names in a stable order, the configured one first.
+    pub fn theme_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.themes.keys().filter(|n| **n != self.ui.theme).cloned().collect();
+        names.insert(0, self.ui.theme.clone());
+        names
+    }
+
+    pub fn host(&self, name: &str) -> Result<&HostConfig> {
+        self.hosts.get(name).ok_or_else(|| {
+            Error::Invalid(format!(
+                "session host '{name}' is not configured (configured: {})",
+                self.hosts.keys().cloned().collect::<Vec<_>>().join(", ")
+            ))
+        })
+    }
+
+    pub fn runner(&self, name: &str) -> Result<&RunnerConfig> {
+        self.runners.get(name).ok_or_else(|| {
+            Error::Invalid(format!(
+                "agent runner '{name}' is not configured (configured: {})",
+                self.runners.keys().cloned().collect::<Vec<_>>().join(", ")
+            ))
+        })
+    }
+
+    /// The merged configuration as TOML, for `tms config`.
+    pub fn to_toml(&self) -> String {
+        toml::to_string_pretty(self).unwrap_or_default()
+    }
+}
+
+/// Small choices tms remembers between runs (never hand-edited).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct State {
+    /// Answer to the first-run "do these icons render?" question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icons: Option<String>,
+    /// Theme picked with the theme-cycle key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+}
+
+impl State {
+    pub fn load(path: &Path) -> State {
+        std::fs::read_to_string(path).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, toml::to_string(self).unwrap_or_default())?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    #[test]
+    fn defaults_are_valid_and_complete() {
+        let c = Config::defaults();
+        assert_eq!(c.ui.theme, "tokyo-night");
+        assert_eq!(c.ui.icons, "auto");
+        assert_eq!(c.agent.lease_secs, 900);
+        assert!(c.agent.require_evidence);
+        assert_eq!(c.hosts.keys().collect::<Vec<_>>(), vec!["herdr", "rex", "tmux", "tuios"]);
+        assert!(!c.hosts["tmux"].untested && c.hosts["herdr"].untested);
+        assert!(c.runners["claude"].start.contains("{conversation}"));
+        assert!(c.pricing.len() >= 8);
+        for name in c.themes.keys() {
+            c.theme(name).unwrap();
+        }
+        assert_eq!(c.theme_names()[0], "tokyo-night");
+        assert_eq!(c.theme_names().len(), c.themes.len());
+    }
+
+    #[test]
+    fn user_file_overrides_only_what_it_names() {
+        let c = Config::from_user_toml(
+            r##"
+            [ui]
+            theme = "mine"
+            [agent]
+            lease_secs = 60
+            [keys]
+            quit = ["Q"]
+            [hosts.tmux]
+            install_hint = "ask ops"
+            [hosts.zellij]
+            bin = "zellij"
+            start = "zellij run -n {session} -- {command}"
+            attach = "zellij attach {session}"
+            [pricing."my-model"]
+            input = 1.0
+            output = 2.0
+            [themes.mine]
+            base = "tokyo-night"
+            accent = "#ff0000"
+            "##,
+        )
+        .unwrap();
+        assert_eq!(c.ui.theme, "mine");
+        assert_eq!(c.ui.icons, "auto", "untouched keys keep their defaults");
+        assert_eq!(c.agent.lease_secs, 60);
+        assert_eq!(c.agent.default_host, "tmux");
+        assert_eq!(c.keys["quit"], vec!["Q"]);
+        assert_eq!(c.hosts["tmux"].install_hint, "ask ops");
+        assert!(c.hosts["tmux"].start.contains("new-session"), "the rest of the preset survives");
+        assert_eq!(c.hosts["zellij"].alive, None);
+        assert_eq!(c.pricing["my-model"].cache_read, None);
+        assert_eq!(c.theme("mine").unwrap().accent, ratatui::style::Color::Rgb(255, 0, 0));
+        assert_eq!(c.host("zellij").unwrap().bin, "zellij");
+        assert!(c.host("screen").unwrap_err().to_string().contains("configured: herdr, rex, tmux, tuios, zellij"));
+        assert_eq!(c.runner("claude").unwrap().bin, "claude");
+        assert_eq!(c.runner("nope").unwrap_err().exit_code(), 2);
+    }
+
+    #[test]
+    fn mistakes_are_reported() {
+        let cases = [
+            ("[ui]\nthem = \"x\"", "unknown field"),
+            ("not toml at all [", "expected"),
+            ("[ui]\nicons = \"emoji\"", "auto, nerd, unicode or ascii"),
+            ("[ui]\ntheme = \"missing\"", "theme 'missing'"),
+            ("[ui]\nrefresh_ms = 5", "at least 100"),
+            ("[agent]\nlease_secs = 1", "at least 10"),
+            ("[agent]\ndefault_role = \"Dev Ops\"", "role"),
+            ("[hosts.x]\nbin = \"x\"\nstart = \"x {session}\"\nattach = \"x a\"", "must contain {command}"),
+            ("[hosts.x]\nbin = \"\"\nstart = \"x {command}\"\nattach = \"x a\"", "hosts.x.bin must not be empty"),
+            ("[runners.x]\nbin = \"x\"\nstart = \" \"", "needs both bin and start"),
+            ("[runners.claude]\nusage = \"magic\"", "is not known"),
+            ("[pricing.m]\ninput = -1.0\noutput = 1.0", "negative"),
+            ("[pricing.m]\ninput = 1.0\noutput = 1.0\ncached = 2.0", "unknown field"),
+            ("[keys]\nfly = [\"x\"]", "keys.fly is not an action"),
+            ("[icons]\nsparkle = \"*\"", "icons.sparkle is not an icon name"),
+        ];
+        for (toml, expect) in cases {
+            let err = Config::from_user_toml(toml).unwrap_err();
+            assert_eq!(err.exit_code(), 2);
+            assert!(err.to_string().contains(expect), "{toml:?} gave: {err}");
+        }
+    }
+
+    #[test]
+    fn printed_config_round_trips() {
+        let c = Config::defaults();
+        let printed = c.to_toml();
+        assert!(printed.contains("[hosts.tmux]") && printed.contains("[themes.tokyo-night]"));
+        assert_eq!(Config::from_user_toml(&printed).unwrap(), c);
+    }
+
+    #[test]
+    fn paths_follow_xdg_and_overrides() {
+        let p = Paths::resolve(&env(&[("HOME", "/home/me")]));
+        assert_eq!(p.config_file, PathBuf::from("/home/me/.config/tms/config.toml"));
+        assert_eq!(p.db_file, PathBuf::from("/home/me/.local/share/tms/tms.db"));
+        assert_eq!(p.data_dir(), PathBuf::from("/home/me/.local/share/tms"));
+        assert_eq!(p.themes_dir(), PathBuf::from("/home/me/.config/tms/themes"));
+        assert_eq!(p.state_file(), PathBuf::from("/home/me/.local/share/tms/state.toml"));
+
+        let p = Paths::resolve(&env(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "/c"), ("XDG_DATA_HOME", "/d")]));
+        assert_eq!((p.config_file, p.db_file), (PathBuf::from("/c/tms/config.toml"), PathBuf::from("/d/tms/tms.db")));
+
+        let p = Paths::resolve(&env(&[
+            ("HOME", "/h"),
+            ("TMS_CONFIG", "/x/c.toml"),
+            ("TMS_DB", "/y/t.db"),
+            ("XDG_DATA_HOME", " "),
+        ]));
+        assert_eq!((p.config_file, p.db_file), (PathBuf::from("/x/c.toml"), PathBuf::from("/y/t.db")));
+
+        let bare = Paths::resolve(&env(&[]));
+        assert_eq!(bare.db_file, PathBuf::from("./.local/share/tms/tms.db"));
+        let odd = Paths { config_file: PathBuf::from("/"), db_file: PathBuf::from("/") };
+        assert_eq!((odd.data_dir(), odd.themes_dir()), (PathBuf::from("."), PathBuf::from("themes")));
+        assert!(Paths::from_env().db_file.ends_with("tms.db") || std::env::var("TMS_DB").is_ok());
+    }
+
+    #[test]
+    fn load_reads_the_file_and_theme_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { config_file: dir.path().join("tms/config.toml"), db_file: dir.path().join("data/tms.db") };
+        assert_eq!(Config::load(&paths).unwrap(), Config::defaults(), "a missing file means defaults");
+
+        std::fs::create_dir_all(paths.themes_dir()).unwrap();
+        std::fs::write(&paths.config_file, "[ui]\ntheme = \"neon\"\n").unwrap();
+        let missing = Config::load(&paths).unwrap_err().to_string();
+        assert!(missing.contains("config.toml") && missing.contains("theme 'neon'"), "{missing}");
+
+        std::fs::write(paths.themes_dir().join("neon.toml"), "base = \"gruvbox-dark\"\naccent = \"#00ff00\"\n")
+            .unwrap();
+        std::fs::write(paths.themes_dir().join("notes.txt"), "ignored").unwrap();
+        let c = Config::load(&paths).unwrap();
+        assert_eq!(c.theme("neon").unwrap().accent, ratatui::style::Color::Rgb(0, 255, 0));
+
+        std::fs::write(paths.themes_dir().join("broken.toml"), "accent = 5").unwrap();
+        assert!(Config::load(&paths).unwrap_err().to_string().contains("broken.toml"));
+        std::fs::remove_file(paths.themes_dir().join("broken.toml")).unwrap();
+
+        std::fs::write(&paths.config_file, "[ui\n").unwrap();
+        assert!(Config::load(&paths).unwrap_err().to_string().contains("config.toml"));
+        std::fs::remove_file(&paths.config_file).unwrap();
+        std::fs::create_dir(&paths.config_file).unwrap();
+        assert!(Config::load(&paths).unwrap_err().to_string().contains("cannot read"));
+    }
+
+    #[test]
+    fn state_is_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deep/state.toml");
+        assert_eq!(State::load(&path), State::default());
+        let s = State { icons: Some("unicode".into()), theme: None };
+        s.save(&path).unwrap();
+        assert_eq!(State::load(&path), s);
+        std::fs::write(&path, "garbage [").unwrap();
+        assert_eq!(State::load(&path), State::default());
+    }
+}

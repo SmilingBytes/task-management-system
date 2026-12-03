@@ -1,0 +1,1272 @@
+//! Drawing. Reads the state and paints it; never changes anything except the
+//! two scroll measurements the state needs back.
+
+use chrono::{DateTime, Utc};
+use ratatui::layout::{Alignment, Constraint, Layout, Position, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Cell, Clear, Padding, Paragraph, Row, Table, TableState, Wrap};
+use ratatui::Frame;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use super::action::Action;
+use super::form::{FieldKind, Form};
+use super::state::{Confirm, ConfirmPurpose, Detail, Dialog, Picker, Tab, TextView, Ui, View};
+use crate::cli::render::ago;
+use crate::config::icons::IconSet;
+use crate::domain::agent::combined_progress;
+use crate::domain::naming::short_name;
+use crate::domain::usage::{format_cost, format_tokens};
+use crate::domain::{AgentStatus, LogLevel, NoteKind, Priority, Session, Stage, Task, TokenCounts};
+use crate::services::tasks::TaskDetail;
+
+/// Cuts `s` to at most `width` columns, ending in `…` when something was cut.
+pub fn fit(s: &str, width: usize) -> String {
+    if s.width() <= width {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in s.chars() {
+        let w = c.width().unwrap_or(0);
+        if used + w + 1 > width {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    if width > 0 {
+        out.push('…');
+    }
+    out
+}
+
+/// A rectangle of at most `w` × `h` in the middle of `area`.
+fn centered(area: Rect, w: u16, h: u16) -> Rect {
+    let (w, h) = (w.min(area.width), h.min(area.height));
+    Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h }
+}
+
+struct Painter<'u, 'a> {
+    ui: &'u Ui<'a>,
+    now: DateTime<Utc>,
+}
+
+pub fn draw(f: &mut Frame, ui: &Ui) {
+    let p = Painter { ui, now: ui.app.clock.now() };
+    let t = &ui.theme;
+    let area = f.area();
+    f.render_widget(Block::new().style(Style::new().bg(t.bg).fg(t.text)), area);
+    if area.width < 60 || area.height < 12 {
+        let msg =
+            Paragraph::new("The window is too small for tms.\nMake it at least 60 × 12.").alignment(Alignment::Center);
+        f.render_widget(msg.style(Style::new().fg(t.muted)), centered(area, area.width, 2));
+        return;
+    }
+    let [head, body, foot] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(0), Constraint::Length(1)]).areas(area);
+    p.header(f, head);
+    let body = Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body };
+    match (&ui.detail, &ui.data.detail) {
+        (Some(d), Some(data)) => p.detail(f, body, d, data),
+        _ => match ui.view {
+            View::Board => p.board(f, body),
+            View::List => p.list(f, body),
+            View::Review => p.review(f, body),
+            View::Agents => p.agents(f, body),
+            View::Projects => p.projects(f, body),
+        },
+    }
+    p.footer(f, foot);
+    if let Some(dialog) = &ui.dialog {
+        match dialog {
+            Dialog::Form { form, .. } => p.form(f, area, form),
+            Dialog::Picker(picker) => p.picker(f, area, picker),
+            Dialog::Confirm(c) => p.confirm(f, area, c),
+            Dialog::Text(text) => p.text(f, area, text),
+        }
+    }
+}
+
+impl Painter<'_, '_> {
+    fn icon(&self, name: &str) -> &str {
+        self.ui.icons.get(name)
+    }
+
+    fn stage_color(&self, stage: Stage) -> Color {
+        let t = &self.ui.theme;
+        match stage {
+            Stage::Backlog => t.muted,
+            Stage::Ready => t.blue,
+            Stage::InProgress => t.yellow,
+            Stage::Review => t.magenta,
+            Stage::Done => t.green,
+        }
+    }
+
+    fn status_color(&self, status: AgentStatus) -> Color {
+        let t = &self.ui.theme;
+        match status {
+            AgentStatus::Starting => t.cyan,
+            AgentStatus::Working => t.green,
+            AgentStatus::Stale => t.orange,
+            AgentStatus::Submitted => t.magenta,
+            AgentStatus::Released | AgentStatus::Stopped => t.muted,
+        }
+    }
+
+    fn priority_span(&self, p: Priority) -> Span<'static> {
+        let t = &self.ui.theme;
+        let color = match p {
+            Priority::Urgent => t.red,
+            Priority::High => t.orange,
+            Priority::Normal | Priority::Low => t.faint,
+        };
+        Span::styled(self.icon(p.as_str()).to_string(), Style::new().fg(color))
+    }
+
+    /// A progress bar of `width` cells followed by the percentage.
+    fn bar(&self, pct: u8, width: usize, color: Color) -> Vec<Span<'static>> {
+        let (full, empty) = if self.ui.icons.set == IconSet::Ascii { ("=", "-") } else { ("━", "─") };
+        let filled = (usize::from(pct.min(100)) * width).div_ceil(100).min(width);
+        vec![
+            Span::styled(full.repeat(filled), Style::new().fg(color)),
+            Span::styled(empty.repeat(width - filled), Style::new().fg(self.ui.theme.faint)),
+            Span::styled(format!(" {pct:>3}%"), Style::new().fg(self.ui.theme.muted)),
+        ]
+    }
+
+    fn status(&self, s: &Session) -> AgentStatus {
+        s.status(self.now, self.ui.app.ctx().lease)
+    }
+
+    fn task_progress(&self, t: &Task) -> u8 {
+        let sessions: Vec<Session> = self.ui.sessions_of(t.id).into_iter().cloned().collect();
+        combined_progress(&sessions).unwrap_or(t.progress)
+    }
+
+    /// `▶ dev·be  ✓ ui·fe` for the agents engaged on a task.
+    fn agent_spans(&self, id: i64) -> Vec<Span<'static>> {
+        let mut spans = Vec::new();
+        for s in self.ui.sessions_of(id).into_iter().filter(|s| s.state.is_engaged()) {
+            let status = self.status(s);
+            if !spans.is_empty() {
+                spans.push(Span::raw("  "));
+            }
+            spans.push(Span::styled(
+                format!("{} ", self.icon(status.as_str())),
+                Style::new().fg(self.status_color(status)),
+            ));
+            spans.push(Span::styled(short_name(&s.name), Style::new().fg(self.ui.theme.muted)));
+        }
+        spans
+    }
+
+    fn cost_of(&self, id: i64) -> Option<String> {
+        self.ui.data.usage.get(&id).filter(|u| !u.tokens.is_zero()).map(|u| match u.cost {
+            Some(_) => format_cost(u.cost),
+            None => format!("{} tok", format_tokens(u.tokens.total())),
+        })
+    }
+
+    // ---- frame -----------------------------------------------------------
+
+    fn header(&self, f: &mut Frame, area: Rect) {
+        let ui = self.ui;
+        let t = &ui.theme;
+        let mut spans = vec![
+            Span::styled(" tms ", Style::new().bg(t.accent).fg(t.bg).add_modifier(Modifier::BOLD)),
+            Span::raw(" "),
+        ];
+        let ctx = ui.app.ctx();
+        let live = ui.data.sessions.iter().filter(|s| s.is_live(self.now, ctx.lease)).count();
+        for (i, view) in View::ALL.iter().enumerate() {
+            let count = match view {
+                View::Review => ui.review_tasks().len(),
+                View::Agents => live,
+                _ => 0,
+            };
+            let active = *view == ui.view;
+            let style =
+                if active { Style::new().fg(t.accent).add_modifier(Modifier::BOLD) } else { Style::new().fg(t.muted) };
+            spans.push(Span::styled(format!(" {} ", i + 1), Style::new().fg(if active { t.accent } else { t.faint })));
+            spans.push(Span::styled(view.label(), style));
+            if count > 0 {
+                let color = if *view == View::Review { t.magenta } else { t.green };
+                spans.push(Span::styled(format!(" {count}"), Style::new().fg(color).add_modifier(Modifier::BOLD)));
+            }
+            spans.push(Span::raw(" "));
+        }
+        f.render_widget(Line::from(spans), area);
+
+        let mut right = Vec::new();
+        if !ui.search.is_empty() {
+            right.push(Span::styled(format!("{} {}   ", self.icon("search"), ui.search), Style::new().fg(t.yellow)));
+        }
+        if let Some(stack) = ui.stack {
+            right.push(Span::styled(format!("{}   ", stack.as_str()), Style::new().fg(t.cyan)));
+        }
+        if ui.show_archived {
+            right.push(Span::styled("+archived   ", Style::new().fg(t.muted)));
+        }
+        let project = ui.project.map_or("all projects", |id| ui.project_name(id));
+        right.push(Span::styled(format!("{} {project} ", self.icon("project")), Style::new().fg(t.blue)));
+        f.render_widget(Line::from(right).alignment(Alignment::Right), area);
+    }
+
+    fn hints(&self) -> Vec<(Action, &'static str)> {
+        use Action::*;
+        if self.ui.detail.is_some() {
+            return vec![
+                (Right, "tabs"),
+                (StartAgents, "start"),
+                (Attach, "attach"),
+                (AddCriterion, "criterion"),
+                (ToggleCriterion, "tick"),
+                (Edit, "edit"),
+                (Back, "back"),
+                (Help, "help"),
+            ];
+        }
+        match self.ui.view {
+            View::Board | View::List => vec![
+                (New, "new"),
+                (Open, "open"),
+                (StartAgents, "start agents"),
+                (StageNext, "advance"),
+                (Search, "search"),
+                (PickProject, "project"),
+                (Palette, "commands"),
+                (Help, "help"),
+            ],
+            View::Review => vec![
+                (Approve, "approve"),
+                (RequestChanges, "request changes"),
+                (Diff, "diff"),
+                (Open, "open"),
+                (Help, "help"),
+            ],
+            View::Agents => vec![
+                (Attach, "attach"),
+                (StopAgent, "stop"),
+                (Resume, "resume"),
+                (FollowLog, "log"),
+                (Open, "task"),
+                (Help, "help"),
+            ],
+            View::Projects => {
+                vec![(New, "new"), (Edit, "edit"), (Open, "show tasks"), (Archive, "archive"), (Help, "help")]
+            }
+        }
+    }
+
+    fn footer(&self, f: &mut Frame, area: Rect) {
+        let ui = self.ui;
+        let t = &ui.theme;
+        let mut spans = vec![Span::raw(" ")];
+        for (action, label) in self.hints() {
+            let key = ui.keymap.hint(action);
+            if key.is_empty() {
+                continue;
+            }
+            spans.push(Span::styled(key, Style::new().fg(t.accent)));
+            spans.push(Span::styled(format!(" {label}   "), Style::new().fg(t.muted)));
+        }
+        f.render_widget(Line::from(spans), area);
+        let right = if let Some(toast) = &ui.toast {
+            Span::styled(
+                format!(" {} ", toast.text),
+                Style::new().fg(t.bg).bg(if toast.error { t.red } else { t.green }),
+            )
+        } else if !ui.pending.is_empty() {
+            Span::styled(format!(" {} … ", ui.pending_text()), Style::new().fg(t.yellow))
+        } else {
+            let total = ui.data.usage.values().filter_map(|u| u.cost).fold(0.0, |a, b| a + b);
+            Span::styled(
+                format!("{} {} ", self.icon("cost"), format_cost(Some(total)).trim_start_matches('$')),
+                Style::new().fg(t.faint),
+            )
+        };
+        let width = (right.content.width() as u16).min(area.width);
+        let slot = Rect { x: area.x + area.width - width, width, ..area };
+        f.render_widget(Clear, slot);
+        f.render_widget(Line::from(right).style(Style::new().bg(t.bg)), slot);
+    }
+
+    fn empty(&self, f: &mut Frame, area: Rect, text: &str) {
+        let msg =
+            Paragraph::new(text.to_string()).alignment(Alignment::Center).style(Style::new().fg(self.ui.theme.muted));
+        f.render_widget(msg, centered(area, area.width, text.lines().count() as u16));
+    }
+
+    fn nothing_yet(&self) -> Option<String> {
+        let ui = self.ui;
+        if ui.data.projects.is_empty() {
+            Some(format!("No projects yet.\nPress {} to create the first one.", ui.keymap.hint(Action::New)))
+        } else if ui.data.tasks.is_empty() {
+            let filtered = !ui.search.is_empty() || ui.stack.is_some() || ui.project.is_some();
+            Some(if filtered {
+                format!("No tasks match the current filters.\nPress {} to clear them.", ui.keymap.hint(Action::Back))
+            } else {
+                format!("No tasks yet.\nPress {} to create one.", ui.keymap.hint(Action::New))
+            })
+        } else {
+            None
+        }
+    }
+
+    // ---- views -----------------------------------------------------------
+
+    fn board(&self, f: &mut Frame, area: Rect) {
+        let ui = self.ui;
+        let t = &ui.theme;
+        if let Some(msg) = self.nothing_yet() {
+            return self.empty(f, area, &msg);
+        }
+        let columns = Layout::horizontal([Constraint::Ratio(1, 5); 5]).spacing(1).split(area);
+        for (i, stage) in Stage::ALL.iter().enumerate() {
+            let col = columns[i];
+            let tasks = ui.column_tasks(*stage);
+            let focused = i == ui.column;
+            let color = self.stage_color(*stage);
+            let mut title = Style::new().fg(color);
+            if focused {
+                title = title.add_modifier(Modifier::BOLD);
+            }
+            let head = Line::from(vec![
+                Span::styled(format!(" {} {}", self.icon(stage.as_str()), stage.label()), title),
+                Span::styled(format!("  {}", tasks.len()), Style::new().fg(t.faint)),
+            ]);
+            f.render_widget(head, Rect { height: 1, ..col });
+            let rule = if self.ui.icons.set == IconSet::Ascii { "-" } else { "─" };
+            let rule_style = Style::new().fg(if focused { color } else { t.border });
+            f.render_widget(
+                Span::styled(rule.repeat(col.width as usize), rule_style),
+                Rect { y: col.y + 1, height: 1, ..col },
+            );
+
+            let cards = Rect { y: col.y + 2, height: col.height.saturating_sub(2), ..col };
+            let capacity = (cards.height as usize / 4).max(1);
+            let offset = ui.rows[i].saturating_sub(capacity - 1);
+            for (slot, task) in tasks.iter().skip(offset).take(capacity).enumerate() {
+                let rect = Rect {
+                    y: cards.y + (slot * 4) as u16,
+                    height: 3.min(cards.height.saturating_sub((slot * 4) as u16)),
+                    ..cards
+                };
+                self.card(f, rect, task, focused && slot + offset == ui.rows[i]);
+            }
+            if tasks.len() > offset + capacity {
+                let more = format!(" +{} more", tasks.len() - offset - capacity);
+                let y = cards.y + cards.height.saturating_sub(1);
+                f.render_widget(Span::styled(more, Style::new().fg(t.faint)), Rect { y, height: 1, ..cards });
+            }
+        }
+    }
+
+    fn card(&self, f: &mut Frame, area: Rect, task: &Task, selected: bool) {
+        let ui = self.ui;
+        let t = &ui.theme;
+        let width = area.width as usize;
+        let bg = if selected { t.selection } else { t.bg };
+        let marker = if selected {
+            Span::styled(if ui.icons.set == IconSet::Ascii { ">" } else { "▌" }, Style::new().fg(t.accent))
+        } else {
+            Span::raw(" ")
+        };
+        let key = task.key();
+        let title_width = width.saturating_sub(key.width() + 5);
+        let mut title_style = Style::new().fg(t.text);
+        if selected {
+            title_style = title_style.add_modifier(Modifier::BOLD);
+        }
+        if task.archived {
+            title_style = Style::new().fg(t.faint).add_modifier(Modifier::CROSSED_OUT);
+        }
+        let line1 = Line::from(vec![
+            marker.clone(),
+            Span::styled(key, Style::new().fg(self.stage_color(task.stage))),
+            Span::raw(" "),
+            self.priority_span(task.priority),
+            Span::raw(" "),
+            Span::styled(fit(&task.title, title_width), title_style),
+        ]);
+        let mut line2 = vec![
+            marker.clone(),
+            Span::styled(format!("{} · {} ", task.kind.branch_prefix(), task.stack.short()), Style::new().fg(t.muted)),
+        ];
+        let bar_width = width.saturating_sub(line2[1].content.width() + 8).clamp(4, 12);
+        line2.extend(self.bar(self.task_progress(task), bar_width, self.stage_color(task.stage)));
+
+        let mut line3 = vec![marker];
+        if task.blocked {
+            let why = task.blocked_reason.as_deref().unwrap_or("blocked");
+            line3.push(Span::styled(
+                fit(&format!("{} {why}", self.icon("blocked")), width.saturating_sub(2)),
+                Style::new().fg(t.red),
+            ));
+        } else {
+            let agents = self.agent_spans(task.id);
+            let has_agents = !agents.is_empty();
+            line3.extend(agents);
+            if let Some(cost) = self.cost_of(task.id) {
+                line3.push(Span::styled(
+                    format!("{}{cost}", if has_agents { "  " } else { "" }),
+                    Style::new().fg(t.faint),
+                ));
+            } else if !has_agents {
+                let hint = if ui.project.is_none() {
+                    ui.project_name(task.project_id).to_string()
+                } else {
+                    task.branch.clone()
+                };
+                line3.push(Span::styled(fit(&hint, width.saturating_sub(2)), Style::new().fg(t.faint)));
+            }
+        }
+        let text = Paragraph::new(vec![line1, Line::from(line2), Line::from(line3)]).style(Style::new().bg(bg));
+        f.render_widget(text, area);
+    }
+
+    fn table<'r>(
+        &self,
+        f: &mut Frame,
+        area: Rect,
+        header: &[&str],
+        widths: &[Constraint],
+        rows: Vec<Row<'r>>,
+        selected: usize,
+    ) {
+        let t = &self.ui.theme;
+        let head = Row::new(header.iter().map(|h| Cell::from(h.to_string())))
+            .style(Style::new().fg(t.faint).add_modifier(Modifier::BOLD));
+        let table = Table::new(rows, widths.to_vec())
+            .header(head.bottom_margin(1))
+            .column_spacing(2)
+            .row_highlight_style(Style::new().bg(t.selection).add_modifier(Modifier::BOLD))
+            .highlight_symbol(if self.ui.icons.set == IconSet::Ascii { "> " } else { "▌ " });
+        let mut state = TableState::default().with_selected(Some(selected));
+        f.render_stateful_widget(
+            table,
+            Rect { x: area.x + 1, width: area.width.saturating_sub(2), ..area },
+            &mut state,
+        );
+    }
+
+    fn stage_cell(&self, task: &Task) -> Cell<'static> {
+        let mut spans = vec![Span::styled(
+            format!("{} {}", self.icon(task.stage.as_str()), task.stage.label()),
+            Style::new().fg(self.stage_color(task.stage)),
+        )];
+        if task.blocked {
+            spans.push(Span::styled(format!(" {}", self.icon("blocked")), Style::new().fg(self.ui.theme.red)));
+        }
+        Cell::from(Line::from(spans))
+    }
+
+    fn list(&self, f: &mut Frame, area: Rect) {
+        let ui = self.ui;
+        let t = &ui.theme;
+        if let Some(msg) = self.nothing_yet() {
+            return self.empty(f, area, &msg);
+        }
+        let rows = ui
+            .list_tasks()
+            .into_iter()
+            .map(|task| {
+                Row::new(vec![
+                    Cell::from(Span::styled(task.key(), Style::new().fg(self.stage_color(task.stage)))),
+                    self.stage_cell(task),
+                    Cell::from(Line::from(self.bar(self.task_progress(task), 8, self.stage_color(task.stage)))),
+                    Cell::from(Line::from(vec![
+                        self.priority_span(task.priority),
+                        Span::raw(format!(" {}", task.priority.as_str())),
+                    ])),
+                    Cell::from(Span::styled(task.kind.as_str(), Style::new().fg(t.muted))),
+                    Cell::from(Span::styled(task.stack.as_str(), Style::new().fg(t.muted))),
+                    Cell::from(Line::from(self.agent_spans(task.id))),
+                    Cell::from(Span::styled(self.cost_of(task.id).unwrap_or_default(), Style::new().fg(t.muted))),
+                    Cell::from(task.title.clone()),
+                ])
+            })
+            .collect();
+        use Constraint::{Length, Min};
+        let widths =
+            [Length(6), Length(15), Length(13), Length(9), Length(8), Length(10), Length(22), Length(9), Min(16)];
+        self.table(
+            f,
+            area,
+            &["ID", "STAGE", "PROGRESS", "PRIORITY", "TYPE", "STACK", "AGENTS", "COST", "TITLE"],
+            &widths,
+            rows,
+            ui.list_row,
+        );
+    }
+
+    fn panel(&self, title: &str, focused: bool) -> Block<'static> {
+        let t = &self.ui.theme;
+        let border = if self.ui.icons.set == IconSet::Ascii { BorderType::Plain } else { BorderType::Rounded };
+        Block::bordered()
+            .border_type(border)
+            .border_style(Style::new().fg(if focused { t.focus } else { t.border }))
+            .title(Span::styled(format!(" {title} "), Style::new().fg(if focused { t.accent } else { t.muted })))
+            .padding(Padding::horizontal(1))
+    }
+
+    fn review(&self, f: &mut Frame, area: Rect) {
+        let ui = self.ui;
+        let t = &ui.theme;
+        let tasks = ui.review_tasks();
+        if tasks.is_empty() {
+            return self.empty(f, area, "Nothing is waiting for review.\nTasks arrive here when their agents submit.");
+        }
+        let [left, right] = Layout::horizontal([Constraint::Percentage(38), Constraint::Percentage(62)]).areas(area);
+        let block = self.panel(&format!("Waiting for you · {}", tasks.len()), true);
+        let inner = block.inner(left);
+        f.render_widget(block, left);
+        let capacity = (inner.height as usize / 3).max(1);
+        let offset = ui.review_row.saturating_sub(capacity - 1);
+        for (slot, task) in tasks.iter().skip(offset).take(capacity).enumerate() {
+            let selected = slot + offset == ui.review_row;
+            let style = Style::new().bg(if selected { t.selection } else { t.bg });
+            let submitted = ui
+                .sessions_of(task.id)
+                .iter()
+                .filter_map(|s| s.ended_at)
+                .max()
+                .map(|at| format!("submitted {}", ago(self.now, at)));
+            let lines = vec![
+                Line::from(vec![
+                    Span::styled(format!("{} ", task.key()), Style::new().fg(t.magenta)),
+                    Span::styled(
+                        fit(&task.title, (inner.width as usize).saturating_sub(7)),
+                        Style::new().fg(t.text).add_modifier(if selected { Modifier::BOLD } else { Modifier::empty() }),
+                    ),
+                ]),
+                Line::from(Span::styled(
+                    format!(
+                        "{} · {}",
+                        ui.project_name(task.project_id),
+                        submitted.unwrap_or_else(|| task.stack.as_str().to_string())
+                    ),
+                    Style::new().fg(t.muted),
+                )),
+            ];
+            let rect = Rect {
+                y: inner.y + (slot * 3) as u16,
+                height: 2.min(inner.height.saturating_sub((slot * 3) as u16)),
+                ..inner
+            };
+            f.render_widget(Paragraph::new(lines).style(style), rect);
+        }
+
+        let Some(task) = tasks.get(ui.review_row) else { return };
+        let block = self.panel(&format!("{} · {}", task.key(), fit(&task.title, 40)), false);
+        let inner = block.inner(right);
+        f.render_widget(block, right);
+        let mut lines: Vec<Line> = Vec::new();
+        let head = |text: &str| {
+            Line::from(Span::styled(text.to_string(), Style::new().fg(t.accent).add_modifier(Modifier::BOLD)))
+        };
+        let preview = ui.data.preview.as_ref().filter(|p| p.task == task.id);
+        if let Some(d) = preview.and_then(|p| p.detail.as_ref()) {
+            let met = d.criteria.iter().filter(|c| c.done).count();
+            lines.push(head(&format!("Acceptance criteria · {met}/{}", d.criteria.len())));
+            lines.extend(
+                d.criteria.iter().map(|c| self.criterion_line(c.done, &format!("{}. {}", c.position, c.text), false)),
+            );
+            lines.push(Line::default());
+            lines.push(head(&format!("Evidence · {}", d.evidence.len())));
+            lines.extend(d.evidence.iter().map(|e| self.evidence_line(e)));
+            if d.evidence.is_empty() {
+                lines.push(Line::from(Span::styled("  none attached", Style::new().fg(t.orange))));
+            }
+            lines.push(Line::default());
+        }
+        lines.push(head("Changes"));
+        for d in preview.map(|p| p.diffs.as_slice()).unwrap_or_default() {
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("  {} ", self.icon(if d.stack.as_str() == "be" { "backend" } else { "frontend" })),
+                    Style::new().fg(t.cyan),
+                ),
+                Span::styled(d.repo.clone(), Style::new().fg(t.muted)),
+            ]));
+            if !d.exists {
+                lines.push(Line::from(Span::styled(
+                    format!("    branch {} does not exist here", d.branch),
+                    Style::new().fg(t.orange),
+                )));
+                continue;
+            }
+            lines.push(Line::from(Span::styled(
+                format!("    {} commit(s) on {}", d.commits.len(), d.branch),
+                Style::new().fg(t.text),
+            )));
+            lines.extend(d.stat.lines().map(|l| self.diff_line(&format!("   {l}"), true)));
+        }
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    }
+
+    fn agents(&self, f: &mut Frame, area: Rect) {
+        let ui = self.ui;
+        let t = &ui.theme;
+        let sessions = ui.agent_rows();
+        if sessions.is_empty() {
+            let key = ui.keymap.hint(Action::StartAgents);
+            return self.empty(
+                f,
+                area,
+                &format!("No agents have worked here yet.\nSelect a task on the board and press {key} to start some."),
+            );
+        }
+        let rows = sessions
+            .iter()
+            .map(|s| {
+                let status = self.status(s);
+                let color = self.status_color(status);
+                let mut tokens = TokenCounts::default();
+                let mut cost = None;
+                for row in ui
+                    .data
+                    .usage
+                    .get(&s.task_id)
+                    .map(|u| u.rows.as_slice())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|r| r.session == s.name)
+                {
+                    tokens.input += row.tokens.total();
+                    cost = Some(cost.unwrap_or(0.0) + row.cost.unwrap_or(0.0));
+                }
+                Row::new(vec![
+                    Cell::from(Span::styled(s.name.clone(), Style::new().fg(t.text))),
+                    Cell::from(Span::styled(
+                        format!("{} {}", self.icon(status.as_str()), status.as_str()),
+                        Style::new().fg(color),
+                    )),
+                    Cell::from(Line::from(self.bar(s.progress, 8, color))),
+                    Cell::from(Span::styled(s.model.clone().unwrap_or_else(|| "-".into()), Style::new().fg(t.muted))),
+                    Cell::from(Span::styled(s.host.clone().unwrap_or_else(|| "-".into()), Style::new().fg(t.muted))),
+                    Cell::from(Span::styled(ago(self.now, s.last_seen()), Style::new().fg(t.muted))),
+                    Cell::from(Span::styled(
+                        if tokens.is_zero() { String::new() } else { format_tokens(tokens.input) },
+                        Style::new().fg(t.muted),
+                    )),
+                    Cell::from(Span::styled(
+                        if tokens.is_zero() { String::new() } else { format_cost(cost) },
+                        Style::new().fg(t.muted),
+                    )),
+                    Cell::from(Span::styled(s.note.clone().unwrap_or_default(), Style::new().fg(t.muted))),
+                ])
+            })
+            .collect();
+        use Constraint::{Length, Min};
+        let name = sessions.iter().map(|s| s.name.width()).max().unwrap_or(10).clamp(10, 40) as u16;
+        let widths =
+            [Length(name), Length(11), Length(13), Length(17), Length(6), Length(8), Length(6), Length(7), Min(8)];
+        self.table(
+            f,
+            area,
+            &["SESSION", "STATUS", "PROGRESS", "MODEL", "HOST", "SEEN", "TOKENS", "COST", "LAST NOTE"],
+            &widths,
+            rows,
+            ui.agent_row,
+        );
+    }
+
+    fn projects(&self, f: &mut Frame, area: Rect) {
+        let ui = self.ui;
+        let t = &ui.theme;
+        if ui.data.projects.is_empty() {
+            return self.empty(
+                f,
+                area,
+                &format!("No projects yet.\nPress {} to create the first one.", ui.keymap.hint(Action::New)),
+            );
+        }
+        let rows = ui
+            .data
+            .projects
+            .iter()
+            .map(|p| {
+                let (open, done) = ui.data.counts.get(&p.id).copied().unwrap_or_default();
+                let path = |v: &Option<String>| {
+                    Cell::from(Span::styled(v.clone().unwrap_or_else(|| "-".into()), Style::new().fg(t.muted)))
+                };
+                Row::new(vec![
+                    Cell::from(Span::styled(format!("{} {}", self.icon("project"), p.name), Style::new().fg(t.blue))),
+                    Cell::from(open.to_string()),
+                    Cell::from(Span::styled(done.to_string(), Style::new().fg(t.green))),
+                    Cell::from(Span::styled(p.base_branch.clone(), Style::new().fg(t.muted))),
+                    path(&p.backend_path),
+                    path(&p.frontend_path),
+                    Cell::from(Span::styled(p.description.clone(), Style::new().fg(t.muted))),
+                ])
+            })
+            .collect();
+        use Constraint::{Length, Min, Percentage};
+        let widths = [Length(20), Length(5), Length(5), Length(10), Percentage(22), Percentage(22), Min(10)];
+        self.table(
+            f,
+            area,
+            &["PROJECT", "OPEN", "DONE", "BASE", "BACKEND", "FRONTEND", "DESCRIPTION"],
+            &widths,
+            rows,
+            ui.project_row,
+        );
+    }
+
+    // ---- task detail -----------------------------------------------------
+
+    fn criterion_line(&self, done: bool, text: &str, selected: bool) -> Line<'static> {
+        let t = &self.ui.theme;
+        let icon = self.icon(if done { "checked" } else { "unchecked" }).to_string();
+        let mut style = Style::new().fg(if done { t.muted } else { t.text });
+        if selected {
+            style = style.bg(t.selection).add_modifier(Modifier::BOLD);
+        }
+        Line::from(vec![
+            Span::styled(format!("  {icon} "), Style::new().fg(if done { t.green } else { t.faint })),
+            Span::styled(text.to_string(), style),
+        ])
+    }
+
+    fn evidence_line(&self, e: &crate::domain::Evidence) -> Line<'static> {
+        let t = &self.ui.theme;
+        let (icon, color) = match e.passed {
+            Some(true) => ("pass", t.green),
+            Some(false) => ("fail", t.red),
+            None => ("evidence", t.muted),
+        };
+        let how = if e.verified { "ran by tms" } else { "reported by the agent" };
+        Line::from(vec![
+            Span::styled(format!("  {} ", self.icon(icon)), Style::new().fg(color)),
+            Span::styled(format!("{} · {}", e.kind.as_str(), e.title), Style::new().fg(t.text)),
+            Span::styled(format!(" · {how}"), Style::new().fg(if e.verified { t.cyan } else { t.faint })),
+        ])
+    }
+
+    fn diff_line(&self, line: &str, stat: bool) -> Line<'static> {
+        let t = &self.ui.theme;
+        let trimmed = line.trim_start();
+        let color = if stat {
+            t.muted
+        } else if trimmed.starts_with("+++")
+            || trimmed.starts_with("---")
+            || trimmed.starts_with("diff ")
+            || trimmed.starts_with("index ")
+        {
+            t.faint
+        } else if trimmed.starts_with('+') {
+            t.green
+        } else if trimmed.starts_with('-') {
+            t.red
+        } else if trimmed.starts_with("@@") {
+            t.cyan
+        } else {
+            t.text
+        };
+        Line::from(Span::styled(line.to_string(), Style::new().fg(color)))
+    }
+
+    fn when(&self, at: DateTime<Utc>) -> String {
+        if at.date_naive() == self.now.date_naive() {
+            at.format("%H:%M").to_string()
+        } else {
+            at.format("%m-%d %H:%M").to_string()
+        }
+    }
+
+    fn tab_lines(&self, d: &Detail, data: &TaskDetail) -> Vec<Line<'static>> {
+        let t = &self.ui.theme;
+        let head = |text: &str| {
+            Line::from(Span::styled(text.to_string(), Style::new().fg(t.accent).add_modifier(Modifier::BOLD)))
+        };
+        let faint = |text: String| Line::from(Span::styled(text, Style::new().fg(t.faint)));
+        let mut lines = Vec::new();
+        match d.tab {
+            Tab::Overview => {
+                let task = &data.task;
+                if task.blocked {
+                    let why = task.blocked_reason.as_deref().unwrap_or("no reason given");
+                    lines.push(Line::from(Span::styled(
+                        format!("{} Blocked: {why}", self.icon("blocked")),
+                        Style::new().fg(t.red),
+                    )));
+                    lines.push(Line::default());
+                }
+                let mut section = |title: &str, body: &str| {
+                    if !body.trim().is_empty() {
+                        lines.push(head(title));
+                        lines.extend(body.trim_end().lines().map(|l| Line::from(format!("  {l}"))));
+                        lines.push(Line::default());
+                    }
+                };
+                section("Description", &task.description);
+                section("Goal", &task.goal);
+                section("Constraints", &task.constraints);
+                let met = data.criteria.iter().filter(|c| c.done).count();
+                lines.push(head(&format!("Acceptance criteria · {met}/{}", data.criteria.len())));
+                if data.criteria.is_empty() {
+                    lines.push(faint(format!(
+                        "  none yet — press {} to add one",
+                        self.ui.keymap.hint(Action::AddCriterion)
+                    )));
+                }
+                for (i, c) in data.criteria.iter().enumerate() {
+                    lines.push(self.criterion_line(c.done, &format!("{}. {}", c.position, c.text), i == d.criterion));
+                }
+                lines.push(Line::default());
+                if !task.definition_of_done.trim().is_empty() {
+                    lines.push(head("Definition of done"));
+                    lines.extend(task.definition_of_done.trim_end().lines().map(|l| Line::from(format!("  {l}"))));
+                }
+            }
+            Tab::Activity => {
+                for e in &data.events {
+                    let human = e.actor.starts_with("human:");
+                    lines.push(Line::from(vec![
+                        Span::styled(format!("{}  ", self.when(e.at)), Style::new().fg(t.faint)),
+                        Span::styled(
+                            format!("{:<12} ", fit(&if human { e.actor.clone() } else { short_name(&e.actor) }, 12)),
+                            Style::new().fg(if human { t.blue } else { t.cyan }),
+                        ),
+                        Span::styled(format!("{:<18} ", e.kind), Style::new().fg(t.muted)),
+                        Span::raw(e.detail.replace('\n', " ")),
+                    ]));
+                }
+            }
+            Tab::Logs => {
+                if data.logs.is_empty() {
+                    lines.push(faint("No log lines yet. Agents write them with `tms agent log`.".to_string()));
+                }
+                for l in &data.logs {
+                    let color = match l.level {
+                        LogLevel::Info => t.muted,
+                        LogLevel::Warn => t.yellow,
+                        LogLevel::Error => t.red,
+                    };
+                    lines.push(Line::from(vec![
+                        Span::styled(format!("{}  ", self.when(l.at)), Style::new().fg(t.faint)),
+                        Span::styled(format!("{} ", self.icon(l.level.as_str())), Style::new().fg(color)),
+                        Span::styled(format!("{}  ", short_name(&l.session)), Style::new().fg(t.cyan)),
+                        Span::styled(
+                            l.message.replace('\n', " "),
+                            Style::new().fg(if l.level == LogLevel::Info { t.text } else { color }),
+                        ),
+                    ]));
+                }
+            }
+            Tab::Evidence => {
+                if data.evidence.is_empty() {
+                    lines.push(faint("No evidence yet. Agents attach it with `tms agent evidence`.".to_string()));
+                }
+                for e in &data.evidence {
+                    lines.push(self.evidence_line(e));
+                    let exit = e.exit_code.map(|c| format!(" · exit {c}")).unwrap_or_default();
+                    lines.push(faint(format!("    {} · {}{exit}", short_name(&e.session), self.when(e.at))));
+                    if let Some(cmd) = &e.command {
+                        lines.push(Line::from(Span::styled(format!("    $ {cmd}"), Style::new().fg(t.cyan))));
+                    }
+                    let body: Vec<&str> = e.body.trim_end().lines().collect();
+                    let skip = body.len().saturating_sub(8);
+                    if skip > 0 {
+                        lines.push(faint(format!("    … {skip} earlier lines")));
+                    }
+                    lines.extend(
+                        body.iter()
+                            .skip(skip)
+                            .map(|l| Line::from(Span::styled(format!("    {l}"), Style::new().fg(t.muted)))),
+                    );
+                    lines.push(Line::default());
+                }
+            }
+            Tab::Notes => {
+                if data.notes.is_empty() {
+                    lines.push(faint(format!(
+                        "No notes yet — press {} to write one.",
+                        self.ui.keymap.hint(Action::New)
+                    )));
+                }
+                for n in &data.notes {
+                    let (icon, color) = match n.kind {
+                        NoteKind::Note => ("note", t.blue),
+                        NoteKind::Decision => ("decision", t.yellow),
+                        NoteKind::Feedback => ("feedback", t.orange),
+                    };
+                    let author = if n.author.starts_with("human:") { n.author.clone() } else { short_name(&n.author) };
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            format!("{} {}", self.icon(icon), n.kind.as_str()),
+                            Style::new().fg(color).add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(format!(" · {author} · {}", self.when(n.at)), Style::new().fg(t.faint)),
+                    ]));
+                    lines.extend(n.body.trim_end().lines().map(|l| Line::from(format!("  {l}"))));
+                    lines.push(Line::default());
+                }
+            }
+        }
+        lines
+    }
+
+    /// Draws wrapped lines with a scroll offset and reports the scroll range
+    /// back. Returns the position (`30/66`) when there is more than one page.
+    fn scrolled(
+        &self,
+        f: &mut Frame,
+        area: Rect,
+        lines: Vec<Line<'static>>,
+        scroll: usize,
+        follow: bool,
+    ) -> Option<String> {
+        let width = area.width.max(1) as usize;
+        let total: usize = lines.iter().map(|l| l.width().max(1).div_ceil(width)).sum();
+        let max = total.saturating_sub(area.height as usize);
+        self.ui.page.set(area.height as usize);
+        self.ui.max_scroll.set(max);
+        let offset = if follow { max } else { scroll.min(max) };
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((offset as u16, 0)), area);
+        (max > 0).then(|| format!("{}/{total}", offset + area.height as usize))
+    }
+
+    fn detail(&self, f: &mut Frame, area: Rect, d: &Detail, data: &TaskDetail) {
+        let ui = self.ui;
+        let t = &ui.theme;
+        let task = &data.task;
+        let [title, _, body] =
+            Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Min(0)]).areas(area);
+        let stage = self.stage_color(task.stage);
+        let mut spans = vec![
+            Span::styled(format!(" {} ", task.key()), Style::new().bg(stage).fg(t.bg).add_modifier(Modifier::BOLD)),
+            Span::styled(format!(" {}", task.title), Style::new().fg(t.text).add_modifier(Modifier::BOLD)),
+        ];
+        if task.archived {
+            spans.push(Span::styled("  archived", Style::new().fg(t.faint)));
+        }
+        f.render_widget(Line::from(spans), title);
+        let pill = Line::from(Span::styled(
+            format!("{} {} ", self.icon(task.stage.as_str()), task.stage.label()),
+            Style::new().fg(stage),
+        ))
+        .alignment(Alignment::Right);
+        f.render_widget(pill, title);
+
+        let side_width = if area.width >= 96 { 40 } else { 0 };
+        let [main, side] =
+            Layout::horizontal([Constraint::Min(30), Constraint::Length(side_width)]).spacing(1).areas(body);
+        let [tabs, content] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(main);
+        let mut tab_spans = vec![Span::raw(" ")];
+        for tab in Tab::ALL {
+            let count = match tab {
+                Tab::Overview => None,
+                Tab::Activity => Some(data.events.len()),
+                Tab::Logs => Some(data.logs.len()),
+                Tab::Evidence => Some(data.evidence.len()),
+                Tab::Notes => Some(data.notes.len()),
+            };
+            let active = *tab == d.tab;
+            let style = if active {
+                Style::new().fg(t.accent).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else {
+                Style::new().fg(t.muted)
+            };
+            tab_spans.push(Span::styled(tab.label(), style));
+            if let Some(n) = count.filter(|n| *n > 0) {
+                tab_spans.push(Span::styled(format!(" {n}"), Style::new().fg(t.faint)));
+            }
+            tab_spans.push(Span::raw("   "));
+        }
+        if d.tab == Tab::Logs && d.follow {
+            tab_spans.push(Span::styled("following", Style::new().fg(t.green)));
+        }
+        f.render_widget(Line::from(tab_spans), tabs);
+        let content = Rect { x: content.x + 1, width: content.width.saturating_sub(2), ..content };
+        if let Some(at) = self.scrolled(f, content, self.tab_lines(d, data), d.scroll, d.follow && d.tab == Tab::Logs) {
+            let line = Line::from(Span::styled(format!("{at} "), Style::new().fg(t.faint))).alignment(Alignment::Right);
+            f.render_widget(line, Rect { height: 1, ..tabs });
+        }
+        if side_width > 0 {
+            self.sidebar(f, side, data);
+        }
+    }
+
+    fn sidebar(&self, f: &mut Frame, area: Rect, data: &TaskDetail) {
+        let ui = self.ui;
+        let t = &ui.theme;
+        let task = &data.task;
+        let agents_height = (data.agents.len() as u16 * 2 + 2).clamp(3, 12);
+        let [details, agents, usage] =
+            Layout::vertical([Constraint::Length(11), Constraint::Length(agents_height), Constraint::Min(7)])
+                .areas(area);
+        let width = details.width.saturating_sub(4) as usize;
+        let row = |icon: &str, label: &str, value: String| {
+            Line::from(vec![
+                Span::styled(format!("{:<2}{label:<9}", self.icon(icon)), Style::new().fg(t.faint)),
+                Span::styled(fit(&value, width.saturating_sub(11)), Style::new().fg(t.text)),
+            ])
+        };
+        let or_dash = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".to_string());
+        let mut progress = vec![Span::styled(format!("{:<11}", "  progress"), Style::new().fg(t.faint))];
+        let pct = combined_progress(&data.agents).unwrap_or(task.progress);
+        progress.extend(self.bar(pct, width.saturating_sub(17).clamp(4, 16), self.stage_color(task.stage)));
+        let lines = vec![
+            row("project", "project", data.project.name.clone()),
+            row("", "type", format!("{} · {}", task.kind.as_str(), task.stack.as_str())),
+            row(task.priority.as_str(), "priority", task.priority.as_str().to_string()),
+            row("branch", "branch", task.branch.clone()),
+            row("model", "model", or_dash(&task.model)),
+            row("link", "link", or_dash(&task.link)),
+            row("", "host", or_dash(&task.host)),
+            row("", "runner", or_dash(&task.runner)),
+            Line::from(progress),
+        ];
+        f.render_widget(Paragraph::new(lines).block(self.panel("Details", false)), details);
+
+        let mut lines = Vec::new();
+        for s in &data.agents {
+            let status = self.status(s);
+            let color = self.status_color(status);
+            let mut first = vec![
+                Span::styled(format!("{} ", self.icon(status.as_str())), Style::new().fg(color)),
+                Span::styled(format!("{:<12}", fit(&short_name(&s.name), 12)), Style::new().fg(t.text)),
+            ];
+            first.extend(self.bar(s.progress, 8, color));
+            lines.push(Line::from(first));
+            let note = s.note.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| status.as_str().to_string());
+            lines.push(Line::from(Span::styled(
+                fit(&format!("  {} · {}", ago(self.now, s.last_seen()), note), width),
+                Style::new().fg(t.faint),
+            )));
+        }
+        if lines.is_empty() {
+            lines.push(Line::from(Span::styled(
+                format!("none — {} starts some", ui.keymap.hint(Action::StartAgents)),
+                Style::new().fg(t.faint),
+            )));
+        }
+        f.render_widget(
+            Paragraph::new(lines).block(self.panel(&format!("Agents · {}", data.agents.len()), false)),
+            agents,
+        );
+
+        let summary = ui.data.usage.get(&task.id).cloned().unwrap_or_default();
+        let tok = |label: &str, n: u64| {
+            Line::from(vec![
+                Span::styled(format!("{label:<13}"), Style::new().fg(t.faint)),
+                Span::styled(format!("{:>9}", format_tokens(n)), Style::new().fg(t.text)),
+            ])
+        };
+        let mut lines = vec![
+            tok("input", summary.tokens.input),
+            tok("output", summary.tokens.output),
+            tok("cache write", summary.tokens.cache_write + summary.tokens.cache_write_1h),
+            tok("cache read", summary.tokens.cache_read),
+            Line::from(vec![
+                Span::styled(format!("{:<13}", "cost"), Style::new().fg(t.faint)),
+                Span::styled(
+                    format!("{:>9}", format_cost(summary.cost)),
+                    Style::new().fg(t.green).add_modifier(Modifier::BOLD),
+                ),
+            ]),
+        ];
+        if !summary.unpriced.is_empty() {
+            lines.push(Line::from(Span::styled(
+                fit(&format!("no price for {}", summary.unpriced.join(", ")), width),
+                Style::new().fg(t.orange),
+            )));
+        }
+        f.render_widget(Paragraph::new(lines).block(self.panel("Tokens and cost", false)), usage);
+    }
+
+    // ---- dialogs ---------------------------------------------------------
+
+    fn popup(&self, f: &mut Frame, area: Rect, title: &str, w: u16, h: u16) -> Rect {
+        let t = &self.ui.theme;
+        let rect = centered(area, w, h);
+        f.render_widget(Clear, rect);
+        let block = self.panel(title, true).style(Style::new().bg(t.panel).fg(t.text));
+        let inner = block.inner(rect);
+        f.render_widget(block, rect);
+        inner
+    }
+
+    fn keys_line(&self, f: &mut Frame, inner: Rect, text: &str) {
+        let line = Line::from(Span::styled(text.to_string(), Style::new().fg(self.ui.theme.faint)))
+            .alignment(Alignment::Right);
+        f.render_widget(line, Rect { y: inner.y + inner.height.saturating_sub(1), height: 1, ..inner });
+    }
+
+    fn form(&self, f: &mut Frame, area: Rect, form: &Form) {
+        let t = &self.ui.theme;
+        let label_width = form.fields.iter().map(|x| x.label.width()).max().unwrap_or(0);
+        let width = 76.min(area.width.saturating_sub(4));
+        let message_color = if form.error.is_some() { t.red } else { t.muted };
+        let message = form.error.clone().or_else(|| form.focused().map(|field| field.hint.clone())).unwrap_or_default();
+        // Room for the hint or error under the fields: two to six wrapped rows.
+        let wrap = (width as usize).saturating_sub(4).max(1);
+        let message_rows = message.lines().map(|l| l.width().max(1).div_ceil(wrap)).sum::<usize>().clamp(2, 6) as u16;
+        let visible = (form.fields.len() as u16).min(area.height.saturating_sub(message_rows + 7)).max(1);
+        let inner = self.popup(f, area, &form.title, width, visible + message_rows + 5);
+        let value_width = (inner.width as usize).saturating_sub(label_width + 5);
+        let gap = "  ";
+        let first = form.focus.saturating_sub(visible as usize - 1);
+        for (row, (i, field)) in form.fields.iter().enumerate().skip(first).take(visible as usize).enumerate() {
+            let focused = i == form.focus;
+            let y = inner.y + row as u16;
+            let label_style = Style::new().fg(if focused { t.accent } else { t.muted });
+            let mut spans = vec![Span::styled(format!("{:>label_width$}  ", field.label), label_style)];
+            let shown = field.display();
+            match &field.kind {
+                FieldKind::Choice { options, .. } => {
+                    let arrows = focused && options.len() > 1;
+                    spans.push(Span::styled(if arrows { "‹ " } else { "  " }, Style::new().fg(t.faint)));
+                    spans.push(Span::styled(
+                        fit(&shown, value_width.saturating_sub(4)),
+                        Style::new().fg(if focused { t.text } else { t.muted }).add_modifier(if focused {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                    ));
+                    spans.push(Span::styled(if arrows { " ›" } else { "" }, Style::new().fg(t.faint)));
+                }
+                FieldKind::Text { input, .. } => {
+                    // Keep the cursor in view: show the tail when the text is too long.
+                    let chars: Vec<char> = shown.chars().collect();
+                    let cursor = if focused {
+                        input
+                            .value()
+                            .chars()
+                            .take(input.cursor())
+                            .collect::<String>()
+                            .replace('\n', " ⏎ ")
+                            .chars()
+                            .count()
+                    } else {
+                        0
+                    };
+                    let start = cursor.saturating_sub(value_width.saturating_sub(3));
+                    let piece: String = chars.iter().skip(start).collect();
+                    let piece = fit(&piece, value_width.saturating_sub(2));
+                    let style = Style::new().fg(t.text).bg(if focused { t.selection } else { t.panel });
+                    spans.push(Span::raw(gap));
+                    spans.push(Span::styled(format!("{piece:<w$}", w = value_width.saturating_sub(2)), style));
+                    if focused {
+                        let before: String = chars.iter().skip(start).take(cursor - start).collect();
+                        f.set_cursor_position(Position::new(inner.x + (label_width + 4 + before.width()) as u16, y));
+                    }
+                }
+            }
+            f.render_widget(Line::from(spans), Rect { y, height: 1, ..inner });
+        }
+        let below = Rect {
+            y: inner.y + visible + 1,
+            height: message_rows.min(inner.height.saturating_sub(visible + 2)),
+            ..inner
+        };
+        f.render_widget(Paragraph::new(message).wrap(Wrap { trim: true }).style(Style::new().fg(message_color)), below);
+        self.keys_line(f, inner, &form.footer);
+    }
+
+    fn picker(&self, f: &mut Frame, area: Rect, p: &Picker) {
+        let t = &self.ui.theme;
+        let items = p.visible();
+        let extra = if p.filter.is_some() { 2 } else { 0 };
+        let label_width = items.iter().map(|i| i.label.width()).max().unwrap_or(10);
+        let detail_width = items.iter().map(|i| i.detail.width()).max().unwrap_or(0);
+        let width = ((label_width + detail_width + 10).max(p.title.width() + 6).max(30) as u16)
+            .min(area.width.saturating_sub(4));
+        let rows = (p.items.len() as u16).min(area.height.saturating_sub(8)).max(1);
+        let inner = self.popup(f, area, &p.title, width, rows + extra + 3);
+        let mut y = inner.y;
+        if let Some(filter) = &p.filter {
+            let line = Line::from(vec![
+                Span::styled(format!("{} ", self.icon("search")), Style::new().fg(t.accent)),
+                Span::raw(filter.value()),
+            ]);
+            f.render_widget(line, Rect { y, height: 1, ..inner });
+            let prefix = self.icon("search").width() + 1;
+            let typed: String = filter.value().chars().take(filter.cursor()).collect();
+            f.set_cursor_position(Position::new(inner.x + (prefix + typed.width()) as u16, y));
+            y += 2;
+        }
+        let offset = p.selected.saturating_sub(rows as usize - 1);
+        for (row, item) in items.iter().skip(offset).take(rows as usize).enumerate() {
+            let selected = row + offset == p.selected;
+            let style = if selected { Style::new().bg(t.selection).add_modifier(Modifier::BOLD) } else { Style::new() };
+            let marker = if selected { self.icon("selected") } else { " " };
+            let room = (inner.width as usize).saturating_sub(3);
+            let label = fit(&item.label, room);
+            let gap = room.saturating_sub(label.width() + item.detail.width()).max(1);
+            let line = Line::from(vec![
+                Span::styled(format!("{marker} "), Style::new().fg(t.accent)),
+                Span::styled(label, Style::new().fg(t.text)),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(fit(&item.detail, room.saturating_sub(gap)), Style::new().fg(t.faint)),
+            ]);
+            f.render_widget(Paragraph::new(line).style(style), Rect { y: y + row as u16, height: 1, ..inner });
+        }
+        if items.is_empty() {
+            f.render_widget(
+                Span::styled("  nothing matches", Style::new().fg(t.faint)),
+                Rect { y, height: 1, ..inner },
+            );
+        }
+        self.keys_line(f, inner, "enter choose · esc cancel");
+    }
+
+    fn confirm(&self, f: &mut Frame, area: Rect, c: &Confirm) {
+        let t = &self.ui.theme;
+        let width = 64.min(area.width.saturating_sub(4));
+        let mut lines: Vec<Line> = c.lines.iter().map(|l| Line::from(fit(l, width as usize - 4))).collect();
+        if let ConfirmPurpose::Approve(id) = &c.purpose {
+            let branch = self.ui.task(*id).map(|t| t.branch.clone()).unwrap_or_default();
+            lines.push(Line::default());
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!("{} ", self.icon(if c.merge { "checked" } else { "unchecked" })),
+                    Style::new().fg(if c.merge { t.green } else { t.faint }),
+                ),
+                Span::raw(fit(&format!("also merge {branch} locally"), width as usize - 14)),
+                Span::styled("  (m)", Style::new().fg(t.accent)),
+            ]));
+            lines.push(Line::from(Span::styled("  Nothing is ever pushed.", Style::new().fg(t.faint))));
+        }
+        let inner = self.popup(f, area, &c.title, width, lines.len() as u16 + 4);
+        f.render_widget(Paragraph::new(lines), inner);
+        self.keys_line(f, inner, "y yes · n no");
+    }
+
+    fn text(&self, f: &mut Frame, area: Rect, view: &TextView) {
+        let longest = view.lines.iter().map(|l| l.width()).max().unwrap_or(20);
+        let width = ((longest + 6).max(44) as u16).min(area.width.saturating_sub(4));
+        let wrap = width.saturating_sub(4).max(1) as usize;
+        let wrapped: usize = view.lines.iter().map(|l| l.width().max(1).div_ceil(wrap)).sum();
+        let height = (wrapped as u16 + 4).min(area.height.saturating_sub(2));
+        let inner = self.popup(f, area, &view.title, width, height);
+        let body = Rect { height: inner.height.saturating_sub(2), ..inner };
+        let lines =
+            view.lines.iter().map(|l| if view.diff { self.diff_line(l, false) } else { self.help_line(l) }).collect();
+        let at = self.scrolled(f, body, lines, view.scroll, false);
+        let down = self.ui.keymap.hint(Action::Down);
+        let up = self.ui.keymap.hint(Action::Up);
+        self.keys_line(f, inner, &format!("{down}/{up} scroll · esc close"));
+        if let Some(at) = at {
+            let y = inner.y + inner.height.saturating_sub(1);
+            f.render_widget(Span::styled(at, Style::new().fg(self.ui.theme.faint)), Rect { y, height: 1, ..inner });
+        }
+    }
+
+    /// Help and message text: unindented lines are headings.
+    fn help_line(&self, line: &str) -> Line<'static> {
+        let t = &self.ui.theme;
+        if !line.starts_with(' ') && !line.is_empty() && line.width() < 20 {
+            Line::from(Span::styled(line.to_string(), Style::new().fg(t.accent).add_modifier(Modifier::BOLD)))
+        } else if let Some((keys, what)) = line.strip_prefix("  ").and_then(|l| l.split_at_checked(19)) {
+            Line::from(vec![Span::styled(format!("  {keys}"), Style::new().fg(t.yellow)), Span::raw(what.to_string())])
+        } else {
+            Line::from(line.to_string())
+        }
+    }
+}

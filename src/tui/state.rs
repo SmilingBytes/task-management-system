@@ -1,0 +1,1594 @@
+//! Everything the TUI knows and every reaction to a key. No terminal code:
+//! `handle_key` changes state and may return an [`Effect`] for the terminal
+//! loop to carry out, which keeps this module testable without a screen.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use ratatui::crossterm::event::KeyCode;
+
+use super::action::Action;
+use super::form::{Field, Form, FormEvent, TextInput};
+use super::keymap::{seq_to_string, Key, Keymap, Lookup};
+use crate::cli::{render, App};
+use crate::config::icons::{IconSet, Icons};
+use crate::config::theme::Theme;
+use crate::config::State as Remembered;
+use crate::domain::project::parse_meta;
+use crate::domain::task::format_id;
+use crate::domain::{
+    AgentSpec, NoteKind, Priority, Project, Session, Stack, Stage, Task, TaskId, TaskType, UsageSummary,
+};
+use crate::error::{Error, Result};
+use crate::infra::store::TaskFilter;
+use crate::services::launch::StartRequest;
+use crate::services::projects::{ProjectInput, ProjectPatch};
+use crate::services::review::RepoDiff;
+use crate::services::tasks::{TaskDetail, TaskInput, TaskPatch};
+use crate::services::{human_actor, projects, review, tasks, usage};
+
+macro_rules! str_enum_local {
+    ($name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum $name { $($variant),+ }
+
+        impl $name {
+            pub const ALL: &'static [$name] = &[$($name::$variant),+];
+
+            pub fn label(self) -> &'static str {
+                match self { $($name::$variant => $label),+ }
+            }
+
+            pub fn index(self) -> usize {
+                Self::ALL.iter().position(|v| *v == self).unwrap_or(0)
+            }
+
+            pub fn step(self, by: isize) -> $name {
+                let n = Self::ALL.len() as isize;
+                Self::ALL[((self.index() as isize + by).rem_euclid(n)) as usize]
+            }
+        }
+    };
+}
+
+str_enum_local! {
+    View { Board => "Board", List => "List", Review => "Review", Agents => "Agents", Projects => "Projects" }
+}
+str_enum_local! {
+    Tab { Overview => "Overview", Activity => "Activity", Logs => "Logs", Evidence => "Evidence", Notes => "Notes" }
+}
+str_enum_local! {
+    Sort { Priority => "priority", Updated => "last updated", Id => "id", Progress => "progress" }
+}
+
+/// Something only the terminal loop can do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    Quit,
+    /// Leave the UI, run this command with the terminal, come back.
+    Attach(String),
+    OpenLink(String),
+    Copy(String),
+    /// Edit this text in `$EDITOR`; the result goes to [`Ui::editor_done`].
+    Editor(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormPurpose {
+    NewTask,
+    EditTask(TaskId),
+    NewProject,
+    EditProject(String),
+    Start(TaskId),
+    Feedback(TaskId),
+    Block(TaskId),
+    Criterion(TaskId),
+    Note(TaskId),
+    Search,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickPurpose {
+    Project,
+    MoveTo(TaskId),
+    Palette,
+    Resume(TaskId),
+    Attach,
+    Stop,
+    Sort,
+    Filter,
+    Icons,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickItem {
+    pub label: String,
+    pub detail: String,
+    pub value: String,
+}
+
+impl PickItem {
+    fn new(label: impl Into<String>, detail: impl Into<String>, value: impl Into<String>) -> PickItem {
+        PickItem { label: label.into(), detail: detail.into(), value: value.into() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picker {
+    pub title: String,
+    pub purpose: PickPurpose,
+    pub items: Vec<PickItem>,
+    pub selected: usize,
+    /// Present when typing narrows the list.
+    pub filter: Option<TextInput>,
+}
+
+impl Picker {
+    pub fn visible(&self) -> Vec<&PickItem> {
+        let needle = self.filter.as_ref().map(|f| f.value().to_lowercase()).unwrap_or_default();
+        self.items
+            .iter()
+            .filter(|i| {
+                needle.is_empty()
+                    || i.label.to_lowercase().contains(&needle)
+                    || i.detail.to_lowercase().contains(&needle)
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfirmPurpose {
+    Approve(TaskId),
+    Archive(TaskId),
+    Stop(String),
+    ArchiveProject(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Confirm {
+    pub title: String,
+    pub lines: Vec<String>,
+    pub purpose: ConfirmPurpose,
+    /// For approvals: also merge the branch locally.
+    pub merge: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextView {
+    pub title: String,
+    pub lines: Vec<String>,
+    pub scroll: usize,
+    /// Colour lines like a patch.
+    pub diff: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dialog {
+    Form { purpose: FormPurpose, form: Form },
+    Picker(Picker),
+    Confirm(Confirm),
+    Text(TextView),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Toast {
+    pub text: String,
+    pub error: bool,
+    ticks: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detail {
+    pub task: TaskId,
+    pub tab: Tab,
+    pub scroll: usize,
+    /// Selected acceptance criterion on the overview tab.
+    pub criterion: usize,
+    /// Keep the log tab pinned to its newest line.
+    pub follow: bool,
+}
+
+/// The task selected in the review queue: its record and what git says.
+pub struct Preview {
+    pub task: TaskId,
+    pub detail: Option<TaskDetail>,
+    pub diffs: Vec<RepoDiff>,
+}
+
+/// What is on screen, loaded from the store.
+#[derive(Default)]
+pub struct Data {
+    pub projects: Vec<Project>,
+    /// Tasks after the project, stack and search filters.
+    pub tasks: Vec<Task>,
+    /// Open and finished task counts per project id.
+    pub counts: BTreeMap<i64, (usize, usize)>,
+    pub sessions: Vec<Session>,
+    pub usage: BTreeMap<TaskId, UsageSummary>,
+    pub detail: Option<TaskDetail>,
+    /// Branch summary of the task selected in the review queue.
+    pub preview: Option<Preview>,
+}
+
+/// How many ticks pass between checks of the session hosts and transcripts.
+const SYNC_EVERY: u64 = 10;
+const TOAST_TICKS: u8 = 8;
+
+pub struct Ui<'a> {
+    pub app: &'a App<'a>,
+    pub keymap: Keymap,
+    pub theme: Theme,
+    pub theme_name: String,
+    pub icons: Icons,
+    pub view: View,
+    pub project: Option<i64>,
+    pub search: String,
+    pub stack: Option<Stack>,
+    pub show_archived: bool,
+    pub sort: Sort,
+    pub column: usize,
+    pub rows: [usize; 5],
+    pub list_row: usize,
+    pub review_row: usize,
+    pub agent_row: usize,
+    pub project_row: usize,
+    pub detail: Option<Detail>,
+    pub dialog: Option<Dialog>,
+    pub pending: Vec<Key>,
+    pub toast: Option<Toast>,
+    pub data: Data,
+    /// Height of the scrolling area and its furthest offset, set while drawing.
+    pub page: Cell<usize>,
+    pub max_scroll: Cell<usize>,
+    me: String,
+    version: i64,
+    ticks: u64,
+}
+
+fn clamp(index: &mut usize, len: usize) {
+    *index = (*index).min(len.saturating_sub(1));
+}
+
+fn move_by(index: &mut usize, len: usize, by: isize) {
+    let max = len.saturating_sub(1) as isize;
+    *index = (*index as isize + by).clamp(0, max) as usize;
+}
+
+impl<'a> Ui<'a> {
+    /// Builds the UI. `ask_icons` opens the first-run icon question.
+    pub fn new(app: &'a App<'a>, icon_set: IconSet, ask_icons: bool) -> Result<Ui<'a>> {
+        let remembered = Remembered::load(&app.paths.state_file());
+        let theme_name =
+            remembered.theme.filter(|t| app.cfg.themes.contains_key(t)).unwrap_or_else(|| app.cfg.ui.theme.clone());
+        let mut ui = Ui {
+            app,
+            keymap: Keymap::new(&app.cfg.keys)?,
+            theme: app.cfg.theme(&theme_name)?,
+            theme_name,
+            icons: Icons::new(icon_set, &app.cfg.icons)?,
+            view: View::Board,
+            project: None,
+            search: String::new(),
+            stack: None,
+            show_archived: false,
+            sort: Sort::Priority,
+            column: 0,
+            rows: [0; 5],
+            list_row: 0,
+            review_row: 0,
+            agent_row: 0,
+            project_row: 0,
+            detail: None,
+            dialog: None,
+            pending: Vec::new(),
+            toast: None,
+            data: Data::default(),
+            page: Cell::new(10),
+            max_scroll: Cell::new(0),
+            me: human_actor(),
+            version: 0,
+            ticks: 0,
+        };
+        ui.sync();
+        ui.reload();
+        // Start on the first column that has something in it.
+        ui.column = Stage::ALL.iter().position(|s| !ui.column_tasks(*s).is_empty()).unwrap_or(0);
+        if ask_icons {
+            ui.dialog = Some(Dialog::Picker(Picker {
+                title: "Which line shows three clear symbols?".to_string(),
+                purpose: PickPurpose::Icons,
+                items: [IconSet::Nerd, IconSet::Unicode, IconSet::Ascii]
+                    .iter()
+                    .map(|set| {
+                        let icons = Icons::new(*set, &BTreeMap::new()).unwrap_or_else(|_| Icons::ascii());
+                        let sample = ["branch", "agent", "done"].map(|n| icons.get(n).to_string()).join("  ");
+                        PickItem::new(sample, set.as_str(), set.as_str())
+                    })
+                    .collect(),
+                selected: 1,
+                filter: None,
+            }));
+        }
+        Ok(ui)
+    }
+
+    // ---- data ------------------------------------------------------------
+
+    /// Reloads everything on screen from the store.
+    pub fn reload(&mut self) {
+        if let Err(e) = self.try_reload() {
+            self.say_error(format!("Could not load: {e}"));
+        }
+    }
+
+    fn try_reload(&mut self) -> Result<()> {
+        let app = self.app;
+        let ctx = app.ctx();
+        let store = &app.store;
+        // The selection follows its task when something else moves or reorders it.
+        let selected = self.selected_task_id().filter(|_| matches!(self.view, View::Board | View::List));
+        self.data.projects = store.projects(false)?;
+        if self.project.is_some_and(|id| !self.data.projects.iter().any(|p| p.id == id)) {
+            self.project = None;
+        }
+        let everything = store.tasks(&TaskFilter::default())?;
+        self.data.counts.clear();
+        for t in &everything {
+            let c = self.data.counts.entry(t.project_id).or_default();
+            if t.stage == Stage::Done {
+                c.1 += 1;
+            } else {
+                c.0 += 1;
+            }
+        }
+        self.data.tasks = store.tasks(&TaskFilter {
+            project_id: self.project,
+            stage: None,
+            stack: self.stack,
+            search: Some(self.search.trim().to_string()).filter(|s| !s.is_empty()),
+            include_archived: self.show_archived,
+        })?;
+        self.data.sessions = store.sessions()?;
+        self.data.usage = usage::by_task(&ctx, &app.cfg.pricing)?;
+        self.data.detail = match &self.detail {
+            Some(d) => match tasks::detail(&ctx, d.task) {
+                Ok(detail) => Some(detail),
+                Err(Error::NotFound(_)) => None,
+                Err(e) => return Err(e),
+            },
+            None => None,
+        };
+        if self.data.detail.is_none() {
+            self.detail = None;
+        }
+        self.version = store.data_version()?;
+        if let Some(id) = selected {
+            self.select_task(id);
+        }
+        self.clamp_selection();
+        self.data.preview = None;
+        self.load_preview();
+        Ok(())
+    }
+
+    fn clamp_selection(&mut self) {
+        for (i, stage) in Stage::ALL.iter().enumerate() {
+            let len = self.column_tasks(*stage).len();
+            clamp(&mut self.rows[i], len);
+        }
+        let (list, review, agents, projects) =
+            (self.list_tasks().len(), self.review_tasks().len(), self.agent_rows().len(), self.data.projects.len());
+        clamp(&mut self.list_row, list);
+        clamp(&mut self.review_row, review);
+        clamp(&mut self.agent_row, agents);
+        clamp(&mut self.project_row, projects);
+        if let (Some(d), Some(data)) = (&mut self.detail, &self.data.detail) {
+            clamp(&mut d.criterion, data.criteria.len());
+        }
+    }
+
+    /// Asks git what the selected review task changes, once per selection.
+    fn load_preview(&mut self) {
+        let wanted =
+            if self.view == View::Review { self.review_tasks().get(self.review_row).map(|t| t.id) } else { None };
+        match wanted {
+            None => self.data.preview = None,
+            Some(id) if self.data.preview.as_ref().is_some_and(|p| p.task == id) => {}
+            Some(id) => {
+                let app = self.app;
+                let ctx = app.ctx();
+                let diffs = review::diff(&ctx, app.git, id).unwrap_or_default();
+                self.data.preview = Some(Preview { task: id, detail: tasks::detail(&ctx, id).ok(), diffs });
+            }
+        }
+    }
+
+    /// Checks the session hosts and reads token usage of running agents.
+    fn sync(&mut self) {
+        let app = self.app;
+        let ctx = app.ctx();
+        let _ = app.launcher(&ctx).sync();
+        let now = ctx.now();
+        let busy: Vec<TaskId> = match app.store.sessions() {
+            Ok(all) => {
+                let mut ids: Vec<TaskId> =
+                    all.iter().filter(|s| s.is_live(now, ctx.lease)).map(|s| s.task_id).collect();
+                ids.dedup();
+                ids
+            }
+            Err(_) => Vec::new(),
+        };
+        for id in busy {
+            let _ = usage::collect(&ctx, &app.cfg, app.home.as_deref(), id);
+        }
+    }
+
+    /// Called when no key arrived for one refresh interval.
+    pub fn tick(&mut self) {
+        self.ticks += 1;
+        if let Some(t) = &mut self.toast {
+            t.ticks = t.ticks.saturating_sub(1);
+            if t.ticks == 0 {
+                self.toast = None;
+            }
+        }
+        let due = self.ticks % SYNC_EVERY == 0;
+        if due {
+            self.sync();
+        }
+        let changed = self.app.store.data_version().map(|v| v != self.version).unwrap_or(true);
+        if due || changed {
+            self.reload();
+        }
+    }
+
+    // ---- what the views show ---------------------------------------------
+
+    fn sorted<'t>(&self, mut tasks: Vec<&'t Task>) -> Vec<&'t Task> {
+        match self.sort {
+            Sort::Priority => tasks.sort_by_key(|t| (-t.priority.weight(), t.id)),
+            Sort::Updated => tasks.sort_by_key(|t| (std::cmp::Reverse(t.updated_at), t.id)),
+            Sort::Id => tasks.sort_by_key(|t| t.id),
+            Sort::Progress => tasks.sort_by_key(|t| (std::cmp::Reverse(t.progress), t.id)),
+        }
+        tasks
+    }
+
+    pub fn column_tasks(&self, stage: Stage) -> Vec<&Task> {
+        self.sorted(self.data.tasks.iter().filter(|t| t.stage == stage).collect())
+    }
+
+    pub fn list_tasks(&self) -> Vec<&Task> {
+        self.sorted(self.data.tasks.iter().collect())
+    }
+
+    pub fn review_tasks(&self) -> Vec<&Task> {
+        self.column_tasks(Stage::Review)
+    }
+
+    /// Sessions of the visible tasks: live ones first, then the most recent.
+    pub fn agent_rows(&self) -> Vec<&Session> {
+        let ctx = self.app.ctx();
+        let now = ctx.now();
+        let mut rows: Vec<&Session> =
+            self.data.sessions.iter().filter(|s| self.data.tasks.iter().any(|t| t.id == s.task_id)).collect();
+        rows.sort_by_key(|s| (!s.is_live(now, ctx.lease), std::cmp::Reverse(s.last_seen()), s.id));
+        rows
+    }
+
+    pub fn sessions_of(&self, id: TaskId) -> Vec<&Session> {
+        self.data.sessions.iter().filter(|s| s.task_id == id).collect()
+    }
+
+    pub fn task(&self, id: TaskId) -> Option<&Task> {
+        self.data
+            .detail
+            .as_ref()
+            .map(|d| &d.task)
+            .filter(|t| t.id == id)
+            .or_else(|| self.data.tasks.iter().find(|t| t.id == id))
+    }
+
+    pub fn project_name(&self, id: i64) -> &str {
+        self.data.projects.iter().find(|p| p.id == id).map(|p| p.name.as_str()).unwrap_or("?")
+    }
+
+    pub fn selected_task_id(&self) -> Option<TaskId> {
+        if let Some(d) = &self.detail {
+            return Some(d.task);
+        }
+        match self.view {
+            View::Board => self.column_tasks(Stage::ALL[self.column]).get(self.rows[self.column]).map(|t| t.id),
+            View::List => self.list_tasks().get(self.list_row).map(|t| t.id),
+            View::Review => self.review_tasks().get(self.review_row).map(|t| t.id),
+            View::Agents => self.agent_rows().get(self.agent_row).map(|s| s.task_id),
+            View::Projects => None,
+        }
+    }
+
+    fn selected_task(&mut self) -> Option<Task> {
+        let found = self.selected_task_id().and_then(|id| self.task(id).cloned());
+        if found.is_none() {
+            self.say("Select a task first");
+        }
+        found
+    }
+
+    fn selected_project(&self) -> Option<&Project> {
+        self.data.projects.get(self.project_row)
+    }
+
+    // ---- messages --------------------------------------------------------
+
+    pub fn say(&mut self, text: impl Into<String>) {
+        self.toast = Some(Toast { text: text.into(), error: false, ticks: TOAST_TICKS });
+    }
+
+    fn say_error(&mut self, text: impl Into<String>) {
+        self.toast = Some(Toast { text: text.into(), error: true, ticks: TOAST_TICKS * 2 });
+    }
+
+    /// Reports a failed action: short messages as a toast, long ones (such as
+    /// install instructions) in a window that stays until dismissed.
+    fn fail(&mut self, e: Error) {
+        let text = e.to_string();
+        if text.chars().count() > 70 || text.contains('\n') || matches!(e, Error::MissingTool(_)) {
+            self.dialog = Some(Dialog::Text(TextView {
+                title: "That did not work".to_string(),
+                lines: text.lines().map(str::to_string).collect(),
+                scroll: 0,
+                diff: false,
+            }));
+        } else {
+            self.say_error(text);
+        }
+    }
+
+    /// Runs a change; on success shows `done` and reloads.
+    fn change<T>(&mut self, result: Result<T>, done: impl FnOnce(&T) -> String) -> bool {
+        match result {
+            Ok(v) => {
+                self.say(done(&v));
+                self.reload();
+                true
+            }
+            Err(e) => {
+                self.fail(e);
+                false
+            }
+        }
+    }
+
+    // ---- keys ------------------------------------------------------------
+
+    pub fn handle_key(&mut self, key: Key) -> Option<Effect> {
+        let effect = match self.dialog.take() {
+            Some(dialog) => self.dialog_key(dialog, key),
+            None => {
+                self.pending.push(key);
+                match self.keymap.lookup(&self.pending) {
+                    Lookup::Action(action) => {
+                        self.pending.clear();
+                        self.act(action)
+                    }
+                    Lookup::Pending => None,
+                    Lookup::Unbound => {
+                        self.pending.clear();
+                        None
+                    }
+                }
+            }
+        };
+        self.clamp_selection();
+        self.load_preview();
+        effect
+    }
+
+    /// The keys typed so far of an unfinished sequence, for the status line.
+    pub fn pending_text(&self) -> String {
+        seq_to_string(&self.pending)
+    }
+
+    /// The action a key means inside a dialog. Sequences such as `g g` work
+    /// here too.
+    fn nav(&mut self, key: Key) -> Option<Action> {
+        self.pending.push(key);
+        match self.keymap.lookup(&self.pending) {
+            Lookup::Action(a) => {
+                self.pending.clear();
+                Some(a)
+            }
+            Lookup::Pending => None,
+            Lookup::Unbound => {
+                self.pending.clear();
+                None
+            }
+        }
+    }
+
+    fn scroll_amount(&self, action: Action) -> Option<isize> {
+        let half = (self.page.get() / 2).max(1) as isize;
+        match action {
+            Action::Down => Some(1),
+            Action::Up => Some(-1),
+            Action::HalfDown => Some(half),
+            Action::HalfUp => Some(-half),
+            Action::Top => Some(isize::MIN / 2),
+            Action::Bottom => Some(isize::MAX / 2),
+            _ => None,
+        }
+    }
+
+    pub fn act(&mut self, action: Action) -> Option<Effect> {
+        use Action::*;
+        match action {
+            Quit => return Some(Effect::Quit),
+            Back => return self.back(),
+            Down | Up | Top | Bottom | HalfDown | HalfUp => self.move_selection(action),
+            Left | Right => {
+                let by = if action == Left { -1 } else { 1 };
+                match &mut self.detail {
+                    Some(d) => {
+                        d.tab = d.tab.step(by);
+                        d.scroll = 0;
+                    }
+                    None if self.view == View::Board => move_by(&mut self.column, Stage::ALL.len(), by),
+                    None => {}
+                }
+            }
+            NextTab | PrevTab => {
+                let by = if action == PrevTab { -1 } else { 1 };
+                match &mut self.detail {
+                    Some(d) => {
+                        d.tab = d.tab.step(by);
+                        d.scroll = 0;
+                    }
+                    None => self.view = self.view.step(by),
+                }
+            }
+            Open => self.open(),
+            ViewBoard => self.show(View::Board),
+            ViewList => self.show(View::List),
+            ViewReview => self.show(View::Review),
+            ViewAgents => self.show(View::Agents),
+            ViewProjects => self.show(View::Projects),
+            ToggleView => self.show(if self.view == View::Board { View::List } else { View::Board }),
+            PickProject => {
+                let mut items = vec![PickItem::new("All projects", "", "")];
+                items.extend(
+                    self.data.projects.iter().map(|p| PickItem::new(&p.name, &p.description, p.id.to_string())),
+                );
+                let selected =
+                    self.project.and_then(|id| self.data.projects.iter().position(|p| p.id == id)).map_or(0, |i| i + 1);
+                self.pick("Project", PickPurpose::Project, items, selected, false);
+            }
+            Search => {
+                let field = Field::text("q", "Search", &self.search)
+                    .hint("Matches title, branch or id. Empty clears the search.");
+                self.form(FormPurpose::Search, Form::new("Search tasks", vec![field]));
+            }
+            Filter => {
+                let mut items = vec![PickItem::new("Every stack", "", "all")];
+                items.extend(Stack::ALL.iter().map(|s| PickItem::new(s.as_str(), "", s.as_str())));
+                let archived = if self.show_archived { "Hide archived tasks" } else { "Show archived tasks" };
+                items.push(PickItem::new(archived, "", "archived"));
+                let selected = self.stack.map_or(0, |s| Stack::ALL.iter().position(|x| *x == s).unwrap_or(0) + 1);
+                self.pick("Filter", PickPurpose::Filter, items, selected, false);
+            }
+            Sort => {
+                let items = self::Sort::ALL.iter().map(|s| PickItem::new(s.label(), "", s.label())).collect();
+                self.pick("Sort tasks by", PickPurpose::Sort, items, self.sort.index(), false);
+            }
+            New => self.new_item(),
+            Edit => self.edit_item(),
+            StageNext | StagePrev => {
+                if let Some(t) = self.selected_task() {
+                    let to = if action == StageNext { t.stage.next() } else { t.stage.prev() };
+                    match to {
+                        Some(stage) => self.move_task(t.id, stage),
+                        None => self.say(format!("{} is already in {}", t.key(), t.stage.label())),
+                    }
+                }
+            }
+            MoveTo => {
+                if let Some(t) = self.selected_task() {
+                    let items = Stage::ALL.iter().map(|s| PickItem::new(s.label(), "", s.as_str())).collect();
+                    self.pick(
+                        &format!("Move {} to", t.key()),
+                        PickPurpose::MoveTo(t.id),
+                        items,
+                        t.stage.index(),
+                        false,
+                    );
+                }
+            }
+            ToggleBlock => {
+                if let Some(t) = self.selected_task() {
+                    if t.blocked {
+                        let app = self.app;
+                        let r = tasks::set_blocked(&app.ctx(), &self.me, t.id, None);
+                        self.change(r, |t| format!("Unblocked {}", t.key()));
+                    } else {
+                        let field = Field::text("reason", "Reason", "").hint("What is it waiting for?");
+                        self.form(FormPurpose::Block(t.id), Form::new(&format!("Block {}", t.key()), vec![field]));
+                    }
+                }
+            }
+            AddCriterion => {
+                if let Some(t) = self.selected_task() {
+                    let field = Field::text("text", "Criterion", "")
+                        .hint("One checkable statement, e.g. \"Expired codes are refused\"");
+                    self.form(
+                        FormPurpose::Criterion(t.id),
+                        Form::new(&format!("Acceptance criterion for {}", t.key()), vec![field]),
+                    );
+                }
+            }
+            ToggleCriterion => self.toggle_criterion(),
+            CopyId => {
+                if let Some(t) = self.selected_task() {
+                    self.say(format!("Copied {}", t.key()));
+                    return Some(Effect::Copy(t.key()));
+                }
+            }
+            CopyBranch => {
+                if let Some(t) = self.selected_task() {
+                    self.say(format!("Copied {}", t.branch));
+                    return Some(Effect::Copy(t.branch));
+                }
+            }
+            OpenLink => {
+                if let Some(t) = self.selected_task() {
+                    match t.link {
+                        Some(link) => return Some(Effect::OpenLink(link)),
+                        None => self.say(format!("{} has no link", t.key())),
+                    }
+                }
+            }
+            Archive => {
+                if self.view == View::Projects && self.detail.is_none() {
+                    if let Some(p) = self.selected_project().cloned() {
+                        self.confirm(
+                            &format!("Archive project {}?", p.name),
+                            vec!["Its tasks are kept but hidden with it.".to_string()],
+                            ConfirmPurpose::ArchiveProject(p.name),
+                        );
+                    }
+                } else if let Some(t) = self.selected_task() {
+                    let lines = vec![t.title.clone(), "Archived tasks are hidden, not deleted.".to_string()];
+                    self.confirm(&format!("Archive {}?", t.key()), lines, ConfirmPurpose::Archive(t.id));
+                }
+            }
+            StartAgents => {
+                if let Some(t) = self.selected_task() {
+                    let rows: Vec<(String, String, String)> = t
+                        .stack
+                        .agent_stacks()
+                        .iter()
+                        .map(|s| {
+                            (
+                                self.app.cfg.agent.default_role.clone(),
+                                s.as_str().to_string(),
+                                t.model.clone().unwrap_or_default(),
+                            )
+                        })
+                        .collect();
+                    let form = self.start_form(&t, None, None, &rows, 0);
+                    self.form(FormPurpose::Start(t.id), form);
+                }
+            }
+            Resume => {
+                if let Some(t) = self.selected_task() {
+                    let app = self.app;
+                    match app.launcher(&app.ctx()).resumable(t.id) {
+                        Ok(list) if list.is_empty() => {
+                            self.say(format!("{} has no stopped or stale agent to resume", t.key()))
+                        }
+                        Ok(list) => {
+                            let mut items = vec![PickItem::new(format!("All {}", list.len()), "", "*")];
+                            items.extend(
+                                list.iter()
+                                    .map(|s| PickItem::new(&s.name, s.note.clone().unwrap_or_default(), &s.name)),
+                            );
+                            self.pick(
+                                &format!("Resume agents of {}", t.key()),
+                                PickPurpose::Resume(t.id),
+                                items,
+                                0,
+                                false,
+                            );
+                        }
+                        Err(e) => self.fail(e),
+                    }
+                }
+            }
+            Attach => return self.session_action(PickPurpose::Attach, "Attach to"),
+            StopAgent => return self.session_action(PickPurpose::Stop, "Stop"),
+            FollowLog => {
+                if let Some(id) = self.selected_task_id() {
+                    self.detail = Some(Detail { task: id, tab: Tab::Logs, scroll: 0, criterion: 0, follow: true });
+                    self.reload();
+                }
+            }
+            Approve => {
+                if let Some(t) = self.selected_task() {
+                    if t.stage != Stage::Review {
+                        self.say(format!(
+                            "{} is in {}; only tasks in Review can be approved",
+                            t.key(),
+                            t.stage.label()
+                        ));
+                    } else {
+                        let open = self
+                            .data
+                            .detail
+                            .as_ref()
+                            .filter(|d| d.task.id == t.id)
+                            .map(|d| d.criteria.iter().filter(|c| !c.done).count());
+                        let mut lines = vec![t.title.clone()];
+                        if let Some(n) = open.filter(|n| *n > 0) {
+                            lines.push(format!("{n} acceptance criteria are still unticked."));
+                        }
+                        self.confirm(&format!("Approve {}?", t.key()), lines, ConfirmPurpose::Approve(t.id));
+                    }
+                }
+            }
+            RequestChanges => {
+                if let Some(t) = self.selected_task() {
+                    if t.stage != Stage::Review {
+                        self.say(format!("{} is not in Review", t.key()));
+                    } else {
+                        let field = Field::long("feedback", "Feedback", "").hint(
+                            "What needs to change? The agents see this when they resume. ctrl-e opens your editor.",
+                        );
+                        self.form(
+                            FormPurpose::Feedback(t.id),
+                            Form::new(&format!("Request changes on {}", t.key()), vec![field]),
+                        );
+                    }
+                }
+            }
+            Diff => {
+                if let Some(t) = self.selected_task() {
+                    self.show_diff(&t);
+                }
+            }
+            Palette => {
+                let items = Action::ALL
+                    .iter()
+                    .filter(|a| !matches!(a, Palette))
+                    .map(|a| PickItem::new(a.description(), self.keymap.keys_for(*a).join(", "), a.name()))
+                    .collect();
+                self.pick("Run a command", PickPurpose::Palette, items, 0, true);
+            }
+            Help => self.show_help(),
+            CycleTheme => {
+                let names = self.app.cfg.theme_names();
+                let at = names.iter().position(|n| *n == self.theme_name).unwrap_or(0);
+                let next = names[(at + 1) % names.len()].clone();
+                match self.app.cfg.theme(&next) {
+                    Ok(theme) => {
+                        self.theme = theme;
+                        self.theme_name = next.clone();
+                        self.remember(|r| r.theme = Some(next.clone()));
+                        self.say(format!("Theme: {next}"));
+                    }
+                    Err(e) => self.fail(e),
+                }
+            }
+            Refresh => {
+                self.sync();
+                self.reload();
+                self.say("Refreshed");
+            }
+        }
+        None
+    }
+
+    fn remember(&mut self, change: impl FnOnce(&mut Remembered)) {
+        let path = self.app.paths.state_file();
+        let mut state = Remembered::load(&path);
+        change(&mut state);
+        if let Err(e) = state.save(&path) {
+            self.say_error(format!("Could not remember that: {e}"));
+        }
+    }
+
+    fn show(&mut self, view: View) {
+        self.view = view;
+        self.detail = None;
+        self.data.detail = None;
+    }
+
+    fn back(&mut self) -> Option<Effect> {
+        if self.detail.is_some() {
+            self.detail = None;
+            self.data.detail = None;
+        } else if !self.search.is_empty() || self.stack.is_some() || self.show_archived {
+            self.search.clear();
+            self.stack = None;
+            self.show_archived = false;
+            self.reload();
+            self.say("Filters cleared");
+        } else {
+            return Some(Effect::Quit);
+        }
+        None
+    }
+
+    fn move_selection(&mut self, action: Action) {
+        let Some(by) = self.scroll_amount(action) else { return };
+        if let Some(d) = &mut self.detail {
+            let criteria = self.data.detail.as_ref().map_or(0, |x| x.criteria.len());
+            if d.tab == Tab::Overview && criteria > 0 && matches!(action, Action::Down | Action::Up) {
+                move_by(&mut d.criterion, criteria, by);
+            } else {
+                d.follow = false;
+                move_by(&mut d.scroll, self.max_scroll.get() + 1, by);
+            }
+            return;
+        }
+        let len = match self.view {
+            View::Board => self.column_tasks(Stage::ALL[self.column]).len(),
+            View::List => self.list_tasks().len(),
+            View::Review => self.review_tasks().len(),
+            View::Agents => self.agent_rows().len(),
+            View::Projects => self.data.projects.len(),
+        };
+        let row = match self.view {
+            View::Board => &mut self.rows[self.column],
+            View::List => &mut self.list_row,
+            View::Review => &mut self.review_row,
+            View::Agents => &mut self.agent_row,
+            View::Projects => &mut self.project_row,
+        };
+        move_by(row, len, by);
+    }
+
+    fn open(&mut self) {
+        if self.detail.is_some() {
+            return;
+        }
+        if self.view == View::Projects {
+            if let Some(p) = self.selected_project() {
+                self.project = Some(p.id);
+                self.view = View::Board;
+                self.reload();
+            }
+            return;
+        }
+        if let Some(id) = self.selected_task_id() {
+            self.detail = Some(Detail { task: id, tab: Tab::Overview, scroll: 0, criterion: 0, follow: false });
+            self.reload();
+        }
+    }
+
+    fn move_task(&mut self, id: TaskId, stage: Stage) {
+        let app = self.app;
+        let r = tasks::move_to(&app.ctx(), &self.me, id, stage);
+        if self.change(r, |t| format!("Moved {} to {}", t.key(), t.stage.label())) && self.detail.is_none() {
+            // Follow the card to its new column.
+            self.select_task(id);
+        }
+    }
+
+    /// Puts the selection on a task, wherever the current view shows it.
+    fn select_task(&mut self, id: TaskId) {
+        let Some(stage) = self.data.tasks.iter().find(|t| t.id == id).map(|t| t.stage) else { return };
+        if let Some(row) = self.column_tasks(stage).iter().position(|t| t.id == id) {
+            if self.view == View::Board {
+                self.column = stage.index();
+            }
+            self.rows[stage.index()] = row;
+        }
+        if let Some(row) = self.list_tasks().iter().position(|t| t.id == id) {
+            self.list_row = row;
+        }
+    }
+
+    fn toggle_criterion(&mut self) {
+        let Some((id, position, done)) = self.detail.as_ref().zip(self.data.detail.as_ref()).and_then(|(d, data)| {
+            data.criteria.get(d.criterion).filter(|_| d.tab == Tab::Overview).map(|c| (d.task, c.position, c.done))
+        }) else {
+            self.say("Open a task and select a criterion on the overview tab");
+            return;
+        };
+        let app = self.app;
+        let r = tasks::check_criterion(&app.ctx(), &self.me, id, position, !done);
+        self.change(r, |c| format!("Criterion {} is {}", c.position, if c.done { "met" } else { "open again" }));
+    }
+
+    fn show_diff(&mut self, t: &Task) {
+        let app = self.app;
+        match review::diff(&app.ctx(), app.git, t.id) {
+            Err(e) => self.fail(e),
+            Ok(diffs) => {
+                let mut lines: Vec<String> = render::diffs(&diffs).lines().map(str::to_string).collect();
+                for d in diffs.iter().filter(|d| d.exists) {
+                    lines.push(String::new());
+                    match app.git.diff(Path::new(&d.repo), &d.base, &d.branch) {
+                        Ok(patch) => lines.extend(patch.lines().map(|l| l.replace('\t', "    "))),
+                        Err(e) => lines.push(format!("(no patch: {e})")),
+                    }
+                }
+                let title = format!("{} · {}", t.key(), t.branch);
+                self.dialog = Some(Dialog::Text(TextView { title, lines, scroll: 0, diff: true }));
+            }
+        }
+    }
+
+    fn show_help(&mut self) {
+        let mut lines = Vec::new();
+        let mut group = "";
+        for a in Action::ALL {
+            if a.group() != group {
+                group = a.group();
+                if !lines.is_empty() {
+                    lines.push(String::new());
+                }
+                lines.push(group.to_string());
+            }
+            lines.push(format!("  {:<18} {}", self.keymap.keys_for(*a).join(", "), a.description()));
+        }
+        lines.push(String::new());
+        lines.push("Forms".to_string());
+        lines.push("  tab, shift-tab     Next or previous field".to_string());
+        lines.push("  enter, ctrl-s      Save".to_string());
+        lines.push("  ctrl-e             Open a long text field in $EDITOR".to_string());
+        lines.push("  esc                Cancel".to_string());
+        lines.push(String::new());
+        lines.push(format!("Keys, themes and icons are set in {}", self.app.paths.config_file.display()));
+        self.dialog = Some(Dialog::Text(TextView { title: "Keys".to_string(), lines, scroll: 0, diff: false }));
+    }
+
+    // ---- opening dialogs -------------------------------------------------
+
+    fn form(&mut self, purpose: FormPurpose, form: Form) {
+        self.dialog = Some(Dialog::Form { purpose, form });
+    }
+
+    fn pick(&mut self, title: &str, purpose: PickPurpose, items: Vec<PickItem>, selected: usize, filter: bool) {
+        self.dialog = Some(Dialog::Picker(Picker {
+            title: title.to_string(),
+            purpose,
+            items,
+            selected,
+            filter: filter.then(TextInput::default),
+        }));
+    }
+
+    fn confirm(&mut self, title: &str, lines: Vec<String>, purpose: ConfirmPurpose) {
+        self.dialog = Some(Dialog::Confirm(Confirm { title: title.to_string(), lines, purpose, merge: false }));
+    }
+
+    fn new_item(&mut self) {
+        if let Some(d) = self.detail.as_ref().filter(|d| d.tab == Tab::Notes) {
+            let field = Field::long("text", "Note", "").hint("ctrl-e opens your editor");
+            let (id, title) = (d.task, format!("Note on {}", format_id(d.task)));
+            self.form(FormPurpose::Note(id), Form::new(&title, vec![field]));
+        } else if self.view == View::Projects && self.detail.is_none() {
+            self.form(FormPurpose::NewProject, project_form("New project", None));
+        } else if self.data.projects.is_empty() {
+            self.say("Create a project first");
+            self.form(FormPurpose::NewProject, project_form("New project", None));
+        } else {
+            let project = self
+                .selected_task_id()
+                .and_then(|id| self.task(id).map(|t| t.project_id))
+                .or(self.project)
+                .map(|id| self.project_name(id).to_string())
+                .unwrap_or_else(|| self.data.projects[0].name.clone());
+            let form = self.task_form("New task", None, &project);
+            self.form(FormPurpose::NewTask, form);
+        }
+    }
+
+    fn edit_item(&mut self) {
+        if self.view == View::Projects && self.detail.is_none() {
+            if let Some(p) = self.selected_project().cloned() {
+                self.form(
+                    FormPurpose::EditProject(p.name.clone()),
+                    project_form(&format!("Edit {}", p.name), Some(&p)),
+                );
+            }
+        } else if let Some(t) = self.selected_task() {
+            let project = self.project_name(t.project_id).to_string();
+            let form = self.task_form(&format!("Edit {}", t.key()), Some(&t), &project);
+            self.form(FormPurpose::EditTask(t.id), form);
+        }
+    }
+
+    fn task_form(&self, title: &str, task: Option<&Task>, project: &str) -> Form {
+        let mut names: Vec<&str> = self.data.projects.iter().map(|p| p.name.as_str()).collect();
+        if !project.is_empty() && !names.contains(&project) {
+            names.push(project);
+        }
+        let text = |f: fn(&Task) -> &str| task.map(f).unwrap_or("").to_string();
+        let mut fields = vec![
+            Field::pick("project", "Project", &names, project),
+            Field::text("title", "Title", &text(|t| &t.title)),
+            Field::pick(
+                "type",
+                "Type",
+                &TaskType::ALL.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
+                task.map_or("feature", |t| t.kind.as_str()),
+            ),
+            Field::pick(
+                "stack",
+                "Stack",
+                &Stack::ALL.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
+                task.map_or("backend", |t| t.stack.as_str()),
+            )
+            .hint("full-stack tasks get one agent per side, on the same branch name"),
+            Field::pick(
+                "priority",
+                "Priority",
+                &Priority::ALL.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
+                task.map_or("normal", |t| t.priority.as_str()),
+            ),
+        ];
+        if task.is_none() {
+            fields.push(
+                Field::pick("stage", "Start in", &["backlog", "ready"], "backlog")
+                    .hint("Agents only pick up tasks that are Ready"),
+            );
+        }
+        fields.push(
+            Field::text("model", "AI model", task.and_then(|t| t.model.as_deref()).unwrap_or(""))
+                .hint("Optional. Preferred model for agents on this task"),
+        );
+        fields.push(
+            Field::text("link", "Link", task.and_then(|t| t.link.as_deref()).unwrap_or(""))
+                .hint("Optional URL of the ticket or document"),
+        );
+        if !task.is_some_and(|t| t.branch_locked) {
+            fields.push(
+                Field::text("branch", "Branch", &text(|t| &t.branch)).hint("Leave empty for <type>/t-<id>-<title>"),
+            );
+        }
+        let long = "ctrl-e opens your editor";
+        fields.push(Field::long("description", "Description", &text(|t| &t.description)).hint(long));
+        fields.push(Field::long("goal", "Goal", &text(|t| &t.goal)).hint(long));
+        fields.push(Field::long("constraints", "Constraints", &text(|t| &t.constraints)).hint(long));
+        fields.push(Field::long("dod", "Definition of done", &text(|t| &t.definition_of_done)).hint(long));
+        if task.is_none() {
+            fields.push(
+                Field::long("criteria", "Acceptance criteria", "").hint("One per line; ctrl-e opens your editor"),
+            );
+        }
+        let mut form = Form::new(title, fields);
+        form.focus = 1;
+        form
+    }
+
+    /// Builds the start dialog: host, runner and one row of fields per agent.
+    fn start_form(
+        &self,
+        task: &Task,
+        host: Option<&str>,
+        runner: Option<&str>,
+        rows: &[(String, String, String)],
+        focus: usize,
+    ) -> Form {
+        let cfg = &self.app.cfg;
+        let app = self.app;
+        let hosts: Vec<(String, String)> = app
+            .launcher(&app.ctx())
+            .hosts()
+            .into_iter()
+            .map(|h| {
+                let label = if h.installed { h.name.clone() } else { format!("{} (not installed)", h.name) };
+                (h.name, label)
+            })
+            .collect();
+        let runners: Vec<(String, String)> = cfg.runners.keys().map(|r| (r.clone(), r.clone())).collect();
+        let host = host.or(task.host.as_deref()).unwrap_or(&cfg.agent.default_host);
+        let runner = runner.or(task.runner.as_deref()).unwrap_or(&cfg.agent.default_runner);
+        let models = cfg.runners.get(runner).map(|r| r.models.join(", ")).filter(|m| !m.is_empty());
+        let model_hint = match models {
+            Some(m) => format!("Optional. This runner knows: {m}"),
+            None => "Optional model id".to_string(),
+        };
+        let sides: Vec<&str> = task.stack.agent_stacks().iter().map(|s| s.as_str()).collect();
+        let mut fields = vec![
+            Field::choice("host", "Session host", hosts, host)
+                .hint("Where the agents run. Saved on the task. h/l changes it"),
+            Field::choice("runner", "Agent runner", runners, runner).hint("The agent program. Saved on the task"),
+        ];
+        for (i, (role, side, model)) in rows.iter().enumerate() {
+            let n = i + 1;
+            fields.push(
+                Field::text(&format!("role.{i}"), &format!("Agent {n} role"), role)
+                    .hint("Names the session <role>@<branch>-<side>. ctrl-a adds an agent, ctrl-x removes this one"),
+            );
+            fields.push(
+                Field::pick(&format!("side.{i}"), &format!("Agent {n} side"), &sides, side)
+                    .hint("be works in the backend repository, fe in the frontend one"),
+            );
+            fields.push(Field::text(&format!("model.{i}"), &format!("Agent {n} model"), model).hint(&model_hint));
+        }
+        let mut form = Form::new(&format!("Start agents on {}", task.key()), fields);
+        form.focus = focus.min(form.fields.len().saturating_sub(1));
+        form.footer = "enter start · ctrl-a add agent · ctrl-x remove · esc cancel".to_string();
+        form
+    }
+
+    fn start_rows(form: &Form) -> Vec<(String, String, String)> {
+        (0..)
+            .take_while(|i| form.fields.iter().any(|f| f.key == format!("role.{i}")))
+            .map(|i| (form.get(&format!("role.{i}")), form.get(&format!("side.{i}")), form.get(&format!("model.{i}"))))
+            .collect()
+    }
+
+    /// Attach or stop: acts on the selected agent, or asks which one.
+    fn session_action(&mut self, purpose: PickPurpose, verb: &str) -> Option<Effect> {
+        let ctx = self.app.ctx();
+        let now = ctx.now();
+        let candidates: Vec<String> = if self.view == View::Agents && self.detail.is_none() {
+            self.agent_rows().get(self.agent_row).map(|s| vec![s.name.clone()]).unwrap_or_default()
+        } else {
+            let id = self.selected_task()?.id;
+            self.sessions_of(id).iter().filter(|s| s.is_live(now, ctx.lease)).map(|s| s.name.clone()).collect()
+        };
+        match candidates.as_slice() {
+            [] => {
+                self.say("No running agent here");
+                None
+            }
+            [one] => self.session_chosen(&purpose, &one.clone()),
+            many => {
+                let items = many.iter().map(|n| PickItem::new(n, "", n)).collect();
+                self.pick(&format!("{verb} which agent?"), purpose, items, 0, false);
+                None
+            }
+        }
+    }
+
+    fn session_chosen(&mut self, purpose: &PickPurpose, name: &str) -> Option<Effect> {
+        let app = self.app;
+        if *purpose == PickPurpose::Attach {
+            match app.launcher(&app.ctx()).attach_command(name) {
+                Ok(command) => return Some(Effect::Attach(command)),
+                Err(e) => self.fail(e),
+            }
+        } else {
+            let lines = vec!["Its session ends; the work so far stays and it can be resumed.".to_string()];
+            self.confirm(&format!("Stop {name}?"), lines, ConfirmPurpose::Stop(name.to_string()));
+        }
+        None
+    }
+
+    // ---- keys inside dialogs ---------------------------------------------
+
+    fn dialog_key(&mut self, dialog: Dialog, key: Key) -> Option<Effect> {
+        match dialog {
+            Dialog::Form { purpose, mut form } => match form.handle(key) {
+                FormEvent::Cancel => {}
+                FormEvent::Handled => self.dialog = Some(Dialog::Form { purpose, form }),
+                FormEvent::Editor => {
+                    let text = form.focused().map(Field::value).unwrap_or_default();
+                    self.dialog = Some(Dialog::Form { purpose, form });
+                    return Some(Effect::Editor(text));
+                }
+                FormEvent::Other(key) => {
+                    if let FormPurpose::Start(id) = &purpose {
+                        if let Some(rebuilt) = self.start_rows_key(*id, &form, key) {
+                            form = rebuilt;
+                        }
+                    }
+                    self.dialog = Some(Dialog::Form { purpose, form });
+                }
+                FormEvent::Submit => {
+                    if let Err(e) = self.submit(&purpose, &form) {
+                        form.error = Some(e.to_string());
+                        self.dialog = Some(Dialog::Form { purpose, form });
+                    }
+                }
+            },
+            Dialog::Picker(mut p) => {
+                let count = p.visible().len();
+                let typing = p.filter.is_some();
+                match (key.code, key.ctrl) {
+                    (KeyCode::Esc, _) | (KeyCode::Char('c'), true) => return None,
+                    (KeyCode::Enter, _) => {
+                        let value = p.visible().get(p.selected).map(|i| i.value.clone())?;
+                        return self.picked(p.purpose, &value);
+                    }
+                    (KeyCode::Down, _) | (KeyCode::Char('n'), true) => move_by(&mut p.selected, count, 1),
+                    (KeyCode::Up, _) | (KeyCode::Char('p'), true) => move_by(&mut p.selected, count, -1),
+                    _ if typing => {
+                        if p.filter.as_mut().is_some_and(|f| f.handle(key)) {
+                            p.selected = 0;
+                        }
+                    }
+                    _ => match self.nav(key) {
+                        Some(Action::Back) => return None,
+                        Some(a) => {
+                            if let Some(by) = self.scroll_amount(a) {
+                                move_by(&mut p.selected, count, by);
+                            }
+                        }
+                        None => {}
+                    },
+                }
+                self.dialog = Some(Dialog::Picker(p));
+            }
+            Dialog::Confirm(mut c) => match key.code {
+                KeyCode::Char('y') | KeyCode::Enter => self.confirmed(c),
+                KeyCode::Char('m') if matches!(c.purpose, ConfirmPurpose::Approve(_)) => {
+                    c.merge = !c.merge;
+                    self.dialog = Some(Dialog::Confirm(c));
+                }
+                KeyCode::Char('n') | KeyCode::Esc => {}
+                _ if self.nav(key) == Some(Action::Back) => {}
+                _ => self.dialog = Some(Dialog::Confirm(c)),
+            },
+            Dialog::Text(mut t) => {
+                match self.nav(key) {
+                    Some(Action::Back | Action::Open | Action::Help | Action::Diff) => return None,
+                    Some(Action::Quit) => return Some(Effect::Quit),
+                    Some(a) => {
+                        if let Some(by) = self.scroll_amount(a) {
+                            move_by(&mut t.scroll, self.max_scroll.get() + 1, by);
+                        }
+                    }
+                    None => {}
+                }
+                self.dialog = Some(Dialog::Text(t));
+            }
+        }
+        None
+    }
+
+    /// `ctrl-a` adds an agent row to the start dialog, `ctrl-x` removes one.
+    fn start_rows_key(&self, id: TaskId, form: &Form, key: Key) -> Option<Form> {
+        let task = self.task(id)?;
+        let mut rows = Ui::start_rows(form);
+        let focused = form.focused().and_then(|f| f.key.rsplit_once('.')).and_then(|(_, i)| i.parse::<usize>().ok());
+        let focus = match (key.code, key.ctrl) {
+            (KeyCode::Char('a'), true) => {
+                let side = task.stack.agent_stacks()[rows.len() % task.stack.agent_stacks().len()].as_str().to_string();
+                rows.push((self.app.cfg.agent.default_role.clone(), side, task.model.clone().unwrap_or_default()));
+                2 + (rows.len() - 1) * 3
+            }
+            (KeyCode::Char('x'), true) if rows.len() > 1 => {
+                let at = focused.unwrap_or(rows.len() - 1);
+                rows.remove(at);
+                2 + at.min(rows.len() - 1) * 3
+            }
+            _ => return None,
+        };
+        Some(self.start_form(task, Some(&form.get("host")), Some(&form.get("runner")), &rows, focus))
+    }
+
+    /// The text that came back from `$EDITOR` goes into the focused field.
+    pub fn editor_done(&mut self, text: &str) {
+        if let Some(Dialog::Form { form, .. }) = &mut self.dialog {
+            if let Some(key) = form.focused().map(|f| f.key.clone()) {
+                form.set(&key, text.trim_end_matches('\n'));
+            }
+        }
+    }
+
+    fn submit(&mut self, purpose: &FormPurpose, form: &Form) -> Result<()> {
+        let app = self.app;
+        let ctx = app.ctx();
+        let me = self.me.clone();
+        let message = match purpose {
+            FormPurpose::Search => {
+                self.search = form.get("q").trim().to_string();
+                self.reload();
+                return Ok(());
+            }
+            FormPurpose::NewTask => {
+                let input = TaskInput {
+                    project: form.get("project"),
+                    title: form.get("title"),
+                    kind: form.get("type").parse()?,
+                    stack: form.get("stack").parse()?,
+                    priority: form.get("priority").parse()?,
+                    model: form.opt("model"),
+                    link: form.opt("link"),
+                    branch: form.opt("branch"),
+                    description: form.get("description"),
+                    goal: form.get("goal"),
+                    constraints: form.get("constraints"),
+                    definition_of_done: form.get("dod"),
+                    criteria: form
+                        .get("criteria")
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                    ready: form.get("stage") == "ready",
+                };
+                let t = tasks::create(&ctx, &me, input)?;
+                self.reload();
+                self.select_task(t.id);
+                format!("Created {}", t.key())
+            }
+            FormPurpose::EditTask(id) => {
+                let has_branch = form.fields.iter().any(|f| f.key == "branch");
+                let patch = TaskPatch {
+                    project: Some(form.get("project")),
+                    title: Some(form.get("title")),
+                    kind: Some(form.get("type").parse()?),
+                    stack: Some(form.get("stack").parse()?),
+                    priority: Some(form.get("priority").parse()?),
+                    model: Some(form.get("model")),
+                    link: Some(form.get("link")),
+                    branch: form.opt("branch").filter(|_| has_branch),
+                    description: Some(form.get("description")),
+                    goal: Some(form.get("goal")),
+                    constraints: Some(form.get("constraints")),
+                    definition_of_done: Some(form.get("dod")),
+                };
+                let t = tasks::edit(&ctx, &me, *id, patch)?;
+                format!("Saved {}", t.key())
+            }
+            FormPurpose::NewProject => {
+                let input = ProjectInput {
+                    name: form.get("name"),
+                    description: form.get("description"),
+                    backend_path: form.opt("backend").map(|p| app.abs_path(&p)),
+                    frontend_path: form.opt("frontend").map(|p| app.abs_path(&p)),
+                    base_branch: form.opt("base"),
+                    metadata: parse_meta_list(&form.get("meta"))?,
+                };
+                let p = projects::create(&ctx, &me, input)?;
+                format!("Created project {}", p.name)
+            }
+            FormPurpose::EditProject(name) => {
+                let old = app.store.find_project(name)?;
+                let set_meta = parse_meta_list(&form.get("meta"))?;
+                let unset_meta =
+                    old.metadata.keys().filter(|k| !set_meta.iter().any(|(n, _)| n == *k)).cloned().collect();
+                let patch = ProjectPatch {
+                    name: Some(form.get("name")),
+                    description: Some(form.get("description")),
+                    backend_path: Some(app.abs_path(&form.get("backend"))),
+                    frontend_path: Some(app.abs_path(&form.get("frontend"))),
+                    base_branch: form.opt("base"),
+                    set_meta,
+                    unset_meta,
+                    archived: None,
+                };
+                let p = projects::edit(&ctx, &me, name, patch)?;
+                format!("Saved project {}", p.name)
+            }
+            FormPurpose::Start(id) => {
+                let agents = Ui::start_rows(form)
+                    .into_iter()
+                    .map(|(role, side, model)| {
+                        let model = Some(model.trim().to_string()).filter(|m| !m.is_empty());
+                        Ok(AgentSpec { role: role.trim().to_string(), stack: side.parse()?, model })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let request = StartRequest { task: *id, agents, host: form.opt("host"), runner: form.opt("runner") };
+                let started = app.launcher(&ctx).start(&me, request)?;
+                format!("Started {}", started.iter().map(|l| l.session.name.as_str()).collect::<Vec<_>>().join(", "))
+            }
+            FormPurpose::Feedback(id) => {
+                let t = review::request_changes(&ctx, &me, *id, &form.get("feedback"))?;
+                format!("Sent {} back to In progress", t.key())
+            }
+            FormPurpose::Block(id) => {
+                let t = tasks::set_blocked(&ctx, &me, *id, Some(&form.get("reason")))?;
+                format!("Blocked {}", t.key())
+            }
+            FormPurpose::Criterion(id) => {
+                let c = tasks::add_criterion(&ctx, &me, *id, &form.get("text"))?;
+                format!("Added criterion {}", c.position)
+            }
+            FormPurpose::Note(id) => {
+                tasks::add_note(&ctx, &me, *id, NoteKind::Note, &form.get("text"))?;
+                "Note added".to_string()
+            }
+        };
+        self.say(message);
+        self.reload();
+        Ok(())
+    }
+
+    fn picked(&mut self, purpose: PickPurpose, value: &str) -> Option<Effect> {
+        let app = self.app;
+        match purpose {
+            PickPurpose::Project => {
+                self.project = value.parse().ok();
+                self.reload();
+            }
+            PickPurpose::MoveTo(id) => {
+                if let Ok(stage) = value.parse() {
+                    self.move_task(id, stage);
+                }
+            }
+            PickPurpose::Palette => {
+                if let Some(action) = Action::from_name(value) {
+                    return self.act(action);
+                }
+            }
+            PickPurpose::Resume(id) => {
+                let names: Vec<String> = if value == "*" { Vec::new() } else { vec![value.to_string()] };
+                let r = app.launcher(&app.ctx()).resume(&self.me, id, &names);
+                self.change(r, |l| {
+                    format!("Resumed {}", l.iter().map(|x| x.session.name.as_str()).collect::<Vec<_>>().join(", "))
+                });
+            }
+            PickPurpose::Attach | PickPurpose::Stop => return self.session_chosen(&purpose, value),
+            PickPurpose::Sort => {
+                self.sort = Sort::ALL.iter().copied().find(|s| s.label() == value).unwrap_or(self.sort);
+            }
+            PickPurpose::Filter => {
+                match value {
+                    "archived" => self.show_archived = !self.show_archived,
+                    other => self.stack = other.parse().ok(),
+                }
+                self.reload();
+            }
+            PickPurpose::Icons => {
+                if let Some(set) = IconSet::parse(value) {
+                    self.icons = Icons::new(set, &app.cfg.icons).unwrap_or_else(|_| Icons::ascii());
+                    self.remember(|r| r.icons = Some(set.as_str().to_string()));
+                }
+            }
+        }
+        None
+    }
+
+    fn confirmed(&mut self, c: Confirm) {
+        let app = self.app;
+        let ctx = app.ctx();
+        match c.purpose {
+            ConfirmPurpose::Approve(id) => {
+                let r = review::approve(&ctx, app.git, &self.me, id, None, c.merge);
+                self.change(r, |a| {
+                    if a.merged.is_empty() {
+                        format!("Approved {}", a.task.key())
+                    } else {
+                        format!("Approved {} and merged {} locally", a.task.key(), a.task.branch)
+                    }
+                });
+            }
+            ConfirmPurpose::Archive(id) => {
+                let r = tasks::set_archived(&ctx, &self.me, id, true);
+                self.change(r, |t| format!("Archived {}", t.key()));
+            }
+            ConfirmPurpose::Stop(name) => {
+                let r = app.launcher(&ctx).stop(&self.me, &name, "stopped from the TUI");
+                self.change(r, |_| format!("Stopped {name}"));
+            }
+            ConfirmPurpose::ArchiveProject(name) => {
+                let r =
+                    projects::edit(&ctx, &self.me, &name, ProjectPatch { archived: Some(true), ..Default::default() });
+                self.change(r, |p| format!("Archived project {}", p.name));
+            }
+        }
+    }
+}
+
+fn project_form(title: &str, p: Option<&Project>) -> Form {
+    let meta = p
+        .map(|p| p.metadata.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", "))
+        .unwrap_or_default();
+    Form::new(
+        title,
+        vec![
+            Field::text("name", "Name", p.map_or("", |p| &p.name)).hint("Letters, digits, '-' and '_'"),
+            Field::text("description", "Description", p.map_or("", |p| &p.description)),
+            Field::text("backend", "Backend repository", p.and_then(|p| p.backend_path.as_deref()).unwrap_or(""))
+                .hint("Path of the backend git repository; ~ works"),
+            Field::text("frontend", "Frontend repository", p.and_then(|p| p.frontend_path.as_deref()).unwrap_or(""))
+                .hint("Path of the frontend git repository; ~ works"),
+            Field::text("base", "Base branch", p.map_or("", |p| &p.base_branch))
+                .hint("Task branches start from and merge into this one. Empty: main"),
+            Field::text("meta", "Metadata", &meta).hint("key=value pairs separated by commas"),
+        ],
+    )
+}
+
+fn parse_meta_list(text: &str) -> Result<Vec<(String, String)>> {
+    text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(parse_meta).collect()
+}
