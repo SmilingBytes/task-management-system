@@ -127,7 +127,8 @@ install_hint = "npm install -g @anthropic-ai/claude-code"
 # US dollars per million tokens, used to estimate cost from token counts.
 # A key ending in * matches every model id that starts with it. A model
 # without an entry shows tokens but no cost. cache_write is the 5-minute
-# cache write price, cache_write_1h the 1-hour one. Checked against Anthropic's published prices in Nov 2026;
+# cache write price, cache_write_1h the 1-hour one. context_window (tokens,
+# default 200000) sets what the agents' context percentage is measured against. Checked against Anthropic's published prices in Nov 2026;
 # adjust if your rates differ.
 
 [pricing."claude-fable-5-2*"]

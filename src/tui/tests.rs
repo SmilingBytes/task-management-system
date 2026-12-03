@@ -956,6 +956,31 @@ fn attach_works_from_every_task_view_in_every_stage() {
 }
 
 #[test]
+fn agents_show_how_full_their_context_is() {
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let ctx = fx.app.ctx();
+    let dev = agents::claim(&ctx, t.id, ClaimRequest { role: "dev".into(), ..Default::default() }).unwrap().name;
+    let first = TokenCounts { input: 150_000, ..Default::default() };
+    agents::report_usage(&ctx, &dev, "claude-sonnet-5-5", first, Some("m1")).unwrap();
+    // Only the latest response counts, and its output is not part of the context.
+    let latest = TokenCounts { input: 10_000, cache_read: 40_000, output: 9_999, ..Default::default() };
+    agents::report_usage(&ctx, &dev, "claude-sonnet-5-5", latest, Some("m2")).unwrap();
+
+    let mut ui = fx.ui();
+    press(&mut ui, "4");
+    let s = screen(&ui);
+    assert!(s.contains("CONTEXT"), "{s}");
+    let row = s.lines().find(|l| l.contains(&dev)).unwrap_or_else(|| panic!("{s}"));
+    assert!(row.contains(" 25% "), "{row}");
+
+    press(&mut ui, "1 h h h h l l enter");
+    let s = screen(&ui);
+    assert!(s.contains("ctx 25%"), "{s}");
+}
+
+#[test]
 fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     let fx = Fx::empty(&["tmux", "claude"]);
     fx.project("shop");

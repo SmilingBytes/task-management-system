@@ -73,6 +73,11 @@ fn session_usage(usage: Option<&UsageSummary>, session: &str) -> (u64, Option<f6
         .fold((0, None), |(n, c), r| (n + r.tokens.total(), add_cost(c, r.cost)))
 }
 
+/// How full a session's context was at its latest response, in percent.
+fn session_context(usage: Option<&UsageSummary>, session: &str) -> Option<u8> {
+    usage.and_then(|u| u.context.get(session).copied())
+}
+
 /// Adds a cost that may be unknown: unknown plus known is the known part.
 fn add_cost(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     match (a, b) {
@@ -1133,6 +1138,7 @@ impl Painter<'_, '_> {
                 let status = self.status(s);
                 let color = self.status_color(status);
                 let (tokens, cost) = session_usage(ui.data.usage.get(&s.task_id), &s.name);
+                let context = session_context(ui.data.usage.get(&s.task_id), &s.name);
                 let stage = ui.task(s.task_id).map_or(t.yellow, |task| self.stage_color(task.stage));
                 let seen = if s.state.is_engaged() {
                     ago(self.now, s.last_seen())
@@ -1166,6 +1172,11 @@ impl Painter<'_, '_> {
                         Style::new().fg(if status == AgentStatus::Stale { t.orange } else { t.muted }),
                     )),
                     Cell::from(Span::styled(
+                        context.map(|c| format!("{c}%")).unwrap_or_default(),
+                        // Near full means the agent will compact or stop soon.
+                        Style::new().fg(if context.is_some_and(|c| c >= 80) { t.orange } else { t.muted }),
+                    )),
+                    Cell::from(Span::styled(
                         if tokens == 0 { String::new() } else { format_tokens(tokens) },
                         Style::new().fg(t.muted),
                     )),
@@ -1192,10 +1203,22 @@ impl Painter<'_, '_> {
             Length(11),
             Length(7),
             Length(7),
+            Length(7),
             Min(0),
         ];
-        let mut header =
-            vec!["SESSION", "TASK", "MODEL", "HOST", "STATE", "PROGRESS", "HEARTBEAT", "TOKENS", "COST", "LAST NOTE"];
+        let mut header = vec![
+            "SESSION",
+            "TASK",
+            "MODEL",
+            "HOST",
+            "STATE",
+            "PROGRESS",
+            "HEARTBEAT",
+            "CONTEXT",
+            "TOKENS",
+            "COST",
+            "LAST NOTE",
+        ];
         let group_title = ui.agent_group.label().to_uppercase();
         if grouped {
             widths.insert(0, Length(group_width.max(group_title.width() as u16)));
@@ -1652,6 +1675,9 @@ impl Painter<'_, '_> {
                 Span::styled(fit(&s.name, width.saturating_sub(2)), Style::new().fg(t.text)),
             ]));
             let model = s.model.as_deref().map(|m| format!(" · {}", short_model(m))).unwrap_or_default();
+            let context = session_context(ui.data.usage.get(&task.id), &s.name)
+                .map(|c| format!("ctx {c}% · "))
+                .unwrap_or_default();
             let mut second = vec![Span::raw("  ")];
             second.extend(self.bar_plain(s.progress, 12, self.stage_color(task.stage)));
             second.push(Span::styled(
@@ -1661,7 +1687,7 @@ impl Painter<'_, '_> {
             agents.push(Line::from(second));
             let note = s.note.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| status.as_str().to_string());
             agents.push(Line::from(Span::styled(
-                fit(&format!("  {note}"), width),
+                fit(&format!("  {context}{note}"), width),
                 Style::new().fg(t.muted).add_modifier(Modifier::ITALIC),
             )));
         }

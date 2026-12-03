@@ -27,6 +27,11 @@ pub struct TokenCounts {
 }
 
 impl TokenCounts {
+    /// Tokens sent as the prompt: everything but the output.
+    pub fn prompt(&self) -> u64 {
+        self.input + self.cache_write + self.cache_write_1h + self.cache_read
+    }
+
     pub fn total(&self) -> u64 {
         self.input + self.output + self.cache_write + self.cache_write_1h + self.cache_read
     }
@@ -69,7 +74,13 @@ pub struct Price {
     pub cache_write_1h: Option<f64>,
     #[serde(default)]
     pub cache_read: Option<f64>,
+    /// Tokens the model can hold in its context; [`DEFAULT_CONTEXT_WINDOW`] when unset.
+    #[serde(default)]
+    pub context_window: Option<u64>,
 }
+
+/// Context window assumed for a model whose price entry names none.
+pub const DEFAULT_CONTEXT_WINDOW: u64 = 200_000;
 
 impl Price {
     /// Estimated cost in dollars.
@@ -115,6 +126,8 @@ pub struct UsageSummary {
     pub cost: Option<f64>,
     /// Models that used tokens but have no price, so `cost` leaves them out.
     pub unpriced: Vec<String>,
+    /// How full each session's context was at its latest response, in percent.
+    pub context: BTreeMap<String, u8>,
 }
 
 impl UsageSummary {
@@ -132,6 +145,21 @@ impl UsageSummary {
             sum.rows.push(UsageRow { session, model, tokens, cost });
         }
         sum
+    }
+
+    /// Fills `context` from each session's latest `(session, model, tokens)`:
+    /// the prompt it sent over the model's context window.
+    pub fn with_context(
+        mut self,
+        latest: Vec<(String, String, TokenCounts)>,
+        pricing: &BTreeMap<String, Price>,
+    ) -> Self {
+        for (session, model, tokens) in latest {
+            let window =
+                price_for(pricing, &model).and_then(|p| p.context_window).unwrap_or(DEFAULT_CONTEXT_WINDOW).max(1);
+            self.context.insert(session, (tokens.prompt() * 100 / window).min(100) as u8);
+        }
+        self
     }
 
     /// Whether every token in the total is covered by a price.
@@ -169,7 +197,27 @@ mod tests {
     }
 
     fn price() -> Price {
-        Price { input: 3.0, output: 15.0, cache_write: Some(3.75), cache_write_1h: Some(6.0), cache_read: Some(0.30) }
+        Price {
+            input: 3.0,
+            output: 15.0,
+            cache_write: Some(3.75),
+            cache_write_1h: Some(6.0),
+            cache_read: Some(0.30),
+            context_window: None,
+        }
+    }
+
+    #[test]
+    fn context_is_the_latest_prompt_over_the_window() {
+        let table = BTreeMap::from([("big".to_string(), Price { context_window: Some(1_000_000), ..price() })]);
+        let latest = vec![
+            ("a".into(), "big".into(), tokens(10_000, 99_999, 40_000, 200_000)),
+            ("b".into(), "other".into(), tokens(50_000, 0, 0, 0)),
+            ("c".into(), "other".into(), tokens(0, 0, 0, 300_000)),
+        ];
+        let s = UsageSummary::default().with_context(latest, &table);
+        // Output does not count; a model without a window uses the default; overflow caps at 100.
+        assert_eq!(s.context, BTreeMap::from([("a".into(), 25), ("b".into(), 25), ("c".into(), 100)]));
     }
 
     #[test]
@@ -206,7 +254,14 @@ mod tests {
 
     #[test]
     fn cache_prices_default_to_input() {
-        let p = Price { input: 2.0, output: 8.0, cache_write: None, cache_write_1h: None, cache_read: None };
+        let p = Price {
+            input: 2.0,
+            output: 8.0,
+            cache_write: None,
+            cache_write_1h: None,
+            cache_read: None,
+            context_window: None,
+        };
         assert!((p.cost(&tokens(0, 0, 500_000, 500_000)) - 2.0).abs() < 1e-9);
     }
 
@@ -216,11 +271,25 @@ mod tests {
         table.insert("claude-sonnet-*".to_string(), price());
         table.insert(
             "claude-*".to_string(),
-            Price { input: 1.0, output: 1.0, cache_write: None, cache_write_1h: None, cache_read: None },
+            Price {
+                input: 1.0,
+                output: 1.0,
+                cache_write: None,
+                cache_write_1h: None,
+                cache_read: None,
+                context_window: None,
+            },
         );
         table.insert(
             "exact".to_string(),
-            Price { input: 9.0, output: 9.0, cache_write: None, cache_write_1h: None, cache_read: None },
+            Price {
+                input: 9.0,
+                output: 9.0,
+                cache_write: None,
+                cache_write_1h: None,
+                cache_read: None,
+                context_window: None,
+            },
         );
         assert_eq!(price_for(&table, "exact").unwrap().input, 9.0);
         assert_eq!(price_for(&table, "claude-sonnet-4-5").unwrap().input, 3.0);
