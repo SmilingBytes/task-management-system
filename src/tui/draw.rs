@@ -147,6 +147,8 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         f.render_widget(msg.style(Style::new().fg(t.muted)), centered(area, area.width, 2));
         return;
     }
+    // Breathing room between the screen edge and everything on it.
+    let area = area.inner(ratatui::layout::Margin { horizontal: 2, vertical: 1 });
     let head_height = if ui.detail.is_some() { 2 } else { 3 };
     let [head, body, foot] =
         Layout::vertical([Constraint::Length(head_height), Constraint::Min(0), Constraint::Length(1)]).areas(area);

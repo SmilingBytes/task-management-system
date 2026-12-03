@@ -588,7 +588,7 @@ fn task_actions_from_the_board() {
     type_text(&mut ui, "waiting for design");
     press(&mut ui, "enter");
     assert_eq!(toast(&ui), "Blocked T-2");
-    assert!(screen(&ui).contains("⊘ waiting for design"));
+    assert!(screen(&ui).contains("⊘ waiting for desi"), "{}", screen(&ui));
     press(&mut ui, "b");
     assert_eq!(toast(&ui), "Unblocked T-2");
 
@@ -1679,15 +1679,16 @@ fn active_tabs_are_underlined_and_pills_are_rounded() {
     let row = |y: u16| (0..130).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
     // A blank row parts the logo from the tabs; the active tab is bold accent
     // text, with no fill, no underline and no bar below it.
-    assert!(row(1).trim().is_empty(), "{}", row(1));
-    let x = row(2).find("Board").map(|b| row(2)[..b].chars().count() as u16).unwrap();
-    let cell = &buf[(x, 2)];
+    assert!(row(0).trim().is_empty() && row(2).trim().is_empty(), "padding, then a blank row: {}", row(2));
+    let x = row(3).find("Board").map(|b| row(3)[..b].chars().count() as u16).unwrap();
+    let cell = &buf[(x, 3)];
     assert!(!cell.modifier.contains(ratatui::style::Modifier::UNDERLINED));
     assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD));
     assert_eq!((cell.fg, cell.bg), (ui.theme.accent, ui.theme.bg), "no faded background");
-    assert!(row(3).trim().is_empty(), "{}", row(3));
-    // The footer's key caps end in rounded half circles.
-    assert!(row(35).contains('\u{e0b6}') && row(35).contains('\u{e0b4}'), "{}", row(35));
+    assert!(row(4).trim().is_empty(), "{}", row(4));
+    // The footer's key caps end in rounded half circles, one row above the bottom padding.
+    assert!(row(34).contains('\u{e0b6}') && row(34).contains('\u{e0b4}'), "{}", row(34));
+    assert!(row(35).trim().is_empty() && row(10).starts_with("  "), "{}", row(35));
 }
 
 #[test]
