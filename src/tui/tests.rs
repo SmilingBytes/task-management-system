@@ -366,11 +366,24 @@ fn list_view_sorts_filters_and_searches() {
     let s = screen(&ui);
     assert!(s.contains("PRIORITY") && s.contains("urgent") && s.contains("Checkout page"), "{s}");
     assert_eq!(ui.list_tasks()[0].id, 3, "urgent first");
-    for (keys, first) in [("S j j enter", 1), ("S G enter", 2), ("S g g j enter", 1), ("S g g enter", 3)] {
+    // Every order comes both ways: desc then asc, id asc first.
+    press(&mut ui, "S");
+    assert!(screen(&ui).contains("priority desc") && screen(&ui).contains("progress asc"), "{}", screen(&ui));
+    press(&mut ui, "esc");
+    for (keys, first, last) in [
+        ("S g g j j j j enter", 1, 3),
+        ("S g g j j j j j enter", 3, 1),
+        ("S g g j j j j j j enter", 2, 3),
+        ("S G enter", 1, 2),
+        ("S g g j enter", 1, 3),
+        ("S g g enter", 3, 2),
+    ] {
         press(&mut ui, keys);
-        assert_eq!(ui.list_tasks()[0].id, first, "after {keys}");
+        let ids: Vec<i64> = ui.list_tasks().iter().map(|t| t.id).collect();
+        assert_eq!((ids[0], ids[2]), (first, last), "after {keys}: {ids:?}");
     }
-    assert_eq!(ui.sort, Sort::Priority);
+    assert_eq!((ui.sort, ui.sort_desc), (Sort::Priority, true));
+    assert!(screen(&ui).contains("by priority desc"), "{}", screen(&ui));
 
     press(&mut ui, "/");
     type_text(&mut ui, "cart");
@@ -484,6 +497,9 @@ fn task_form_creates_and_edits_tasks() {
     let fx = Fx::seeded();
     let mut ui = fx.ui();
     press(&mut ui, "n");
+    // Rewriting is on by default; switched off, the form is the one it always was.
+    assert!(screen(&ui).contains("task in your words") && !screen(&ui).contains("acceptance criteria"));
+    press(&mut ui, "shift-tab h tab tab");
     let s = screen(&ui);
     assert!(s.contains("New task") && s.contains("acceptance criteria") && s.contains("enter  save"), "{s}");
     press(&mut ui, "enter");
@@ -587,7 +603,7 @@ fn task_actions_from_the_board() {
     type_text(&mut ui, "waiting for design");
     press(&mut ui, "enter");
     assert_eq!(toast(&ui), "Blocked T-2");
-    assert!(screen(&ui).contains("⊘ waiting for design"));
+    assert!(screen(&ui).contains("⊘ waiting for desi"), "{}", screen(&ui));
     press(&mut ui, "b");
     assert_eq!(toast(&ui), "Unblocked T-2");
 
@@ -911,10 +927,14 @@ fn sending_back_chooses_agents_and_a_stage() {
     let mut ui = fx.ui();
     press(&mut ui, "3 r");
     let s = screen(&ui);
-    assert!(s.contains("send to") && s.contains("new agent") && s.contains(&format!("{name} (submitted)")), "{s}");
+    // A long session name is shortened so its choices fit beside it; the hint names it in full.
+    assert!(s.contains("send to") && s.contains("new agent") && s.contains("dev·be (submitted)"), "{s}");
+    assert!(s.contains("resume with feedback") && s.contains("restart fresh"), "{s}");
     type_text(&mut ui, "Handle expired codes");
     // Stage: Ready. The earlier agent: resume with the feedback.
-    press(&mut ui, "tab l tab l enter");
+    press(&mut ui, "tab l tab");
+    assert!(screen(&ui).contains(&name), "{}", screen(&ui));
+    press(&mut ui, "l enter");
     assert_eq!(toast(&ui), "Sent T-1 back to Ready; agents start when you resume it");
     assert!(fx.shell.lines().iter().all(|l| !l.contains("new-session")), "nothing started");
     let d = crate::services::review::open_dispatch(&fx.app.ctx(), t.id).unwrap().unwrap();
@@ -1674,15 +1694,16 @@ fn active_tabs_are_underlined_and_pills_are_rounded() {
     let row = |y: u16| (0..130).map(|x| buf[(x, y)].symbol().to_string()).collect::<String>();
     // A blank row parts the logo from the tabs; the active tab is bold accent
     // text, with no fill, no underline and no bar below it.
-    assert!(row(1).trim().is_empty(), "{}", row(1));
-    let x = row(2).find("Board").map(|b| row(2)[..b].chars().count() as u16).unwrap();
-    let cell = &buf[(x, 2)];
+    assert!(row(0).trim().is_empty() && row(2).trim().is_empty(), "padding, then a blank row: {}", row(2));
+    let x = row(3).find("Board").map(|b| row(3)[..b].chars().count() as u16).unwrap();
+    let cell = &buf[(x, 3)];
     assert!(!cell.modifier.contains(ratatui::style::Modifier::UNDERLINED));
     assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD));
     assert_eq!((cell.fg, cell.bg), (ui.theme.accent, ui.theme.bg), "no faded background");
-    assert!(row(3).trim().is_empty(), "{}", row(3));
-    // The footer's key caps end in rounded half circles.
-    assert!(row(35).contains('\u{e0b6}') && row(35).contains('\u{e0b4}'), "{}", row(35));
+    assert!(row(4).trim().is_empty(), "{}", row(4));
+    // The footer's key caps end in rounded half circles, one row above the bottom padding.
+    assert!(row(34).contains('\u{e0b6}') && row(34).contains('\u{e0b4}'), "{}", row(34));
+    assert!(row(35).trim().is_empty() && row(10).starts_with("  "), "{}", row(35));
 }
 
 #[test]
@@ -1752,8 +1773,33 @@ fn shots() {
     // Paused: in progress with nobody working on it.
     let paused = fx.task("Address autocomplete", Stack::Frontend, Stage::InProgress);
     tasks::set_progress(&ctx, ME, paused.id, 20).unwrap();
-    for title in ["Order history page", "Invoice PDFs", "Stock alerts"] {
-        let t = fx.task(title, Stack::Backend, Stage::Ready);
+    // Review cards with different numbers of criteria, so they do not all read 2/2.
+    for (title, criteria) in [
+        (
+            "Order history page",
+            &["Orders are listed newest first", "Each order links to its receipt", "Paging works", "Empty state"][..],
+        ),
+        ("Invoice PDFs", &["A PDF per order", "Totals match the order", "VAT is shown"][..]),
+        (
+            "Stock alerts",
+            &[
+                "Alert below the threshold",
+                "One alert per product a day",
+                "Threshold per product",
+                "Muted products stay quiet",
+                "Alerts are logged",
+            ][..],
+        ),
+    ] {
+        let input = TaskInput {
+            project: "shop".into(),
+            title: title.into(),
+            goal: "Customers can do it".into(),
+            criteria: criteria.iter().map(|c| c.to_string()).collect(),
+            ..Default::default()
+        };
+        let t = tasks::create(&ctx, ME, input).unwrap();
+        let t = tasks::move_to(&ctx, ME, t.id, Stage::Ready).unwrap();
         fx.submit(&t);
     }
     for (title, stack) in
@@ -1784,6 +1830,9 @@ fn shots() {
     };
     crate::services::projects::edit(&ctx, ME, "shop", paths).unwrap();
     let mut ui = fx.ui();
+    // The header names the project instead of "all projects".
+    ui.project = Some(fx.app.store.find_project("plexor").unwrap().id);
+    ui.reload();
     let dump = |ui: &Ui, name: &str| {
         let (w, h) = (140u16, 30u16);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -1828,6 +1877,12 @@ fn shots() {
     press(&mut ui, "esc 6");
     ui.toast = None;
     dump(&ui, "config");
+    // The new-task form, rewriting a task written in plain words.
+    press(&mut ui, "1 n");
+    ui.editor_done(
+        "Customers save products to a wishlist from the product page.\nThey find the list again on their account page.\nLists are private; guests get none for now.",
+    );
+    dump(&ui, "rewrite");
 }
 
 #[test]
@@ -1901,7 +1956,8 @@ fn config_view_validates_and_saves_settings_and_templates() {
         }
         // h and l jump between categories.
         let group = |ui: &Ui| ui.config_rows()[ui.config_row].group;
-        for g in ["time", "agent", "hosts", "runners", "keys", "icons", "prompts", "pricing", "file", "file"] {
+        for g in ["time", "agent", "rewrite", "hosts", "runners", "keys", "icons", "prompts", "pricing", "file", "file"]
+        {
             press(&mut ui, "l");
             assert_eq!(group(&ui), g);
         }
@@ -1986,4 +2042,105 @@ fn timestamps_follow_the_configured_zone_and_format() {
     // Created at 2026-01-01 00:00 UTC: the evening before in New York.
     let s = screen(&ui);
     assert!(s.contains("31/12/2025 7:00 PM"), "{s}");
+}
+
+#[test]
+fn rewrite_mode_has_the_agent_write_the_sections_and_creates_the_task() {
+    const ANSWER: &str = "# Title\nWishlist\n\n# Goal\nCustomers keep a wishlist.\n\n# Description\nA heart on each product.\n\n# Constraints\nLists are private.\n\n# Definition of Done\nShipped.\n\n# Acceptance Criteria\n- [ ] Hearted items are listed\n- Others cannot see the list\n";
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    // On by default: the title and the five sections are hidden, the request has the focus.
+    press(&mut ui, "n");
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. })
+        if form.get("rewrite") == "on" && form.focused().unwrap().key == "request"
+            && form.fields.iter().filter(|f| f.hidden).count() == 6));
+    let s = screen(&ui);
+    assert!(s.contains("task in your words") && !s.contains("acceptance criteria") && !s.contains("goal"), "{s}");
+    press(&mut ui, "shift-tab h");
+    assert!(screen(&ui).contains("acceptance criteria") && !screen(&ui).contains("task in your words"), "off");
+    press(&mut ui, "l tab enter");
+    assert!(form_error(&ui).contains("Write what the task is about"), "{}", form_error(&ui));
+    assert_eq!(press(&mut ui, "ctrl-e"), Some(Effect::Editor(String::new())));
+    ui.editor_done("customers keep a wishlist\nit must be private\n");
+    assert!(screen(&ui).contains("it must be private"), "the editor's text is in the field");
+
+    // A failing agent or an incomplete answer creates nothing and keeps what was written.
+    fx.shell.answer(1, "", "rate limited");
+    assert_eq!(press(&mut ui, "enter"), Some(Effect::Rewrite));
+    ui.rewrite_task();
+    assert!(form_error(&ui).contains("rate limited"), "{}", form_error(&ui));
+    fx.shell.answer(0, "# Title\nX\n# Goal\nonly this", "");
+    ui.rewrite_task();
+    assert!(form_error(&ui).contains("no Description"), "{}", form_error(&ui));
+    assert!(screen(&ui).contains("it must be private"));
+    assert!(tasks::detail(&fx.app.ctx(), 4).is_err());
+
+    fx.shell.answer(0, ANSWER, "");
+    ui.rewrite_task();
+    assert_eq!(toast(&ui), "Created T-4");
+    assert!(ui.dialog.is_none());
+    let ran = fx.shell.lines().into_iter().filter(|l| l.starts_with("claude -p --model sonnet")).collect::<Vec<_>>();
+    assert_eq!(ran.len(), 3);
+    assert!(ran[2].contains("customers keep a wishlist\nit must be private"), "{}", ran[2]);
+    let d = tasks::detail(&fx.app.ctx(), 4).unwrap();
+    assert_eq!((d.task.title.as_str(), d.task.goal.as_str()), ("Wishlist", "Customers keep a wishlist."));
+    assert_eq!(d.task.branch, "feat/t-4-wishlist", "the short title makes a short branch");
+    assert_eq!(
+        (d.task.description.as_str(), d.task.constraints.as_str()),
+        ("A heart on each product.", "Lists are private.")
+    );
+    assert_eq!(d.task.definition_of_done, "Shipped.");
+    let criteria: Vec<&str> = d.criteria.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(criteria, vec!["Hearted items are listed", "Others cannot see the list"]);
+    // A repeated submit after the form closed creates nothing more.
+    ui.rewrite_task();
+    assert!(tasks::detail(&fx.app.ctx(), 5).is_err());
+
+    // When the task cannot be created, the title and sections the agent wrote are shown to fix.
+    // From the request: project, type, stack, priority, start in, model, link, branch.
+    press(&mut ui, "n tab tab tab tab tab tab tab tab");
+    type_text(&mut ui, "a..b");
+    // Past the hidden fields, round to the request.
+    press(&mut ui, "tab tab");
+    type_text(&mut ui, "again");
+    ui.rewrite_task();
+    assert!(form_error(&ui).starts_with("Rewritten but not created: branch name"), "{}", form_error(&ui));
+    let s = screen(&ui);
+    assert!(
+        s.contains("Wishlist") && s.contains("Customers keep a wishlist.") && !s.contains("task in your words"),
+        "{s}"
+    );
+}
+
+#[test]
+fn agents_view_sorts_both_ways_and_keeps_groups_first() {
+    let fx = Fx::seeded();
+    let ctx = fx.app.ctx();
+    let be = fx.claim(1, AgentStack::Be);
+    let fe = fx.claim(1, AgentStack::Fe);
+    let other = fx.claim(3, AgentStack::Fe);
+    for (name, pct) in [(&be, 30), (&fe, 90), (&other, 60)] {
+        agents::progress(&ctx, name, pct, None).unwrap();
+    }
+    let mut ui = fx.ui();
+    press(&mut ui, "4");
+    let names = |ui: &Ui| ui.agent_rows().iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    assert!(screen(&ui).contains("activity desc"), "{}", screen(&ui));
+    // The picker: four groupings, then each order desc and asc (session and task asc first).
+    press(&mut ui, "S");
+    let s = screen(&ui);
+    assert!(s.contains("group: task") && s.contains("sort: progress desc") && s.contains("a to z"), "{s}");
+    press(&mut ui, "j j j j j j j j enter");
+    assert_eq!((ui.agent_sort, ui.agent_sort_desc), (AgentSort::Progress, true));
+    assert_eq!(names(&ui), vec![fe.clone(), other.clone(), be.clone()]);
+    assert!(screen(&ui).contains("progress desc"));
+    press(&mut ui, "S g g j j j j j j j j j enter");
+    assert_eq!(names(&ui), vec![be.clone(), other.clone(), fe.clone()], "progress asc");
+    // Grouped by task, the order applies inside each group.
+    press(&mut ui, "S g g j enter");
+    assert_eq!(ui.agent_group, AgentGroup::Task);
+    assert_eq!(names(&ui), vec![be.clone(), fe.clone(), other.clone()]);
+    press(&mut ui, "S g g j j j j j j j j j j j j j j enter");
+    assert_eq!((ui.agent_sort, ui.agent_sort_desc), (AgentSort::Name, false));
+    assert_eq!(names(&ui), vec![be, fe, other]);
 }

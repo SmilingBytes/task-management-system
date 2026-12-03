@@ -31,7 +31,7 @@ use crate::services::launch::StartRequest;
 use crate::services::projects::{ProjectInput, ProjectPatch};
 use crate::services::review::RepoDiff;
 use crate::services::tasks::{TaskDetail, TaskInput, TaskPatch};
-use crate::services::{human_actor, projects, review, tasks, usage};
+use crate::services::{human_actor, projects, review, rewrite, tasks, usage};
 
 /// One line about a dispatch run, for a toast.
 fn dispatch_summary(d: &Dispatch) -> String {
@@ -76,6 +76,12 @@ str_enum_local! {
 str_enum_local! {
     Sort { Priority => "priority", Updated => "last updated", Id => "id", Progress => "progress" }
 }
+str_enum_local! {
+    AgentSort {
+        Activity => "activity", Seen => "last seen", Progress => "progress", Tokens => "tokens", Cost => "cost",
+        Name => "session", Task => "task",
+    }
+}
 
 /// Something on screen the mouse can point at, recorded while drawing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +125,8 @@ pub enum Effect {
     Editor(String),
     /// The configuration file changed: load it again and say this.
     Reload(String),
+    /// Run the rewrite agent on the open new-task form; see [`Ui::rewrite_task`].
+    Rewrite,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -284,6 +292,19 @@ pub struct Preview {
 /// Key of the configuration view's row for the whole file.
 pub const CONFIG_FILE_ROW: &str = "config.toml";
 
+/// With "Rewrite task details" on, the title and five section fields give way to one
+/// free-text field; their values are kept for when it is turned off again.
+fn sync_rewrite(form: &mut Form) {
+    let on = form.get("rewrite") == "on";
+    for f in &mut form.fields {
+        match f.key.as_str() {
+            "title" | "goal" | "description" | "constraints" | "dod" | "criteria" => f.hidden = on,
+            "request" => f.hidden = !on,
+            _ => {}
+        }
+    }
+}
+
 fn template_hint() -> String {
     let vars: Vec<String> = crate::services::template::PROMPT_VARS.iter().map(|v| format!("{{{v}}}")).collect();
     format!("ctrl-e opens your editor · placeholders: {} · {{@dev-be}} names that agent as @session", vars.join(" "))
@@ -332,6 +353,8 @@ pub struct Ui<'a> {
     pub stack: Option<Stack>,
     pub show_archived: bool,
     pub sort: Sort,
+    /// Largest first: highest priority, newest, highest id, most progress.
+    pub sort_desc: bool,
     pub column: usize,
     pub rows: [usize; 5],
     pub list_row: usize,
@@ -343,6 +366,9 @@ pub struct Ui<'a> {
     pub agent_status: Option<AgentStatus>,
     pub agent_task: Option<TaskId>,
     pub agent_group: AgentGroup,
+    pub agent_sort: AgentSort,
+    /// Largest first: live and recent, most progress, most tokens, z to a.
+    pub agent_sort_desc: bool,
     pub agent_marks: BTreeSet<String>,
     pub project_row: usize,
     pub config_row: usize,
@@ -393,6 +419,7 @@ impl<'a> Ui<'a> {
             stack: None,
             show_archived: false,
             sort: Sort::Priority,
+            sort_desc: true,
             column: 0,
             rows: [0; 5],
             list_row: 0,
@@ -402,6 +429,8 @@ impl<'a> Ui<'a> {
             agent_status: None,
             agent_task: None,
             agent_group: AgentGroup::None,
+            agent_sort: AgentSort::Activity,
+            agent_sort_desc: true,
             agent_marks: BTreeSet::new(),
             project_row: 0,
             config_row: 0,
@@ -599,13 +628,23 @@ impl<'a> Ui<'a> {
     // ---- what the views show ---------------------------------------------
 
     fn sorted<'t>(&self, mut tasks: Vec<&'t Task>) -> Vec<&'t Task> {
-        match self.sort {
-            Sort::Priority => tasks.sort_by_key(|t| (-t.priority.weight(), t.id)),
-            Sort::Updated => tasks.sort_by_key(|t| (std::cmp::Reverse(t.updated_at), t.id)),
-            Sort::Id => tasks.sort_by_key(|t| t.id),
-            Sort::Progress => tasks.sort_by_key(|t| (std::cmp::Reverse(t.progress), t.id)),
-        }
+        let key = |t: &Task| match self.sort {
+            Sort::Priority => t.priority.weight(),
+            Sort::Updated => t.updated_at.timestamp_micros(),
+            Sort::Id => t.id,
+            Sort::Progress => i64::from(t.progress),
+        };
+        // Ties keep id order whichever way the key runs.
+        tasks.sort_by(|a, b| {
+            let o = key(a).cmp(&key(b));
+            if self.sort_desc { o.reverse() } else { o }.then(a.id.cmp(&b.id))
+        });
         tasks
+    }
+
+    /// The task order as the views name it: "priority desc".
+    pub fn sort_label(&self) -> String {
+        format!("{} {}", self.sort.label(), if self.sort_desc { "desc" } else { "asc" })
     }
 
     pub fn column_tasks(&self, stage: Stage) -> Vec<&Task> {
@@ -645,10 +684,28 @@ impl<'a> Ui<'a> {
                     && (q.is_empty() || text.iter().any(|t| t.to_lowercase().contains(&q)))
             })
             .collect();
-        rows.sort_by_key(|s| {
-            (self.agent_group_key(s), !s.is_live(now, ctx.lease), std::cmp::Reverse(s.last_seen()), s.id)
+        let usage = |s: &Session| super::draw::session_usage(self.data.usage.get(&s.task_id), &s.name);
+        rows.sort_by(|a, b| {
+            let o = match self.agent_sort {
+                AgentSort::Activity => {
+                    (a.is_live(now, ctx.lease), a.last_seen()).cmp(&(b.is_live(now, ctx.lease), b.last_seen()))
+                }
+                AgentSort::Seen => a.last_seen().cmp(&b.last_seen()),
+                AgentSort::Progress => a.progress.cmp(&b.progress),
+                AgentSort::Tokens => usage(a).0.cmp(&usage(b).0),
+                AgentSort::Cost => usage(a).1.unwrap_or(0.0).total_cmp(&usage(b).1.unwrap_or(0.0)),
+                AgentSort::Name => a.name.cmp(&b.name),
+                AgentSort::Task => a.task_id.cmp(&b.task_id),
+            };
+            let o = if self.agent_sort_desc { o.reverse() } else { o };
+            self.agent_group_key(a).cmp(&self.agent_group_key(b)).then(o).then(a.id.cmp(&b.id))
         });
         rows
+    }
+
+    /// The agents view's order as it is named: "activity desc".
+    pub fn agent_sort_label(&self) -> String {
+        format!("{} {}", self.agent_sort.label(), if self.agent_sort_desc { "desc" } else { "asc" })
     }
 
     /// The label of the group a session falls in; empty without grouping.
@@ -951,6 +1008,7 @@ impl<'a> Ui<'a> {
                 });
                 if let (Some(value), Some(key)) = (picked, form.fields.get(i).map(|f| f.key.clone())) {
                     form.set(&key, &value);
+                    sync_rewrite(form);
                 }
             }
             _ => {}
@@ -1100,9 +1158,33 @@ impl<'a> Ui<'a> {
                 self.pick("Show agents", PickPurpose::AgentFilter, items, 0, false);
             }
             Sort if self.in_agents() => {
-                let items = AgentGroup::ALL.iter().map(|g| PickItem::new(g.label(), "", g.label())).collect();
+                let mut items: Vec<PickItem> = AgentGroup::ALL
+                    .iter()
+                    .map(|g| PickItem::new(format!("group: {}", g.label()), "", format!("g:{}", g.label())))
+                    .collect();
                 let at = AgentGroup::ALL.iter().position(|g| *g == self.agent_group).unwrap_or(0);
-                self.pick("Group agents by", PickPurpose::AgentGroup, items, at, false);
+                // Every order both ways, its usual direction first.
+                for s in AgentSort::ALL {
+                    let (desc, asc) = match s {
+                        AgentSort::Activity => ("live and recent first", "ended and quiet first"),
+                        AgentSort::Seen => ("newest heartbeat first", "oldest heartbeat first"),
+                        AgentSort::Progress => ("most done first", "least done first"),
+                        AgentSort::Tokens => ("most tokens first", "fewest tokens first"),
+                        AgentSort::Cost => ("most expensive first", "cheapest first"),
+                        AgentSort::Name => ("z to a", "a to z"),
+                        AgentSort::Task => ("highest task first", "T-1 first"),
+                    };
+                    let mut both = [(true, desc), (false, asc)];
+                    if matches!(s, AgentSort::Name | AgentSort::Task) {
+                        both.reverse();
+                    }
+                    for (is_desc, detail) in both {
+                        let dir = if is_desc { "desc" } else { "asc" };
+                        let label = format!("sort: {} {dir}", s.label());
+                        items.push(PickItem::new(label, detail, format!("s:{}:{dir}", s.label())));
+                    }
+                }
+                self.pick("Sort and group agents", PickPurpose::AgentGroup, items, at, false);
             }
             Search => {
                 let field = Field::text("q", "Search", &self.search)
@@ -1118,8 +1200,33 @@ impl<'a> Ui<'a> {
                 self.pick("Filter", PickPurpose::Filter, items, selected, false);
             }
             Sort => {
-                let items = self::Sort::ALL.iter().map(|s| PickItem::new(s.label(), "", s.label())).collect();
-                self.pick("Sort tasks by", PickPurpose::Sort, items, self.sort.index(), false);
+                // Every order both ways, its usual direction first.
+                let mut items = Vec::new();
+                let mut at = 0;
+                for s in self::Sort::ALL {
+                    let (desc, asc) = match s {
+                        self::Sort::Priority => ("urgent first", "low first"),
+                        self::Sort::Updated => ("newest first", "oldest first"),
+                        self::Sort::Id => ("highest first", "T-1 first"),
+                        self::Sort::Progress => ("most done first", "least done first"),
+                    };
+                    let mut both = [(true, desc), (false, asc)];
+                    if *s == self::Sort::Id {
+                        both.reverse();
+                    }
+                    for (is_desc, detail) in both {
+                        if *s == self.sort && is_desc == self.sort_desc {
+                            at = items.len();
+                        }
+                        let dir = if is_desc { "desc" } else { "asc" };
+                        items.push(PickItem::new(
+                            format!("{} {dir}", s.label()),
+                            detail,
+                            format!("{}:{dir}", s.label()),
+                        ));
+                    }
+                }
+                self.pick("Sort tasks by", PickPurpose::Sort, items, at, false);
             }
             New => self.new_item(),
             Edit => self.edit_item(),
@@ -1640,6 +1747,10 @@ impl<'a> Ui<'a> {
         ] {
             form.set(key, value);
         }
+        // The fields are already written out, so they are shown, not rewritten.
+        form.set("rewrite", "off");
+        sync_rewrite(&mut form);
+        form.focus = form.fields.iter().position(|f| f.key == "title").unwrap_or(0);
         form
     }
 
@@ -1673,7 +1784,19 @@ impl<'a> Ui<'a> {
             names.push(project);
         }
         let text = |f: fn(&Task) -> &str| task.map(f).unwrap_or("").to_string();
-        let mut fields = vec![
+        let mut fields = Vec::new();
+        if task.is_none() {
+            let rw = &self.app.cfg.rewrite;
+            let with = if rw.model.is_empty() { rw.runner.clone() } else { format!("{} ({})", rw.runner, rw.model) };
+            fields.push(
+                Field::pick("rewrite", "Rewrite task details", &["on", "off"], "on")
+                    .hint("on: write the task in your own words; the agent writes the title and the five sections"),
+            );
+            fields.push(Field::long("request", "Task in your words", "").hint(&format!(
+                "Write it naturally · enter rewrites it with {with} and creates the task · ctrl-e opens your editor"
+            )));
+        }
+        fields.extend([
             Field::pick("project", "Project", &names, project),
             Field::text("title", "Title", &text(|t| &t.title)),
             Field::pick(
@@ -1695,7 +1818,7 @@ impl<'a> Ui<'a> {
                 &Priority::ALL.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
                 task.map_or("normal", |t| t.priority.as_str()),
             ),
-        ];
+        ]);
         if task.is_none() {
             fields.push(
                 Field::pick("stage", "Start in", &["backlog", "ready"], "backlog")
@@ -1730,6 +1853,7 @@ impl<'a> Ui<'a> {
         let mut form = Form::new(title, fields);
         form.focus = 1;
         form.button = Some("Save".to_string());
+        sync_rewrite(&mut form);
         form
     }
 
@@ -1815,10 +1939,12 @@ impl<'a> Ui<'a> {
                 ("resume".to_string(), "resume with feedback".to_string()),
                 ("restart".to_string(), "restart fresh".to_string()),
             ];
-            let label = format!("{} ({})", s.name, s.status(now, self.app.ctx().lease));
-            fields.push(Field::choice(&format!("agent.{}", s.name), &label, options, "skip").hint(
-                "resume keeps its conversation (typed into its terminal if open); restart ends it and starts over",
-            ));
+            // The short name keeps the label column narrow enough for the choices to sit beside it.
+            let label = format!("{} ({})", short_name(&s.name), s.status(now, self.app.ctx().lease));
+            fields.push(Field::choice(&format!("agent.{}", s.name), &label, options, "skip").hint(&format!(
+                "{}: resume keeps its conversation (typed into its terminal if open); restart ends it and starts over",
+                s.name
+            )));
         }
         let role = &self.app.cfg.agent.default_role;
         let mut new = vec![(String::new(), "none".to_string())];
@@ -1951,7 +2077,10 @@ impl<'a> Ui<'a> {
         match dialog {
             Dialog::Form { purpose, mut form } => match form.handle(key) {
                 FormEvent::Cancel => {}
-                FormEvent::Handled => self.dialog = Some(Dialog::Form { purpose, form }),
+                FormEvent::Handled => {
+                    sync_rewrite(&mut form);
+                    self.dialog = Some(Dialog::Form { purpose, form });
+                }
                 FormEvent::Editor => {
                     let text = form.focused().map(Field::value).unwrap_or_default();
                     self.dialog = Some(Dialog::Form { purpose, form });
@@ -1978,6 +2107,14 @@ impl<'a> Ui<'a> {
                             self.dialog = Some(Dialog::Form { purpose, form });
                         }
                     }
+                }
+                FormEvent::Submit if form.get("rewrite") == "on" => {
+                    // The title is hidden here: the agent writes it.
+                    form.error =
+                        form.opt("request").is_none().then(|| "Write what the task is about first".to_string());
+                    let run = form.error.is_none();
+                    self.dialog = Some(Dialog::Form { purpose, form });
+                    return run.then_some(Effect::Rewrite);
                 }
                 FormEvent::Submit => {
                     if let Err(e) = self.submit(&purpose, &form) {
@@ -2069,6 +2206,38 @@ impl<'a> Ui<'a> {
         };
         let (host, runner) = (form.get("host"), form.get("runner"));
         Some(self.start_form(task, Some(&host), Some(&runner), &rows, focus))
+    }
+
+    /// Has the rewrite agent turn the form's free text into the five task
+    /// sections, then creates the task from them. On failure the form stays
+    /// open with what was written and says why; if only the creation fails,
+    /// the generated sections are shown so they can be fixed and saved.
+    pub fn rewrite_task(&mut self) {
+        let Some(Dialog::Form { purpose, mut form }) = self.dialog.take() else { return };
+        match rewrite::rewrite(&self.app.cfg, self.app.shell, &form.get("request")) {
+            Err(e) => form.error = Some(e.to_string()),
+            Ok(r) => {
+                for (key, value) in [
+                    ("title", r.title),
+                    ("goal", r.goal),
+                    ("description", r.description),
+                    ("constraints", r.constraints),
+                    ("dod", r.definition_of_done),
+                    ("criteria", r.criteria.join("\n")),
+                ] {
+                    form.set(key, &value);
+                }
+                match self.submit(&purpose, &form) {
+                    Ok(()) => return,
+                    Err(e) => {
+                        form.set("rewrite", "off");
+                        sync_rewrite(&mut form);
+                        form.error = Some(format!("Rewritten but not created: {e}"));
+                    }
+                }
+            }
+        }
+        self.dialog = Some(Dialog::Form { purpose, form });
     }
 
     /// The text that came back from `$EDITOR` goes into the focused field.
@@ -2366,7 +2535,10 @@ impl<'a> Ui<'a> {
                 }
             }
             PickPurpose::Sort => {
-                self.sort = Sort::ALL.iter().copied().find(|s| s.label() == value).unwrap_or(self.sort);
+                if let Some((label, dir)) = value.rsplit_once(':') {
+                    self.sort = Sort::ALL.iter().copied().find(|s| s.label() == label).unwrap_or(self.sort);
+                    self.sort_desc = dir == "desc";
+                }
             }
             PickPurpose::Filter => {
                 match value {
@@ -2384,7 +2556,20 @@ impl<'a> Ui<'a> {
                 self.agent_row = 0;
             }
             PickPurpose::AgentGroup => {
-                self.agent_group = AgentGroup::ALL.iter().copied().find(|g| g.label() == value).unwrap_or_default();
+                match value.split_once(':') {
+                    Some(("g", group)) => {
+                        self.agent_group =
+                            AgentGroup::ALL.iter().copied().find(|g| g.label() == group).unwrap_or_default();
+                    }
+                    Some(("s", sort)) => {
+                        if let Some((label, dir)) = sort.rsplit_once(':') {
+                            self.agent_sort =
+                                AgentSort::ALL.iter().copied().find(|s| s.label() == label).unwrap_or(self.agent_sort);
+                            self.agent_sort_desc = dir == "desc";
+                        }
+                    }
+                    _ => {}
+                }
                 self.agent_row = 0;
             }
             PickPurpose::Icons => {

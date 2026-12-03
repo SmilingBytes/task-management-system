@@ -96,11 +96,27 @@ pub struct RunnerConfig {
     /// How token usage is collected: `claude-transcript` or absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<String>,
+    /// One-shot command that prints the answer to {prompt} on stdout; what
+    /// rewriting a task's details runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub print: Option<String>,
     /// Where the runner keeps its transcripts, for the usage collector.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcripts: Option<String>,
     #[serde(default)]
     pub install_hint: String,
+}
+
+/// The agent that turns a task written in plain words into its five sections.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RewriteConfig {
+    /// Entry of `[runners]`; its `print` command is run.
+    pub runner: String,
+    /// Empty: the runner's own default model.
+    pub model: String,
+    /// Template; {request} is what the user wrote.
+    pub prompt: String,
 }
 
 /// The merged configuration.
@@ -110,6 +126,7 @@ pub struct Config {
     pub ui: UiConfig,
     pub agent: AgentConfig,
     pub time: TimeConfig,
+    pub rewrite: RewriteConfig,
     #[serde(default)]
     pub keys: BTreeMap<String, Vec<String>>,
     #[serde(default)]
@@ -312,6 +329,12 @@ impl Config {
                 }
             }
         }
+        self.runner(&self.rewrite.runner).map_err(|e| Error::Config(format!("rewrite.runner: {e}")))?;
+        if !self.rewrite.prompt.contains("{request}") {
+            return bad("rewrite.prompt must contain {request}".to_string());
+        }
+        crate::services::template::fill_text(&self.rewrite.prompt, &BTreeMap::from([("request", "x".to_string())]))
+            .map_err(|e| Error::Config(format!("rewrite.prompt: {e}")))?;
         self.prompt(&self.agent.default_prompt).map_err(|e| Error::Config(format!("agent.default_prompt: {e}")))?;
         let sample: BTreeMap<&str, String> =
             crate::services::template::PROMPT_VARS.iter().map(|k| (*k, "x".to_string())).collect();
@@ -423,6 +446,8 @@ mod tests {
         assert_eq!(c.hosts.keys().collect::<Vec<_>>(), vec!["herdr", "rex", "tmux", "tuios"]);
         assert!(!c.hosts["tmux"].untested && c.hosts["herdr"].untested);
         assert!(c.runners["claude"].start.contains("{conversation}"));
+        assert!(c.runners["claude"].print.as_deref().unwrap().contains("{prompt}"));
+        assert_eq!((c.rewrite.runner.as_str(), c.rewrite.model.as_str()), ("claude", "sonnet"));
         assert!(c.pricing.len() >= 8);
         for name in c.themes.keys() {
             c.theme(name).unwrap();
@@ -487,6 +512,9 @@ mod tests {
             ("[runners.x]\nbin = \"x\"\nstart = \" \"", "needs both bin and start"),
             ("[runners.claude]\nusage = \"magic\"", "is not known"),
             ("[pricing.m]\ninput = -1.0\noutput = 1.0", "negative"),
+            ("[rewrite]\nrunner = \"codex\"", "rewrite.runner"),
+            ("[rewrite]\nprompt = \"no input\"", "must contain {request}"),
+            ("[rewrite]\nprompt = \"{request} {tsk}\"", "unknown placeholder {tsk}"),
             ("[pricing.m]\ninput = 1.0\noutput = 1.0\ncached = 2.0", "unknown field"),
             ("[keys]\nfly = [\"x\"]", "keys.fly is not an action"),
             ("[icons]\nsparkle = \"*\"", "icons.sparkle is not an icon name"),

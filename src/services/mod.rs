@@ -6,6 +6,7 @@ pub mod brief;
 pub mod launch;
 pub mod projects;
 pub mod review;
+pub mod rewrite;
 
 pub mod tasks;
 pub mod template;

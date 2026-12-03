@@ -138,6 +138,15 @@ fn perform(terminal: &mut DefaultTerminal, ui: &mut Ui, effect: Effect) -> Resul
             }
             ui.reload();
         }
+        Effect::Rewrite => {
+            ui.say(format!("Rewriting the task with {}…", ui.app.cfg.rewrite.runner));
+            terminal.draw(|f| draw::draw(f, ui))?;
+            ui.rewrite_task();
+            // Keys pressed while the agent ran must not submit the form a second time.
+            while event::poll(Duration::ZERO)? {
+                event::read()?;
+            }
+        }
         Effect::Editor(text) => match outside(terminal, || edit(&text))? {
             Ok(edited) => ui.editor_done(&edited),
             Err(e) => ui.say(format!("Could not open the editor: {e}")),

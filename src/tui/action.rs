@@ -61,7 +61,7 @@ actions! {
     PickProject => ("pick-project", "Views", ["p"], "Filter by project"),
     Search => ("search", "Views", ["/"], "Search tasks (agents in the agents view)"),
     Filter => ("filter", "Views", ["f"], "Filter by stack (by status or task in the agents view)"),
-    Sort => ("sort", "Views", ["S"], "Change the sort order (grouping in the agents view)"),
+    Sort => ("sort", "Views", ["S"], "Change the sort order (sort and group in the agents view)"),
 
     New => ("new", "Task", ["n"], "New task, project or note"),
     Edit => ("edit", "Task", ["e"], "Edit the selected task or project"),

@@ -64,7 +64,7 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
 
 /// Tokens and estimated cost of one session's rows in a task's usage. The cost
 /// leaves out models without a price and is `None` when none has one.
-fn session_usage(usage: Option<&UsageSummary>, session: &str) -> (u64, Option<f64>) {
+pub(super) fn session_usage(usage: Option<&UsageSummary>, session: &str) -> (u64, Option<f64>) {
     usage
         .map(|u| u.rows.as_slice())
         .unwrap_or_default()
@@ -147,6 +147,8 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         f.render_widget(msg.style(Style::new().fg(t.muted)), centered(area, area.width, 2));
         return;
     }
+    // Breathing room between the screen edge and everything on it.
+    let area = area.inner(ratatui::layout::Margin { horizontal: 2, vertical: 1 });
     let head_height = if ui.detail.is_some() { 2 } else { 3 };
     let [head, body, foot] =
         Layout::vertical([Constraint::Length(head_height), Constraint::Min(0), Constraint::Length(1)]).areas(area);
@@ -460,7 +462,7 @@ impl Painter<'_, '_> {
                 if ui.show_archived {
                     parts.push("with archived".to_string());
                 }
-                parts.push(format!("by {}", ui.sort.label()));
+                parts.push(format!("by {}", ui.sort_label()));
                 let filtered = !ui.search.is_empty() || ui.stack.is_some() || ui.show_archived;
                 vec![Span::styled(parts.join(" · "), Style::new().fg(if filtered { t.yellow } else { t.muted }))]
             }
@@ -518,7 +520,7 @@ impl Painter<'_, '_> {
                 (ToggleCriterion, "mark"),
                 (Search, "search"),
                 (Filter, "filter"),
-                (Sort, "group"),
+                (Sort, "sort"),
                 (StopAgent, "stop"),
                 (Open, "open task"),
                 (Help, "help"),
@@ -598,27 +600,6 @@ impl Painter<'_, '_> {
     fn footer(&self, f: &mut Frame, area: Rect) {
         let ui = self.ui;
         let t = &ui.theme;
-        let mut spans = vec![Span::raw(" ")];
-        let mut x = area.x + 1;
-        for (actions, label) in self.hints() {
-            let keys: Vec<String> = actions.iter().map(|a| ui.keymap.hint(*a)).filter(|k| !k.is_empty()).collect();
-            if keys.is_empty() {
-                continue;
-            }
-            let cap = self.pill(format!(" {} ", keys.join(" ")), Style::new().bg(t.selection).fg(t.text));
-            let text = Span::styled(format!(" {label}   "), Style::new().fg(t.muted));
-            let width = (cap.iter().map(|s| s.content.width()).sum::<usize>() + text.content.width()) as u16;
-            if x + width > area.right() {
-                break;
-            }
-            ui.hit(Rect { x, y: area.y, width: width.saturating_sub(3), height: 1 }, Hit::Action(actions[0]));
-            x += width;
-            spans.extend(cap);
-            spans.push(text);
-        }
-        let used: usize = spans.iter().map(|s| s.content.width()).sum();
-        f.render_widget(Line::from(spans), area);
-        let room = (area.width as usize).saturating_sub(used + 2);
         let total = ui.data.usage.values().filter_map(|u| u.cost).fold(0.0, |a, b| a + b);
         let tokens: u64 = ui.data.usage.values().map(|u| u.tokens.total()).sum();
         let cost = Span::styled(
@@ -630,15 +611,40 @@ impl Painter<'_, '_> {
             ),
             Style::new().fg(t.muted),
         );
+        let status = ui.toast.is_none() && ui.pending.is_empty();
         let right = if let Some(toast) = &ui.toast {
             self.pill(format!(" {} ", toast.text), Style::new().fg(t.bg).bg(if toast.error { t.red } else { t.green }))
         } else if !ui.pending.is_empty() {
             vec![Span::styled(format!(" {} … ", ui.pending_text()), Style::new().fg(t.yellow))]
         } else {
-            vec![match self.status_line() {
-                Some(s) if s.content.width() <= room => s,
-                _ => cost,
-            }]
+            vec![cost]
+        };
+        // Hints stop short of what is shown on the right, so neither covers the other.
+        let reserve = right.iter().map(|s| s.content.width()).sum::<usize>() as u16 + 1;
+        let mut spans = vec![Span::raw(" ")];
+        let mut x = area.x + 1;
+        for (actions, label) in self.hints() {
+            let keys: Vec<String> = actions.iter().map(|a| ui.keymap.hint(*a)).filter(|k| !k.is_empty()).collect();
+            if keys.is_empty() {
+                continue;
+            }
+            let cap = self.pill(format!(" {} ", keys.join(" ")), Style::new().bg(t.selection).fg(t.text));
+            let text = Span::styled(format!(" {label}   "), Style::new().fg(t.muted));
+            let width = (cap.iter().map(|s| s.content.width()).sum::<usize>() + text.content.width()) as u16;
+            if x + width > area.right().saturating_sub(reserve) {
+                break;
+            }
+            ui.hit(Rect { x, y: area.y, width: width.saturating_sub(3), height: 1 }, Hit::Action(actions[0]));
+            x += width;
+            spans.extend(cap);
+            spans.push(text);
+        }
+        let used: usize = spans.iter().map(|s| s.content.width()).sum();
+        f.render_widget(Line::from(spans), area);
+        let room = (area.width as usize).saturating_sub(used + 2);
+        let right = match self.status_line() {
+            Some(s) if status && s.content.width() <= room => vec![s],
+            _ => right,
         };
         let width = (right.iter().map(|s| s.content.width()).sum::<usize>() as u16).min(area.width);
         let slot = Rect { x: area.x + area.width - width, width, ..area };
@@ -1087,7 +1093,7 @@ impl Painter<'_, '_> {
         let head = Line::from(vec![
             Span::styled(format!(" {dot} "), Style::new().fg(t.magenta)),
             Span::styled("Queue", Style::new().fg(t.text).add_modifier(Modifier::BOLD)),
-            Span::styled(format!("  {} · oldest first", tasks.len()), Style::new().fg(t.faint)),
+            Span::styled(format!("  {} · by {}", tasks.len(), self.ui.sort_label()), Style::new().fg(t.faint)),
         ]);
         f.render_widget(head, Rect { height: 1, ..left });
 
@@ -1329,6 +1335,7 @@ impl Painter<'_, '_> {
         if grouped {
             title.push_str(&format!(" · by {}", ui.agent_group.label()));
         }
+        title.push_str(&format!(" · {}", ui.agent_sort_label()));
         if let Some(s) = ui.agent_status {
             title.push_str(&format!(" · {}", s.as_str()));
         }
@@ -1959,9 +1966,21 @@ impl Painter<'_, '_> {
         let t = &self.ui.theme;
         let table = form.fields.iter().any(|x| x.key == "role.0");
         let plain: Vec<(usize, &super::form::Field)> =
-            form.fields.iter().enumerate().filter(|(_, x)| !(table && is_agent_cell(&x.key))).collect();
+            form.fields.iter().enumerate().filter(|(_, x)| !x.hidden && !(table && is_agent_cell(&x.key))).collect();
         let label_width = plain.iter().map(|(_, x)| x.label.width()).max().unwrap_or(0);
-        let width = (if table { 112 } else { 76 }).min(area.width.saturating_sub(4));
+        // Wide enough for the longest label and its choices side by side, when the screen allows.
+        let choices = plain
+            .iter()
+            .filter_map(|(_, x)| match &x.kind {
+                FieldKind::Choice { options, .. } if options.len() <= 8 => {
+                    Some(options.iter().map(|(_, l)| l.width() + 3).sum::<usize>())
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        let need = u16::try_from(label_width + choices + 10).unwrap_or(u16::MAX);
+        let width = (if table { 112 } else { 76 }).max(need).min(area.width.saturating_sub(4));
         let message_color = if form.error.is_some() { t.red } else { t.muted };
         let message = form.error.clone().or_else(|| form.focused().map(|field| field.hint.clone())).unwrap_or_default();
         let wrap = (width as usize).saturating_sub(4).max(1);

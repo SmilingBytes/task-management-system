@@ -93,23 +93,31 @@ pub struct Field {
     pub kind: FieldKind,
     /// Shown under the form while this field has the focus.
     pub hint: String,
+    /// Not drawn and skipped by tab.
+    pub hidden: bool,
 }
 
 impl Field {
     pub fn text(key: &str, label: &str, value: &str) -> Field {
         let kind = FieldKind::Text { input: TextInput::new(value), multiline: false };
-        Field { key: key.into(), label: label.into(), kind, hint: String::new() }
+        Field { key: key.into(), label: label.into(), kind, hint: String::new(), hidden: false }
     }
 
     pub fn long(key: &str, label: &str, value: &str) -> Field {
         let kind = FieldKind::Text { input: TextInput::new(value), multiline: true };
-        Field { key: key.into(), label: label.into(), kind, hint: String::new() }
+        Field { key: key.into(), label: label.into(), kind, hint: String::new(), hidden: false }
     }
 
     /// A choice among `options`; `current` selects the starting value.
     pub fn choice(key: &str, label: &str, options: Vec<(String, String)>, current: &str) -> Field {
         let index = options.iter().position(|(v, _)| v == current).unwrap_or(0);
-        Field { key: key.into(), label: label.into(), kind: FieldKind::Choice { options, index }, hint: String::new() }
+        Field {
+            key: key.into(),
+            label: label.into(),
+            kind: FieldKind::Choice { options, index },
+            hint: String::new(),
+            hidden: false,
+        }
     }
 
     /// A choice whose labels are the values themselves.
@@ -212,7 +220,12 @@ impl Form {
 
     fn step(&mut self, forward: bool) {
         let n = self.fields.len().max(1);
-        self.focus = if forward { (self.focus + 1) % n } else { (self.focus + n - 1) % n };
+        for _ in 0..n {
+            self.focus = if forward { (self.focus + 1) % n } else { (self.focus + n - 1) % n };
+            if !self.fields.get(self.focus).is_some_and(|f| f.hidden) {
+                break;
+            }
+        }
     }
 
     pub fn handle(&mut self, key: Key) -> FormEvent {
@@ -372,6 +385,12 @@ mod tests {
         f.error = Some("bad".into());
         f.handle(Key::char('x'));
         assert_eq!(f.error, None, "typing clears the validation message");
+        f.fields[1].hidden = true;
+        f.focus = 0;
+        f.handle(k("tab"));
+        assert_eq!(f.focus, 2, "tab skips hidden fields");
+        f.handle(k("shift-tab"));
+        assert_eq!(f.focus, 0);
         let mut empty = Form::new("Empty", vec![]);
         assert_eq!(empty.handle(k("x")), FormEvent::Other(k("x")));
         assert_eq!(empty.handle(k("tab")), FormEvent::Handled);

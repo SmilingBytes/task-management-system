@@ -24,6 +24,39 @@ default_runner = "claude"
 # Entry of [prompts] a newly started agent gets unless another is picked.
 default_prompt = "default"
 
+# The agent that rewrites a task written in plain words ("Rewrite task
+# details" in the new-task form, on by default) into a Title, Goal, Description, Constraints,
+# Definition of Done and Acceptance Criteria. It runs the runner's `print`
+# command once and reads the answer from its output.
+[rewrite]
+runner = "claude"
+# Empty: the runner's own default.
+model = "sonnet"
+# {request} is what was written in the form.
+prompt = """
+Turn the request below into a task brief for a coding agent. Reply with only these Markdown sections, in order:
+
+# Title
+2-4 words, at most 24 characters, like a branch name: "Coupon codes", "Fix cart total".
+# Goal
+One sentence: the outcome.
+# Description
+What to build or change, in short bullets.
+# Constraints
+Hard limits only: what must not change, required tech, compatibility.
+# Definition of Done
+Short bullets.
+# Acceptance Criteria
+"- " bullets, one testable check each.
+
+Be terse: imperative bullets, no filler, and say each fact once, in the section it belongs to.
+Keep every requirement from the request; invent none. Mark an unknown as "Open: <question>" instead of guessing.
+Answer from the request alone, without tools.
+
+Request:
+{request}
+"""
+
 # How dates and times are shown everywhere. Times are stored in UTC; these
 # only change how they are displayed.
 [time]
@@ -117,6 +150,8 @@ models = ["sonnet", "opus", "haiku", "fable"]
 start = "claude [--model {model}] --session-id {conversation} --name {session} {prompt}"
 resume = "claude --resume {conversation} {prompt}"
 # Reads token usage from Claude Code's own transcripts.
+# One-shot answer on stdout, used to rewrite task details.
+print = "claude -p [--model {model}] {prompt}"
 usage = "claude-transcript"
 transcripts = "~/.claude/projects"
 install_hint = "npm install -g @anthropic-ai/claude-code"

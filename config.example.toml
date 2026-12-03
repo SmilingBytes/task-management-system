@@ -50,12 +50,20 @@ selection = "#33467c"
 # install_hint = "Arch: sudo pacman -S zellij"
 # replace = { "/" = "_", "@" = "_" }
 
+# The agent that rewrites a task written in plain words into its five
+# sections (new-task form, "Rewrite task details"). It runs the runner's
+# `print` command once; {request} in the prompt is what you wrote.
+# [rewrite]
+# runner = "claude"
+# model = "haiku"         # empty: the runner's default
+
 # Another agent runner. {model}, {conversation}, {session}, {prompt}, {brief}
 # and {task} are available; text in [brackets] is dropped when its placeholder
 # is empty. Runners without `usage` report tokens with `tms agent usage`.
 # [runners.codex]
 # bin = "codex"
 # start = "codex [--model {model}] {prompt}"
+# print = "codex exec [--model {model}] {prompt}"   # one-shot, for [rewrite]
 # install_hint = "npm install -g @openai/codex"
 
 # Another starting prompt: the first message a new agent gets. Longer ones
