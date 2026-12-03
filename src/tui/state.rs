@@ -76,6 +76,12 @@ str_enum_local! {
 str_enum_local! {
     Sort { Priority => "priority", Updated => "last updated", Id => "id", Progress => "progress" }
 }
+str_enum_local! {
+    AgentSort {
+        Activity => "activity", Seen => "last seen", Progress => "progress", Tokens => "tokens", Cost => "cost",
+        Name => "session", Task => "task",
+    }
+}
 
 /// Something on screen the mouse can point at, recorded while drawing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -360,6 +366,9 @@ pub struct Ui<'a> {
     pub agent_status: Option<AgentStatus>,
     pub agent_task: Option<TaskId>,
     pub agent_group: AgentGroup,
+    pub agent_sort: AgentSort,
+    /// Largest first: live and recent, most progress, most tokens, z to a.
+    pub agent_sort_desc: bool,
     pub agent_marks: BTreeSet<String>,
     pub project_row: usize,
     pub config_row: usize,
@@ -420,6 +429,8 @@ impl<'a> Ui<'a> {
             agent_status: None,
             agent_task: None,
             agent_group: AgentGroup::None,
+            agent_sort: AgentSort::Activity,
+            agent_sort_desc: true,
             agent_marks: BTreeSet::new(),
             project_row: 0,
             config_row: 0,
@@ -673,10 +684,28 @@ impl<'a> Ui<'a> {
                     && (q.is_empty() || text.iter().any(|t| t.to_lowercase().contains(&q)))
             })
             .collect();
-        rows.sort_by_key(|s| {
-            (self.agent_group_key(s), !s.is_live(now, ctx.lease), std::cmp::Reverse(s.last_seen()), s.id)
+        let usage = |s: &Session| super::draw::session_usage(self.data.usage.get(&s.task_id), &s.name);
+        rows.sort_by(|a, b| {
+            let o = match self.agent_sort {
+                AgentSort::Activity => {
+                    (a.is_live(now, ctx.lease), a.last_seen()).cmp(&(b.is_live(now, ctx.lease), b.last_seen()))
+                }
+                AgentSort::Seen => a.last_seen().cmp(&b.last_seen()),
+                AgentSort::Progress => a.progress.cmp(&b.progress),
+                AgentSort::Tokens => usage(a).0.cmp(&usage(b).0),
+                AgentSort::Cost => usage(a).1.unwrap_or(0.0).total_cmp(&usage(b).1.unwrap_or(0.0)),
+                AgentSort::Name => a.name.cmp(&b.name),
+                AgentSort::Task => a.task_id.cmp(&b.task_id),
+            };
+            let o = if self.agent_sort_desc { o.reverse() } else { o };
+            self.agent_group_key(a).cmp(&self.agent_group_key(b)).then(o).then(a.id.cmp(&b.id))
         });
         rows
+    }
+
+    /// The agents view's order as it is named: "activity desc".
+    pub fn agent_sort_label(&self) -> String {
+        format!("{} {}", self.agent_sort.label(), if self.agent_sort_desc { "desc" } else { "asc" })
     }
 
     /// The label of the group a session falls in; empty without grouping.
@@ -1129,9 +1158,33 @@ impl<'a> Ui<'a> {
                 self.pick("Show agents", PickPurpose::AgentFilter, items, 0, false);
             }
             Sort if self.in_agents() => {
-                let items = AgentGroup::ALL.iter().map(|g| PickItem::new(g.label(), "", g.label())).collect();
+                let mut items: Vec<PickItem> = AgentGroup::ALL
+                    .iter()
+                    .map(|g| PickItem::new(format!("group: {}", g.label()), "", format!("g:{}", g.label())))
+                    .collect();
                 let at = AgentGroup::ALL.iter().position(|g| *g == self.agent_group).unwrap_or(0);
-                self.pick("Group agents by", PickPurpose::AgentGroup, items, at, false);
+                // Every order both ways, its usual direction first.
+                for s in AgentSort::ALL {
+                    let (desc, asc) = match s {
+                        AgentSort::Activity => ("live and recent first", "ended and quiet first"),
+                        AgentSort::Seen => ("newest heartbeat first", "oldest heartbeat first"),
+                        AgentSort::Progress => ("most done first", "least done first"),
+                        AgentSort::Tokens => ("most tokens first", "fewest tokens first"),
+                        AgentSort::Cost => ("most expensive first", "cheapest first"),
+                        AgentSort::Name => ("z to a", "a to z"),
+                        AgentSort::Task => ("highest task first", "T-1 first"),
+                    };
+                    let mut both = [(true, desc), (false, asc)];
+                    if matches!(s, AgentSort::Name | AgentSort::Task) {
+                        both.reverse();
+                    }
+                    for (is_desc, detail) in both {
+                        let dir = if is_desc { "desc" } else { "asc" };
+                        let label = format!("sort: {} {dir}", s.label());
+                        items.push(PickItem::new(label, detail, format!("s:{}:{dir}", s.label())));
+                    }
+                }
+                self.pick("Sort and group agents", PickPurpose::AgentGroup, items, at, false);
             }
             Search => {
                 let field = Field::text("q", "Search", &self.search)
@@ -2503,7 +2556,20 @@ impl<'a> Ui<'a> {
                 self.agent_row = 0;
             }
             PickPurpose::AgentGroup => {
-                self.agent_group = AgentGroup::ALL.iter().copied().find(|g| g.label() == value).unwrap_or_default();
+                match value.split_once(':') {
+                    Some(("g", group)) => {
+                        self.agent_group =
+                            AgentGroup::ALL.iter().copied().find(|g| g.label() == group).unwrap_or_default();
+                    }
+                    Some(("s", sort)) => {
+                        if let Some((label, dir)) = sort.rsplit_once(':') {
+                            self.agent_sort =
+                                AgentSort::ALL.iter().copied().find(|s| s.label() == label).unwrap_or(self.agent_sort);
+                            self.agent_sort_desc = dir == "desc";
+                        }
+                    }
+                    _ => {}
+                }
                 self.agent_row = 0;
             }
             PickPurpose::Icons => {

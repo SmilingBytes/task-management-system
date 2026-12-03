@@ -163,7 +163,7 @@ Run `tms` to open the board.
 | `s`, `R`, `A`, `X` | Start, resume, attach to, stop agents |
 | `a`, `r`, `D` | Approve, request changes, diff |
 | `/`, `p`, `:`, `?` | Search, project, commands, help |
-| `space`, `f`, `S` | Agents view: mark, filter, group |
+| `space`, `f`, `S` | Agents view: mark, filter, sort and group |
 | `ctrl-e`, `ctrl-s` | In forms: open `$EDITOR`, save |
 | `ctrl-t`, `ctrl-c` | Next theme, quit |
 

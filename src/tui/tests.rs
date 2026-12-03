@@ -2111,3 +2111,36 @@ fn rewrite_mode_has_the_agent_write_the_sections_and_creates_the_task() {
         "{s}"
     );
 }
+
+#[test]
+fn agents_view_sorts_both_ways_and_keeps_groups_first() {
+    let fx = Fx::seeded();
+    let ctx = fx.app.ctx();
+    let be = fx.claim(1, AgentStack::Be);
+    let fe = fx.claim(1, AgentStack::Fe);
+    let other = fx.claim(3, AgentStack::Fe);
+    for (name, pct) in [(&be, 30), (&fe, 90), (&other, 60)] {
+        agents::progress(&ctx, name, pct, None).unwrap();
+    }
+    let mut ui = fx.ui();
+    press(&mut ui, "4");
+    let names = |ui: &Ui| ui.agent_rows().iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    assert!(screen(&ui).contains("activity desc"), "{}", screen(&ui));
+    // The picker: four groupings, then each order desc and asc (session and task asc first).
+    press(&mut ui, "S");
+    let s = screen(&ui);
+    assert!(s.contains("group: task") && s.contains("sort: progress desc") && s.contains("a to z"), "{s}");
+    press(&mut ui, "j j j j j j j j enter");
+    assert_eq!((ui.agent_sort, ui.agent_sort_desc), (AgentSort::Progress, true));
+    assert_eq!(names(&ui), vec![fe.clone(), other.clone(), be.clone()]);
+    assert!(screen(&ui).contains("progress desc"));
+    press(&mut ui, "S g g j j j j j j j j j enter");
+    assert_eq!(names(&ui), vec![be.clone(), other.clone(), fe.clone()], "progress asc");
+    // Grouped by task, the order applies inside each group.
+    press(&mut ui, "S g g j enter");
+    assert_eq!(ui.agent_group, AgentGroup::Task);
+    assert_eq!(names(&ui), vec![be.clone(), fe.clone(), other.clone()]);
+    press(&mut ui, "S g g j j j j j j j j j j j j j j enter");
+    assert_eq!((ui.agent_sort, ui.agent_sort_desc), (AgentSort::Name, false));
+    assert_eq!(names(&ui), vec![be, fe, other]);
+}

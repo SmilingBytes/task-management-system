@@ -64,7 +64,7 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
 
 /// Tokens and estimated cost of one session's rows in a task's usage. The cost
 /// leaves out models without a price and is `None` when none has one.
-fn session_usage(usage: Option<&UsageSummary>, session: &str) -> (u64, Option<f64>) {
+pub(super) fn session_usage(usage: Option<&UsageSummary>, session: &str) -> (u64, Option<f64>) {
     usage
         .map(|u| u.rows.as_slice())
         .unwrap_or_default()
@@ -520,7 +520,7 @@ impl Painter<'_, '_> {
                 (ToggleCriterion, "mark"),
                 (Search, "search"),
                 (Filter, "filter"),
-                (Sort, "group"),
+                (Sort, "sort"),
                 (StopAgent, "stop"),
                 (Open, "open task"),
                 (Help, "help"),
@@ -1335,6 +1335,7 @@ impl Painter<'_, '_> {
         if grouped {
             title.push_str(&format!(" · by {}", ui.agent_group.label()));
         }
+        title.push_str(&format!(" · {}", ui.agent_sort_label()));
         if let Some(s) = ui.agent_status {
             title.push_str(&format!(" · {}", s.as_str()));
         }
