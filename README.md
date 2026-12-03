@@ -15,20 +15,6 @@ from one keyboard-driven TUI or a scriptable CLI.
 
 </div>
 
-## 📑 Contents
-
-- [Why TMS](#-why-tms)
-- [Features](#-features)
-- [Installation](#-installation)
-- [Quick start](#-quick-start)
-- [How it works](#-how-it-works)
-- [Writing tasks with AI](#-writing-tasks-with-ai)
-- [Terminal UI](#-terminal-ui)
-- [Command line](#-command-line)
-- [Working with agents](#-working-with-agents)
-- [Configuration](#-configuration)
-- [Development](#-development)
-
 ## 💡 Why TMS
 
 - **One place for the work.** Goal, constraints, acceptance criteria and definition of done live on the task, where people and agents read them.
