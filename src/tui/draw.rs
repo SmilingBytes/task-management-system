@@ -958,8 +958,8 @@ impl Painter<'_, '_> {
                 let color = if section.accent { t.accent } else { t.text };
                 block = self.bordered().border_style(border).padding(Padding::horizontal(1)).title(Line::from(vec![
                     Span::styled("─", border),
-                    Span::styled(format!(" {} ", section.title), Style::new().fg(color).add_modifier(Modifier::BOLD)),
-                    Span::styled(format!("{} ", section.lines.len()), Style::new().fg(t.faint)),
+                    Span::styled(format!(" {} ", self.icon(&section.title)), Style::new().fg(color)),
+                    Span::styled(format!("{} ", section.title), Style::new().fg(color).add_modifier(Modifier::BOLD)),
                 ]));
             }
             Paragraph::new(section.lines)

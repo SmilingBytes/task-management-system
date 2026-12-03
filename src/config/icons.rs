@@ -74,6 +74,16 @@ pub const TABLE: &[(&str, &str, &str, &str)] = &[
     ("selected", "\u{f054}", "▸", ">"),
     ("backend", "\u{f233}", "▥", "B"),
     ("frontend", "\u{f108}", "▢", "F"),
+    // Configuration categories (agent uses the agent icon above).
+    ("ui", "\u{f1fc}", "◐", "%"),
+    ("time", "\u{f017}", "◷", "@"),
+    ("hosts", "\u{f120}", "▭", "#"),
+    ("runners", "\u{f135}", "➤", ">"),
+    ("keys", "\u{f11c}", "⊞", "k"),
+    ("icons", "\u{f03e}", "◇", "*"),
+    ("prompts", "\u{f040}", "✎", "~"),
+    ("pricing", "\u{f0d6}", "¤", "$"),
+    ("file", "\u{f15b}", "≡", "="),
 ];
 
 /// Icon lookup for one tier, with the user's overrides applied.
