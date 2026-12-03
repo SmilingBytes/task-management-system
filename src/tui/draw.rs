@@ -1352,11 +1352,7 @@ impl Painter<'_, '_> {
     }
 
     fn when(&self, at: DateTime<Utc>) -> String {
-        if at.date_naive() == self.now.date_naive() {
-            at.format("%H:%M").to_string()
-        } else {
-            at.format("%m-%d %H:%M").to_string()
-        }
+        self.ui.app.cfg.time.when(at, self.now)
     }
 
     fn tab_lines(&self, d: &Detail, data: &TaskDetail, width: usize) -> Vec<Line<'static>> {

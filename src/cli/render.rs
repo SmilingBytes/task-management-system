@@ -7,7 +7,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use unicode_width::UnicodeWidthStr;
 
-use crate::config::{icons, Config};
+use crate::config::{icons, Config, TimeConfig};
 use crate::domain::agent::combined_progress;
 use crate::domain::task::format_id;
 use crate::domain::usage::{format_cost, format_tokens};
@@ -53,11 +53,6 @@ pub fn ago(now: DateTime<Utc>, at: DateTime<Utc>) -> String {
         3600..=86_399 => format!("{}h ago", secs / 3600),
         _ => format!("{}d ago", secs / 86_400),
     }
-}
-
-/// Local-independent timestamp used in listings: `2026-03-01 14:05`.
-pub fn stamp(at: DateTime<Utc>) -> String {
-    at.format("%Y-%m-%d %H:%M").to_string()
 }
 
 fn dash(s: &str) -> String {
@@ -264,8 +259,8 @@ pub fn diffs(list: &[RepoDiff]) -> String {
     out.join("\n")
 }
 
-pub fn dispatch(d: &Dispatch) -> String {
-    let mut out = vec![format!("Feedback #{} by {} at {} · {}", d.id, d.author, stamp(d.created_at), d.status)];
+pub fn dispatch(d: &Dispatch, tm: &TimeConfig) -> String {
+    let mut out = vec![format!("Feedback #{} by {} at {} · {}", d.id, d.author, tm.stamp(d.created_at), d.status)];
     for t in &d.targets {
         let mark = if t.ok {
             "ok"
@@ -280,10 +275,13 @@ pub fn dispatch(d: &Dispatch) -> String {
     out.join("\n")
 }
 
-pub fn events(list: &[Event]) -> String {
-    let rows: Vec<Vec<String>> =
-        list.iter().map(|e| vec![stamp(e.at), e.actor.clone(), e.kind.clone(), e.detail.replace('\n', " ")]).collect();
-    table(&["WHEN (UTC)", "ACTOR", "EVENT", "DETAIL"], &rows)
+pub fn events(list: &[Event], tm: &TimeConfig) -> String {
+    let rows: Vec<Vec<String>> = list
+        .iter()
+        .map(|e| vec![tm.stamp(e.at), e.actor.clone(), e.kind.clone(), e.detail.replace('\n', " ")])
+        .collect();
+    let when = format!("WHEN ({})", tm.timezone);
+    table(&[&when, "ACTOR", "EVENT", "DETAIL"], &rows)
 }
 
 fn usage_rows(s: &UsageSummary) -> Vec<Vec<String>> {
@@ -443,7 +441,7 @@ fn section(out: &mut Vec<String>, title: &str, body: &str) {
     }
 }
 
-pub fn detail(d: &TaskDetail, u: &UsageSummary, now: DateTime<Utc>, lease: Duration) -> String {
+pub fn detail(d: &TaskDetail, u: &UsageSummary, now: DateTime<Utc>, lease: Duration, tm: &TimeConfig) -> String {
     let t = &d.task;
     let mut out = vec![format!("{} · {}", t.key(), t.title)];
     let mut state = t.stage.label().to_string();
@@ -464,7 +462,12 @@ pub fn detail(d: &TaskDetail, u: &UsageSummary, now: DateTime<Utc>, lease: Durat
     out.push(format!("  host      {}", dash(t.host.as_deref().unwrap_or(""))));
     out.push(format!("  runner    {}", dash(t.runner.as_deref().unwrap_or(""))));
     out.push(format!("  usage     {} tokens · {}", format_tokens(u.tokens.total()), format_cost(u.cost)));
-    out.push(format!("  created   {} UTC · updated {}", stamp(t.created_at), ago(now, t.updated_at)));
+    out.push(format!(
+        "  created   {} {} · updated {}",
+        tm.stamp(t.created_at),
+        tm.zone(t.created_at),
+        ago(now, t.updated_at)
+    ));
 
     section(&mut out, "Description", &t.description);
     section(&mut out, "Goal", &t.goal);
@@ -496,7 +499,7 @@ pub fn detail(d: &TaskDetail, u: &UsageSummary, now: DateTime<Utc>, lease: Durat
     let notes: Vec<String> = d
         .notes
         .iter()
-        .map(|n| format!("{} · {} · {}: {}", stamp(n.at), n.kind.as_str(), n.author, n.body.replace('\n', " ")))
+        .map(|n| format!("{} · {} · {}: {}", tm.stamp(n.at), n.kind.as_str(), n.author, n.body.replace('\n', " ")))
         .collect();
     section(&mut out, "Notes and decisions", &notes.join("\n"));
     let logs: Vec<String> = d
@@ -505,7 +508,7 @@ pub fn detail(d: &TaskDetail, u: &UsageSummary, now: DateTime<Utc>, lease: Durat
         .rev()
         .take(10)
         .rev()
-        .map(|l| format!("{} · {} · {}: {}", stamp(l.at), l.level.as_str(), l.session, l.message.replace('\n', " ")))
+        .map(|l| format!("{} · {} · {}: {}", tm.stamp(l.at), l.level.as_str(), l.session, l.message.replace('\n', " ")))
         .collect();
     section(&mut out, "Latest log lines", &logs.join("\n"));
     let events: Vec<String> = d
@@ -514,7 +517,7 @@ pub fn detail(d: &TaskDetail, u: &UsageSummary, now: DateTime<Utc>, lease: Durat
         .rev()
         .take(10)
         .rev()
-        .map(|e| format!("{} · {} · {} {}", stamp(e.at), e.actor, e.kind, e.detail.replace('\n', " ")))
+        .map(|e| format!("{} · {} · {} {}", tm.stamp(e.at), e.actor, e.kind, e.detail.replace('\n', " ")))
         .collect();
     section(
         &mut out,
@@ -541,7 +544,6 @@ mod tests {
         assert_eq!(back(86_399), "23h ago");
         assert_eq!(back(86_400 * 3), "3d ago");
         assert_eq!(back(-30), "just now", "a clock that runs ahead is not an error");
-        assert_eq!(stamp(now), "2026-03-01 12:00");
     }
 
     #[test]

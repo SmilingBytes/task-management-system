@@ -271,9 +271,9 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
                     None => format!("{head} Resume its agents with `tms resume {key}`."),
                     Some(d) if d.status == DispatchStatus::Pending => format!(
                         "{head}\n{}\nNothing was started. Run `tms feedback {key} --run` when it should begin.",
-                        render::dispatch(d)
+                        render::dispatch(d, &app.cfg.time)
                     ),
-                    Some(d) => format!("{head}\n{}", render::dispatch(d)),
+                    Some(d) => format!("{head}\n{}", render::dispatch(d, &app.cfg.time)),
                 }
             })?;
         }
@@ -283,20 +283,20 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
                 let open = review::open_dispatch(&ctx, id)?
                     .ok_or_else(|| Error::NotAllowed(format!("T-{id} has no saved feedback waiting for its agents")))?;
                 let d = app.launcher(&ctx).dispatch(&me, open.id)?;
-                p.emit(&d, render::dispatch)?;
+                p.emit(&d, |d| render::dispatch(d, &app.cfg.time))?;
             } else {
                 let all = app.store.dispatches(app.store.task(id)?.id)?;
                 p.emit(&all, |all| {
                     if all.is_empty() {
                         return format!("T-{id} has no feedback dispatches");
                     }
-                    all.iter().map(render::dispatch).collect::<Vec<_>>().join("\n\n")
+                    all.iter().map(|d| render::dispatch(d, &app.cfg.time)).collect::<Vec<_>>().join("\n\n")
                 })?;
             }
         }
         Command::Audit { task } => {
             let events = app.store.events(app.store.task(parse_id(&task)?)?.id)?;
-            p.emit(&events, |e| render::events(e))?;
+            p.emit(&events, |e| render::events(e, &app.cfg.time))?;
         }
         Command::Usage { task, no_collect } => match task {
             Some(t) => {
@@ -458,7 +458,7 @@ fn task(cmd: TaskCmd, app: &App, ctx: &Ctx, me: &str, p: &mut Printer) -> Result
             let u = usage::summary(ctx, &app.cfg.pricing, id)?;
             let value = json!({"task": d.task, "project": d.project, "criteria": d.criteria, "agents": d.agents,
                 "events": d.events, "logs": d.logs, "evidence": d.evidence, "notes": d.notes, "usage": u});
-            p.emit(&value, |_| render::detail(&d, &u, ctx.now(), ctx.lease))
+            p.emit(&value, |_| render::detail(&d, &u, ctx.now(), ctx.lease, &app.cfg.time))
         }
         TaskCmd::Move { task, stage } => {
             let t = tasks::move_to(ctx, me, parse_id(&task)?, stage.parse()?)?;
