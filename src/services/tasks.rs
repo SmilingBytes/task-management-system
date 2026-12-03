@@ -372,6 +372,43 @@ pub fn add_criterion(ctx: &Ctx, actor: &str, id: TaskId, text: &str) -> Result<C
     })
 }
 
+/// Replaces the task's criteria with `lines` (blank lines dropped). A line
+/// whose text was already a criterion keeps its tick.
+pub fn set_criteria(ctx: &Ctx, actor: &str, id: TaskId, lines: &[&str]) -> Result<()> {
+    let lines: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    ctx.store.tx(|s| {
+        s.task(id)?;
+        let old = s.criteria(id)?;
+        if old.iter().map(|c| c.text.as_str()).eq(lines.iter().copied()) {
+            return Ok(());
+        }
+        let mut left: Vec<Option<Criterion>> = old.iter().cloned().map(Some).collect();
+        let kept: Vec<Option<Criterion>> = lines
+            .iter()
+            .map(|l| left.iter_mut().find(|c| c.as_ref().is_some_and(|c| c.text == *l)).and_then(Option::take))
+            .collect();
+        for c in left.iter().flatten() {
+            ctx.audit(Some(id), actor, "criterion.removed", format!("#{} {}", c.position, c.text))?;
+        }
+        // Last first, so no renumbering happens under the rows still to delete.
+        for c in old.iter().rev() {
+            s.delete_criterion(c)?;
+        }
+        for (line, kept) in lines.iter().zip(kept) {
+            let mut c = s.add_criterion(id, line)?;
+            match kept {
+                Some(k) if k.done => {
+                    (c.done, c.done_by, c.done_at) = (true, k.done_by, k.done_at);
+                    s.update_criterion(&c)?;
+                }
+                Some(_) => {}
+                None => ctx.audit(Some(id), actor, "criterion.added", format!("#{} {}", c.position, c.text))?,
+            }
+        }
+        Ok(())
+    })
+}
+
 fn criterion_at(s: &Store, id: TaskId, position: u32) -> Result<Criterion> {
     s.criteria(id)?
         .into_iter()
@@ -698,6 +735,18 @@ mod tests {
         let reopened = check_criterion(&w.ctx(), ME, t.id, 2, false).unwrap();
         assert!(!reopened.done && reopened.done_by.is_none());
         assert_eq!(check_criterion(&w.ctx(), ME, t.id, 9, true).unwrap_err().exit_code(), 3);
+
+        // Rewriting the list keeps ticks on lines that stay, wherever they move.
+        check_criterion(&w.ctx(), ME, t.id, 2, true).unwrap();
+        set_criteria(&w.ctx(), ME, t.id, &["new", "second", " ", "first"]).unwrap();
+        let got: Vec<_> = w.store.criteria(t.id).unwrap().into_iter().map(|c| (c.position, c.text, c.done)).collect();
+        assert_eq!(got, [(1, "new".into(), false), (2, "second".into(), true), (3, "first".into(), false)]);
+        let n = w.store.events(t.id).unwrap().len();
+        set_criteria(&w.ctx(), ME, t.id, &["new", "second", "first"]).unwrap();
+        assert_eq!(w.store.events(t.id).unwrap().len(), n, "no change, no events");
+        set_criteria(&w.ctx(), ME, t.id, &["first", "second"]).unwrap();
+        assert!(w.store.criteria(t.id).unwrap()[1].done);
+        check_criterion(&w.ctx(), ME, t.id, 2, false).unwrap();
 
         remove_criterion(&w.ctx(), ME, t.id, 1).unwrap();
         assert_eq!(remove_criterion(&w.ctx(), ME, t.id, 2).unwrap_err().exit_code(), 3);

@@ -1720,11 +1720,13 @@ impl<'a> Ui<'a> {
         fields.push(Field::long("goal", "Goal", &text(|t| &t.goal)).hint(long));
         fields.push(Field::long("constraints", "Constraints", &text(|t| &t.constraints)).hint(long));
         fields.push(Field::long("dod", "Definition of done", &text(|t| &t.definition_of_done)).hint(long));
-        if task.is_none() {
-            fields.push(
-                Field::long("criteria", "Acceptance criteria", "").hint("One per line; ctrl-e opens your editor"),
-            );
-        }
+        let criteria = task
+            .and_then(|t| self.app.store.criteria(t.id).ok())
+            .map(|c| c.into_iter().map(|c| c.text).collect::<Vec<_>>().join("\n"))
+            .unwrap_or_default();
+        fields.push(
+            Field::long("criteria", "Acceptance criteria", &criteria).hint("One per line; ctrl-e opens your editor"),
+        );
         let mut form = Form::new(title, fields);
         form.focus = 1;
         form.button = Some("Save".to_string());
@@ -2224,6 +2226,7 @@ impl<'a> Ui<'a> {
                     definition_of_done: Some(form.get("dod")),
                 };
                 let t = tasks::edit(&ctx, &me, *id, patch)?;
+                tasks::set_criteria(&ctx, &me, t.id, &form.get("criteria").lines().collect::<Vec<_>>())?;
                 format!("Saved {}", t.key())
             }
             FormPurpose::NewProject => {
