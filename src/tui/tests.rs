@@ -484,6 +484,9 @@ fn task_form_creates_and_edits_tasks() {
     let fx = Fx::seeded();
     let mut ui = fx.ui();
     press(&mut ui, "n");
+    // Rewriting is on by default; switched off, the form is the one it always was.
+    assert!(screen(&ui).contains("task in your words") && !screen(&ui).contains("acceptance criteria"));
+    press(&mut ui, "shift-tab h tab tab");
     let s = screen(&ui);
     assert!(s.contains("New task") && s.contains("acceptance criteria") && s.contains("enter  save"), "{s}");
     press(&mut ui, "enter");
@@ -494,8 +497,7 @@ fn task_form_creates_and_edits_tasks() {
     type_text(&mut ui, "opus");
     press(&mut ui, "tab");
     type_text(&mut ui, "https://tracker/W-1");
-    // branch, then the rewrite switch, which stays off
-    press(&mut ui, "tab tab tab");
+    press(&mut ui, "tab tab");
     type_text(&mut ui, "Customers keep a list");
     // The long fields open in the editor with ctrl-e.
     press(&mut ui, "tab");
@@ -1997,20 +1999,20 @@ fn timestamps_follow_the_configured_zone_and_format() {
 
 #[test]
 fn rewrite_mode_has_the_agent_write_the_sections_and_creates_the_task() {
-    const ANSWER: &str = "# Goal\nCustomers keep a wishlist.\n\n# Description\nA heart on each product.\n\n# Constraints\nLists are private.\n\n# Definition of Done\nShipped.\n\n# Acceptance Criteria\n- [ ] Hearted items are listed\n- Others cannot see the list\n";
+    const ANSWER: &str = "# Title\nWishlist\n\n# Goal\nCustomers keep a wishlist.\n\n# Description\nA heart on each product.\n\n# Constraints\nLists are private.\n\n# Definition of Done\nShipped.\n\n# Acceptance Criteria\n- [ ] Hearted items are listed\n- Others cannot see the list\n";
     let fx = Fx::seeded();
     let mut ui = fx.ui();
+    // On by default: the title and the five sections are hidden, the request has the focus.
     press(&mut ui, "n");
-    type_text(&mut ui, "Wishlist");
-    // type, stack, priority, start in, model, link, branch, rewrite
-    press(&mut ui, "tab tab tab tab tab tab tab tab l");
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. })
+        if form.get("rewrite") == "on" && form.focused().unwrap().key == "request"
+            && form.fields.iter().filter(|f| f.hidden).count() == 6));
     let s = screen(&ui);
     assert!(s.contains("task in your words") && !s.contains("acceptance criteria") && !s.contains("goal"), "{s}");
-    press(&mut ui, "h");
-    assert!(screen(&ui).contains("acceptance criteria") && !screen(&ui).contains("task in your words"), "off again");
-    press(&mut ui, "l enter");
+    press(&mut ui, "shift-tab h");
+    assert!(screen(&ui).contains("acceptance criteria") && !screen(&ui).contains("task in your words"), "off");
+    press(&mut ui, "l tab enter");
     assert!(form_error(&ui).contains("Write what the task is about"), "{}", form_error(&ui));
-    press(&mut ui, "tab");
     assert_eq!(press(&mut ui, "ctrl-e"), Some(Effect::Editor(String::new())));
     ui.editor_done("customers keep a wishlist\nit must be private\n");
     assert!(screen(&ui).contains("it must be private"), "the editor's text is in the field");
@@ -2020,7 +2022,7 @@ fn rewrite_mode_has_the_agent_write_the_sections_and_creates_the_task() {
     assert_eq!(press(&mut ui, "enter"), Some(Effect::Rewrite));
     ui.rewrite_task();
     assert!(form_error(&ui).contains("rate limited"), "{}", form_error(&ui));
-    fx.shell.answer(0, "# Goal\nonly this", "");
+    fx.shell.answer(0, "# Title\nX\n# Goal\nonly this", "");
     ui.rewrite_task();
     assert!(form_error(&ui).contains("no Description"), "{}", form_error(&ui));
     assert!(screen(&ui).contains("it must be private"));
@@ -2035,6 +2037,7 @@ fn rewrite_mode_has_the_agent_write_the_sections_and_creates_the_task() {
     assert!(ran[2].contains("customers keep a wishlist\nit must be private"), "{}", ran[2]);
     let d = tasks::detail(&fx.app.ctx(), 4).unwrap();
     assert_eq!((d.task.title.as_str(), d.task.goal.as_str()), ("Wishlist", "Customers keep a wishlist."));
+    assert_eq!(d.task.branch, "feat/t-4-wishlist", "the short title makes a short branch");
     assert_eq!(
         (d.task.description.as_str(), d.task.constraints.as_str()),
         ("A heart on each product.", "Lists are private.")
@@ -2046,24 +2049,18 @@ fn rewrite_mode_has_the_agent_write_the_sections_and_creates_the_task() {
     ui.rewrite_task();
     assert!(tasks::detail(&fx.app.ctx(), 5).is_err());
 
-    // Without a title the agent's short one is used.
-    press(&mut ui, "n tab tab tab tab tab tab tab tab l tab");
-    type_text(&mut ui, "a wishlist for customers");
-    assert_eq!(press(&mut ui, "enter"), Some(Effect::Rewrite), "{}", form_error(&ui));
-    fx.shell.answer(0, &format!("# Title\nCustomer wishlist\n\n{ANSWER}"), "");
-    ui.rewrite_task();
-    assert_eq!(toast(&ui), "Created T-5");
-    assert_eq!(tasks::detail(&fx.app.ctx(), 5).unwrap().task.title, "Customer wishlist");
-
-    // When the task cannot be created, the sections the agent wrote are shown to fix.
-    press(&mut ui, "n");
-    type_text(&mut ui, "Again");
-    press(&mut ui, "tab tab tab tab tab tab tab");
+    // When the task cannot be created, the title and sections the agent wrote are shown to fix.
+    // From the request: project, type, stack, priority, start in, model, link, branch.
+    press(&mut ui, "n tab tab tab tab tab tab tab tab");
     type_text(&mut ui, "a..b");
-    press(&mut ui, "tab l tab");
+    // Past the hidden fields, round to the request.
+    press(&mut ui, "tab tab");
     type_text(&mut ui, "again");
     ui.rewrite_task();
     assert!(form_error(&ui).starts_with("Rewritten but not created: branch name"), "{}", form_error(&ui));
     let s = screen(&ui);
-    assert!(s.contains("Customers keep a wishlist.") && !s.contains("task in your words"), "{s}");
+    assert!(
+        s.contains("Wishlist") && s.contains("Customers keep a wishlist.") && !s.contains("task in your words"),
+        "{s}"
+    );
 }

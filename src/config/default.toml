@@ -25,7 +25,7 @@ default_runner = "claude"
 default_prompt = "default"
 
 # The agent that rewrites a task written in plain words ("Rewrite task
-# details" in the new-task form) into a Title, Goal, Description, Constraints,
+# details" in the new-task form, on by default) into a Title, Goal, Description, Constraints,
 # Definition of Done and Acceptance Criteria. It runs the runner's `print`
 # command once and reads the answer from its output.
 [rewrite]
@@ -37,7 +37,7 @@ prompt = """
 Turn the request below into a task brief for a coding agent. Reply with only these Markdown sections, in order:
 
 # Title
-Under 40 characters.
+2-4 words, at most 24 characters, like a branch name: "Coupon codes", "Fix cart total".
 # Goal
 One sentence: the outcome.
 # Description

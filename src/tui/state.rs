@@ -19,7 +19,7 @@ use crate::config::theme::Theme;
 use crate::config::{Config, State as Remembered};
 use crate::domain::naming::short_name;
 use crate::domain::project::{parse_meta, parse_worktrunk, worktrunk_label};
-use crate::domain::task::{check_title, format_id};
+use crate::domain::task::format_id;
 use crate::domain::AgentStatus;
 use crate::domain::{
     AgentSpec, AgentStack, Dispatch, FeedbackAction, FeedbackTarget, NoteKind, Priority, Project, Session, Stack,
@@ -286,13 +286,13 @@ pub struct Preview {
 /// Key of the configuration view's row for the whole file.
 pub const CONFIG_FILE_ROW: &str = "config.toml";
 
-/// With "Rewrite task details" on, the five section fields give way to one
+/// With "Rewrite task details" on, the title and five section fields give way to one
 /// free-text field; their values are kept for when it is turned off again.
 fn sync_rewrite(form: &mut Form) {
     let on = form.get("rewrite") == "on";
     for f in &mut form.fields {
         match f.key.as_str() {
-            "goal" | "description" | "constraints" | "dod" | "criteria" => f.hidden = on,
+            "title" | "goal" | "description" | "constraints" | "dod" | "criteria" => f.hidden = on,
             "request" => f.hidden = !on,
             _ => {}
         }
@@ -1656,6 +1656,10 @@ impl<'a> Ui<'a> {
         ] {
             form.set(key, value);
         }
+        // The fields are already written out, so they are shown, not rewritten.
+        form.set("rewrite", "off");
+        sync_rewrite(&mut form);
+        form.focus = form.fields.iter().position(|f| f.key == "title").unwrap_or(0);
         form
     }
 
@@ -1689,7 +1693,19 @@ impl<'a> Ui<'a> {
             names.push(project);
         }
         let text = |f: fn(&Task) -> &str| task.map(f).unwrap_or("").to_string();
-        let mut fields = vec![
+        let mut fields = Vec::new();
+        if task.is_none() {
+            let rw = &self.app.cfg.rewrite;
+            let with = if rw.model.is_empty() { rw.runner.clone() } else { format!("{} ({})", rw.runner, rw.model) };
+            fields.push(
+                Field::pick("rewrite", "Rewrite task details", &["on", "off"], "on")
+                    .hint("on: write the task in your own words; the agent writes the title and the five sections"),
+            );
+            fields.push(Field::long("request", "Task in your words", "").hint(&format!(
+                "Write it naturally · enter rewrites it with {with} and creates the task · ctrl-e opens your editor"
+            )));
+        }
+        fields.extend([
             Field::pick("project", "Project", &names, project),
             Field::text("title", "Title", &text(|t| &t.title)),
             Field::pick(
@@ -1711,7 +1727,7 @@ impl<'a> Ui<'a> {
                 &Priority::ALL.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
                 task.map_or("normal", |t| t.priority.as_str()),
             ),
-        ];
+        ]);
         if task.is_none() {
             fields.push(
                 Field::pick("stage", "Start in", &["backlog", "ready"], "backlog")
@@ -1732,19 +1748,6 @@ impl<'a> Ui<'a> {
             );
         }
         let long = "ctrl-e opens your editor";
-        if task.is_none() {
-            let rw = &self.app.cfg.rewrite;
-            let with = if rw.model.is_empty() { rw.runner.clone() } else { format!("{} ({})", rw.runner, rw.model) };
-            fields.push(
-                Field::pick("rewrite", "Rewrite task details", &["off", "on"], "off")
-                    .hint("on: write the task in your own words; the agent fills in the five sections, and the title if it is empty"),
-            );
-            let mut request = Field::long("request", "Task in your words", "").hint(&format!(
-                "Write it naturally · enter rewrites it with {with} and creates the task · ctrl-e opens your editor"
-            ));
-            request.hidden = true;
-            fields.push(request);
-        }
         fields.push(Field::long("goal", "Goal", &text(|t| &t.goal)).hint(long));
         fields.push(Field::long("description", "Description", &text(|t| &t.description)).hint(long));
         fields.push(Field::long("constraints", "Constraints", &text(|t| &t.constraints)).hint(long));
@@ -1759,6 +1762,7 @@ impl<'a> Ui<'a> {
         let mut form = Form::new(title, fields);
         form.focus = 1;
         form.button = Some("Save".to_string());
+        sync_rewrite(&mut form);
         form
     }
 
@@ -2014,13 +2018,9 @@ impl<'a> Ui<'a> {
                     }
                 }
                 FormEvent::Submit if form.get("rewrite") == "on" => {
-                    // An empty title is fine here: the agent writes one.
-                    let title = form.opt("title").map_or(Ok(String::new()), |t| check_title(&t));
-                    let ready = title.and_then(|_| match form.opt("request") {
-                        Some(_) => Ok(()),
-                        None => Err(Error::Invalid("Write what the task is about first".to_string())),
-                    });
-                    form.error = ready.err().map(|e| e.to_string());
+                    // The title is hidden here: the agent writes it.
+                    form.error =
+                        form.opt("request").is_none().then(|| "Write what the task is about first".to_string());
                     let run = form.error.is_none();
                     self.dialog = Some(Dialog::Form { purpose, form });
                     return run.then_some(Effect::Rewrite);
@@ -2126,10 +2126,8 @@ impl<'a> Ui<'a> {
         match rewrite::rewrite(&self.app.cfg, self.app.shell, &form.get("request")) {
             Err(e) => form.error = Some(e.to_string()),
             Ok(r) => {
-                if form.opt("title").is_none() {
-                    form.set("title", &r.title);
-                }
                 for (key, value) in [
+                    ("title", r.title),
                     ("goal", r.goal),
                     ("description", r.description),
                     ("constraints", r.constraints),

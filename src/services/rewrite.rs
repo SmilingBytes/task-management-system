@@ -8,14 +8,14 @@ use crate::error::{Error, Result};
 use crate::ports::Shell;
 use crate::services::template::{fill_text, render};
 
-/// The section headings the agent answers with, in order. All but the title are required.
+/// The section headings the agent answers with, in order. All are required.
 pub const SECTIONS: [&str; 6] =
     ["Title", "Goal", "Description", "Constraints", "Definition of Done", "Acceptance Criteria"];
 
 /// Longest generated title, so it reads whole on a board card.
-pub const TITLE_MAX: usize = 40;
+pub const TITLE_MAX: usize = 24;
 
-/// The task fields the agent wrote. `title` may be empty.
+/// The task fields the agent wrote.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rewritten {
     pub title: String,
@@ -92,8 +92,7 @@ pub fn parse(answer: &str) -> Result<Rewritten> {
     }
     let text: Vec<String> =
         bodies.iter().map(|b| b.as_ref().map(|l| l.join("\n").trim().to_string()).unwrap_or_default()).collect();
-    let missing: Vec<&str> =
-        SECTIONS.iter().zip(&text).skip(1).filter(|(_, t)| t.is_empty()).map(|(s, _)| *s).collect();
+    let missing: Vec<&str> = SECTIONS.iter().zip(&text).filter(|(_, t)| t.is_empty()).map(|(s, _)| *s).collect();
     if !missing.is_empty() {
         return Err(Error::Invalid(format!(
             "The agent's answer has no {}; nothing was created. Try again, or turn rewriting off and fill the fields in",
@@ -147,12 +146,12 @@ mod tests {
     use std::cell::RefCell;
     use std::path::Path;
 
-    const ANSWER: &str = "Here you go:\n\n# Goal\nCustomers apply coupons.\n\n## Description\nA code field at checkout.\n### Notes\nPercent only.\n\n# Constraints:\n- No new tables\n\n# Definition of done\nShipped behind a flag.\n\n# Acceptance Criteria\n- [ ] A valid code lowers the total\n2. An expired code is refused\n* Codes are case-insensitive\n\n";
+    const ANSWER: &str = "Here you go:\n\n# Title\nCoupon codes\n\n# Goal\nCustomers apply coupons.\n\n## Description\nA code field at checkout.\n### Notes\nPercent only.\n\n# Constraints:\n- No new tables\n\n# Definition of done\nShipped behind a flag.\n\n# Acceptance Criteria\n- [ ] A valid code lowers the total\n2. An expired code is refused\n* Codes are case-insensitive\n\n";
 
     #[test]
     fn answers_split_into_the_five_fields() {
         let r = parse(ANSWER).unwrap();
-        assert_eq!(r.title, "", "the title is optional");
+        assert_eq!(r.title, "Coupon codes");
         assert_eq!(r.goal, "Customers apply coupons.");
         assert_eq!(
             r.description, "A code field at checkout.\n### Notes\nPercent only.",
@@ -170,12 +169,11 @@ mod tests {
 
     #[test]
     fn titles_are_one_short_line() {
-        let r = parse(&format!("# Title\n**\"Apply coupon codes at checkout\"**\nextra\n{ANSWER}")).unwrap();
-        assert_eq!(r.title, "Apply coupon codes at checkout");
-        let long = parse(&format!("## Title:\nLet customers apply percentage coupon codes during checkout\n{ANSWER}"))
-            .unwrap();
-        assert_eq!(long.title, "Let customers apply percentage coupon");
-        assert!(long.title.chars().count() <= TITLE_MAX);
+        let with = |title: &str| parse(&ANSWER.replace("# Title\nCoupon codes\n", title)).unwrap().title;
+        assert_eq!(with("# Title\n**\"Checkout coupons\"**\nextra\n"), "Checkout coupons");
+        let long = with("## Title:\nLet customers apply percentage coupon codes\n");
+        assert_eq!(long, "Let customers apply");
+        assert!(parse(&ANSWER.replace("Coupon codes", " ")).unwrap_err().to_string().contains("no Title"));
         assert_eq!(short_title(&"x".repeat(50)).len(), TITLE_MAX);
     }
 
@@ -232,7 +230,7 @@ mod tests {
         out.stderr = "rate limited\n".into();
         let a = Agent { out, ran: RefCell::default() };
         assert_eq!(rewrite(&cfg, &a, "x").unwrap_err().to_string(), "The claude agent failed (exit 1): rate limited");
-        assert!(rewrite(&cfg, &agent(0, "sure!"), "x").unwrap_err().to_string().contains("no Goal"));
+        assert!(rewrite(&cfg, &agent(0, "sure!"), "x").unwrap_err().to_string().contains("no Title, Goal"));
 
         let mut cfg = Config::defaults();
         cfg.runners.get_mut("claude").unwrap().print = None;
