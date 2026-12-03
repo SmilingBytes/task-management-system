@@ -1464,6 +1464,12 @@ fn shots() {
     }
     let review = fx.task("Order history page", Stack::Backend, Stage::Ready);
     fx.submit(&review);
+    // Every stage has a card in the board shot.
+    for (title, stack) in [("Product search", Stack::Backend), ("Dark mode", Stack::Frontend)] {
+        let t = fx.task(title, stack, Stage::Ready);
+        fx.submit(&t);
+        crate::services::review::approve(&ctx, &GitCli, ME, t.id, None, false).unwrap();
+    }
     for (n, stack, pct, note) in [
         (6, Stack::Frontend, 40, "wiring the coupon field into the cart"),
         (7, Stack::Backend, 70, "writing the idempotency test"),
@@ -1517,7 +1523,7 @@ fn shots() {
     press(&mut ui, "l l");
     press(&mut ui, "enter");
     dump(&ui, "detail");
-    press(&mut ui, "esc 4 S j enter space space");
+    press(&mut ui, "esc 4 S j enter j space space");
     dump(&ui, "agents");
     press(&mut ui, "esc S enter");
     press(&mut ui, "1 h h h h l s tab tab tab tab tab l");
