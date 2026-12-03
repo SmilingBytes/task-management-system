@@ -857,10 +857,10 @@ fn review_queue_approves_merges_and_sends_back() {
     press(&mut ui, "3");
     let s = screen(&ui);
     for part in [
-        "Waiting for you · 1",
-        "T-4 Order history",
-        "submitted just now",
-        "Acceptance criteria · 0/2",
+        "Queue",
+        "Order history",
+        "T-4 · submitted just now",
+        "Criteria · 0 of 2 met",
         "Evidence · 1",
         "unit tests · ran by tms",
         "Changes",
@@ -1238,7 +1238,7 @@ fn drawing_covers_the_less_common_states() {
     fx.clock.advance(chrono::Duration::days(2));
     press(&mut ui, "f G enter 2 g g j j enter");
     let s = screen(&ui);
-    assert!(s.contains("archived") && s.contains("Blocked: waiting"), "{s}");
+    assert!(s.contains("archived") && s.contains("Blocked") && s.contains("⊘ waiting"), "{s}");
     press(&mut ui, "l");
     assert!(screen(&ui).contains("01-01 00:00") || screen(&ui).contains("-"), "dates appear on older events");
 
@@ -1311,4 +1311,8 @@ fn shots() {
     dump(&ui, "agents");
     press(&mut ui, "1 h h h h l s");
     dump(&ui, "start");
+    press(&mut ui, "esc 3");
+    dump(&ui, "review");
+    press(&mut ui, "esc 2");
+    dump(&ui, "list");
 }
