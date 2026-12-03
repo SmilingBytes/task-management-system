@@ -1668,9 +1668,12 @@ impl Painter<'_, '_> {
                 hits: Vec::new(),
             });
         }
-        for (title, body) in
-            [("Goal", &task.goal), ("Description", &task.description), ("Constraints", &task.constraints)]
-        {
+        for (title, body) in [
+            ("Goal", &task.goal),
+            ("Description", &task.description),
+            ("Constraints", &task.constraints),
+            ("Definition of done", &task.definition_of_done),
+        ] {
             if !body.trim().is_empty() {
                 list.push(Section { title: title.to_string(), lines: text(body), accent: false, hits: Vec::new() });
             }
@@ -1694,14 +1697,6 @@ impl Painter<'_, '_> {
             accent: true,
             hits: (0..data.criteria.len()).map(|i| (i, Hit::Criterion(i))).collect(),
         });
-        if !task.definition_of_done.trim().is_empty() {
-            list.push(Section {
-                title: "Definition of done".to_string(),
-                lines: text(&task.definition_of_done),
-                accent: false,
-                hits: Vec::new(),
-            });
-        }
         list
     }
 
