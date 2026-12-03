@@ -397,7 +397,7 @@ fn project_picker_and_projects_view() {
     assert!(screen(&ui).contains("All projects"));
     press(&mut ui, "j enter");
     assert_eq!(ui.project.map(|id| ui.project_name(id).to_string()), Some("blog".to_string()));
-    assert!(screen(&ui).contains("tms   blog"));
+    assert!(screen(&ui).contains("TMS   blog"));
     assert!(ui.data.tasks.is_empty());
     press(&mut ui, "p");
     assert!(matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.selected == 1), "opens on the current project");
@@ -1447,4 +1447,57 @@ fn shots() {
     dump(&ui, "review");
     press(&mut ui, "esc 2");
     dump(&ui, "list");
+}
+
+#[test]
+fn duplicate_and_follow_up_start_from_the_selected_task() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    press(&mut ui, "2");
+    let id = ui.selected_task_id().unwrap();
+    let source = fx.app.store.task(id).unwrap();
+
+    // Duplicate: every field and criterion is copied, the branch is left to be generated.
+    press(&mut ui, "C");
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::NewTask, form })
+        if form.get("title") == source.title && form.get("goal") == source.goal
+            && form.get("criteria") == "It works\nIt is tested" && form.get("branch").is_empty()));
+    press(&mut ui, "ctrl-s");
+    assert_eq!(toast(&ui), "Created T-4");
+    let copy = tasks::detail(&fx.app.ctx(), 4).unwrap();
+    assert_eq!(
+        (copy.task.title.as_str(), copy.task.stack, copy.task.parent_id),
+        (source.title.as_str(), source.stack, None)
+    );
+    assert_ne!(copy.task.branch, source.branch);
+    assert_eq!(copy.criteria.iter().filter(|c| !c.done).count(), 2);
+    assert!(copy.agents.is_empty() && copy.logs.is_empty());
+
+    // Follow-up of the new task: linked to it, title and description point back.
+    press(&mut ui, "N");
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::FollowUp(4), form })
+        if form.get("title") == format!("Follow-up: {}", source.title) && form.get("description").contains("T-4")
+            && form.get("stack") == source.stack.as_str() && form.get("criteria").is_empty()));
+    press(&mut ui, "ctrl-s");
+    assert_eq!(toast(&ui), "Created T-5");
+    assert_eq!(fx.app.store.task(5).unwrap().parent_id, Some(4));
+    press(&mut ui, "enter");
+    let s = screen(&ui);
+    assert!(s.contains("Follow-up of") && s.contains(&format!("T-4 {}", source.title)), "{s}");
+}
+
+#[test]
+fn back_and_the_logo_lead_home() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    let s = screen(&ui);
+    assert!(s.contains("▦ TMS") && s.contains(" quit"), "{s}");
+    press(&mut ui, "4");
+    click(&mut ui, " back");
+    assert_eq!(ui.view, View::Board, "back from another view goes to the board");
+    assert_eq!(press(&mut ui, "q"), Some(Effect::Quit), "the board is the top level");
+    press(&mut ui, "2 enter");
+    assert!(ui.detail.is_some());
+    click(&mut ui, "TMS");
+    assert!((ui.detail.is_none(), ui.view) == (true, View::Board), "the logo goes home");
 }

@@ -49,7 +49,7 @@ actions! {
     NextTab => ("next-tab", "Move", ["tab"], "Next tab or field"),
     PrevTab => ("prev-tab", "Move", ["shift-tab"], "Previous tab or field"),
     Open => ("open", "Move", ["enter"], "Open the selected item"),
-    Back => ("back", "Move", ["esc", "q"], "Close, go back, or quit from the top level"),
+    Back => ("back", "Move", ["esc", "q"], "Close, go back to the board, or quit from it"),
 
     ViewBoard => ("view-board", "Views", ["1"], "Board"),
     ViewList => ("view-list", "Views", ["2"], "List"),
@@ -64,6 +64,8 @@ actions! {
 
     New => ("new", "Task", ["n"], "New task, project or note"),
     Edit => ("edit", "Task", ["e"], "Edit the selected task or project"),
+    FollowUp => ("follow-up", "Task", ["N"], "New follow-up task linked to the selected one"),
+    Duplicate => ("duplicate", "Task", ["C"], "New task copied from the selected one"),
     StageNext => ("stage-next", "Task", [">"], "Move to the next stage"),
     StagePrev => ("stage-prev", "Task", ["<"], "Move to the previous stage"),
     MoveTo => ("move-to", "Task", ["m"], "Move to a chosen stage"),

@@ -210,6 +210,8 @@ pub struct Task {
     pub goal: String,
     pub constraints: String,
     pub definition_of_done: String,
+    /// The task this one follows up on, if any.
+    pub parent_id: Option<TaskId>,
     pub archived: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -375,6 +377,7 @@ mod tests {
             goal: String::new(),
             constraints: String::new(),
             definition_of_done: String::new(),
+            parent_id: None,
             archived: false,
             created_at: DateTime::UNIX_EPOCH,
             updated_at: DateTime::UNIX_EPOCH,

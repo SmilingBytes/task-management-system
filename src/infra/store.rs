@@ -19,7 +19,7 @@ use crate::domain::{
 };
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = r#"
 CREATE TABLE projects (
@@ -57,7 +57,8 @@ CREATE TABLE tasks (
     definition_of_done TEXT NOT NULL DEFAULT '',
     archived           INTEGER NOT NULL DEFAULT 0,
     created_at         TEXT NOT NULL,
-    updated_at         TEXT NOT NULL
+    updated_at         TEXT NOT NULL,
+    parent_id          INTEGER REFERENCES tasks(id)
 );
 CREATE INDEX tasks_by_stage ON tasks(stage, archived);
 CREATE INDEX tasks_by_project ON tasks(project_id);
@@ -231,7 +232,7 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
 
 const TASK_COLS: &str = "id, project_id, title, kind, stage, priority, stack, progress, blocked, blocked_reason, \
      model, link, branch, branch_locked, host, runner, description, goal, constraints, definition_of_done, \
-     archived, created_at, updated_at";
+     archived, created_at, updated_at, parent_id";
 
 fn task_row(row: &Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
@@ -258,6 +259,7 @@ fn task_row(row: &Row<'_>) -> rusqlite::Result<Task> {
         archived: row.get(20)?,
         created_at: get_ts(row, 21)?,
         updated_at: get_ts(row, 22)?,
+        parent_id: row.get(23)?,
     })
 }
 
@@ -341,6 +343,11 @@ impl Store {
             match version {
                 0 => {
                     s.conn.execute_batch(SCHEMA)?;
+                    s.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                    Ok(())
+                }
+                1 => {
+                    s.conn.execute_batch("ALTER TABLE tasks ADD COLUMN parent_id INTEGER REFERENCES tasks(id)")?;
                     s.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                     Ok(())
                 }
@@ -445,8 +452,8 @@ impl Store {
         self.conn.execute(
             "INSERT INTO tasks (project_id, title, kind, stage, priority, stack, progress, blocked, blocked_reason,
              model, link, branch, branch_locked, host, runner, description, goal, constraints, definition_of_done,
-             archived, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
+             archived, created_at, updated_at, parent_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
             params![
                 t.project_id,
                 t.title,
@@ -469,7 +476,8 @@ impl Store {
                 t.definition_of_done,
                 t.archived,
                 ts(t.created_at),
-                ts(t.updated_at)
+                ts(t.updated_at),
+                t.parent_id
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -938,6 +946,7 @@ pub(crate) mod tests {
             goal: "goal".into(),
             constraints: String::new(),
             definition_of_done: String::new(),
+            parent_id: None,
             archived: false,
             created_at: t0(),
             updated_at: t0(),
@@ -1210,6 +1219,24 @@ pub(crate) mod tests {
         assert_eq!(mode, "wal");
         drop((a, b));
         assert_eq!(Store::open(&path).unwrap().projects(false).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn migrates_a_version_1_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tms.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(&SCHEMA.replace(",\n    parent_id          INTEGER REFERENCES tasks(id)", "")).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        let pid = s.insert_project(&project("shop")).unwrap();
+        let parent = s.insert_task(&task(pid, "one")).unwrap();
+        let child = s.insert_task(&Task { parent_id: Some(parent), ..task(pid, "two") }).unwrap();
+        assert_eq!(s.task(child).unwrap().parent_id, Some(parent));
+        let version: i64 = s.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[test]

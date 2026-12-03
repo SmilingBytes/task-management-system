@@ -352,6 +352,7 @@ fn task(cmd: TaskCmd, app: &App, ctx: &Ctx, me: &str, p: &mut Printer) -> Result
                 definition_of_done: patch.definition_of_done.unwrap_or_default(),
                 criteria,
                 ready,
+                parent: None,
             };
             let t = tasks::create(ctx, me, input)?;
             p.emit(&t, |t| format!("Created {} in {} on branch {}", t.key(), t.stage.label(), t.branch))

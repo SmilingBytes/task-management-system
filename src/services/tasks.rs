@@ -5,7 +5,7 @@ use serde::Serialize;
 use super::{non_empty, Ctx};
 use crate::domain::agent::combined_progress;
 use crate::domain::naming::{branch_name, check_branch};
-use crate::domain::task::{check_progress, check_title};
+use crate::domain::task::{check_progress, check_title, format_id};
 use crate::domain::{
     Criterion, Event, Evidence, LogEntry, Note, NoteKind, Priority, Project, Session, Stack, Stage, Task, TaskId,
     TaskType,
@@ -33,6 +33,8 @@ pub struct TaskInput {
     pub criteria: Vec<String>,
     /// Create directly in Ready instead of Backlog.
     pub ready: bool,
+    /// The task this one follows up on.
+    pub parent: Option<TaskId>,
 }
 
 impl Default for TaskInput {
@@ -52,6 +54,7 @@ impl Default for TaskInput {
             definition_of_done: String::new(),
             criteria: Vec::new(),
             ready: false,
+            parent: None,
         }
     }
 }
@@ -126,6 +129,9 @@ pub fn create(ctx: &Ctx, actor: &str, input: TaskInput) -> Result<Task> {
         if project.archived {
             return Err(Error::NotAllowed(format!("project '{}' is archived", project.name)));
         }
+        if let Some(p) = input.parent {
+            s.task(p)?;
+        }
         let mut t = Task {
             id: 0,
             project_id: project.id,
@@ -147,6 +153,7 @@ pub fn create(ctx: &Ctx, actor: &str, input: TaskInput) -> Result<Task> {
             goal: input.goal.trim().to_string(),
             constraints: input.constraints.trim().to_string(),
             definition_of_done: input.definition_of_done.trim().to_string(),
+            parent_id: input.parent,
             archived: false,
             created_at: now,
             updated_at: now,
@@ -160,7 +167,8 @@ pub fn create(ctx: &Ctx, actor: &str, input: TaskInput) -> Result<Task> {
         for c in &criteria {
             s.add_criterion(t.id, c)?;
         }
-        ctx.audit(Some(t.id), actor, "task.created", format!("{} [{}] on {}", t.title, t.stage, t.branch))?;
+        let follow = t.parent_id.map(|p| format!(", follow-up of {}", format_id(p))).unwrap_or_default();
+        ctx.audit(Some(t.id), actor, "task.created", format!("{} [{}] on {}{follow}", t.title, t.stage, t.branch))?;
         Ok(t)
     })
 }
