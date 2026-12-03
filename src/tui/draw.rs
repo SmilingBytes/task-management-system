@@ -1961,7 +1961,19 @@ impl Painter<'_, '_> {
         let plain: Vec<(usize, &super::form::Field)> =
             form.fields.iter().enumerate().filter(|(_, x)| !x.hidden && !(table && is_agent_cell(&x.key))).collect();
         let label_width = plain.iter().map(|(_, x)| x.label.width()).max().unwrap_or(0);
-        let width = (if table { 112 } else { 76 }).min(area.width.saturating_sub(4));
+        // Wide enough for the longest label and its choices side by side, when the screen allows.
+        let choices = plain
+            .iter()
+            .filter_map(|(_, x)| match &x.kind {
+                FieldKind::Choice { options, .. } if options.len() <= 8 => {
+                    Some(options.iter().map(|(_, l)| l.width() + 3).sum::<usize>())
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        let need = u16::try_from(label_width + choices + 10).unwrap_or(u16::MAX);
+        let width = (if table { 112 } else { 76 }).max(need).min(area.width.saturating_sub(4));
         let message_color = if form.error.is_some() { t.red } else { t.muted };
         let message = form.error.clone().or_else(|| form.focused().map(|field| field.hint.clone())).unwrap_or_default();
         let wrap = (width as usize).saturating_sub(4).max(1);

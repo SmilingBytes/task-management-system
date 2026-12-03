@@ -1,4 +1,4 @@
-//! Rewriting a task written in plain words into its five sections with the
+//! Rewriting a task written in plain words into a title and its five sections with the
 //! configured agent (`[rewrite]` and the runner's `print` command).
 
 use std::collections::BTreeMap;
@@ -8,12 +8,17 @@ use crate::error::{Error, Result};
 use crate::ports::Shell;
 use crate::services::template::{fill_text, render};
 
-/// The section headings the agent must answer with, in order.
-pub const SECTIONS: [&str; 5] = ["Goal", "Description", "Constraints", "Definition of Done", "Acceptance Criteria"];
+/// The section headings the agent answers with, in order. All but the title are required.
+pub const SECTIONS: [&str; 6] =
+    ["Title", "Goal", "Description", "Constraints", "Definition of Done", "Acceptance Criteria"];
 
-/// The five task fields the agent wrote.
+/// Longest generated title, so it reads whole on a board card.
+pub const TITLE_MAX: usize = 40;
+
+/// The task fields the agent wrote. `title` may be empty.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rewritten {
+    pub title: String,
     pub goal: String,
     pub description: String,
     pub constraints: String,
@@ -48,7 +53,7 @@ pub fn rewrite(cfg: &Config, shell: &dyn Shell, request: &str) -> Result<Rewritt
     parse(&out.stdout)
 }
 
-/// Splits the agent's answer into the five sections. Text before the first
+/// Splits the agent's answer into its sections. Text before the first
 /// heading and a fence around the whole answer are ignored; a missing,
 /// repeated or empty section is an error, so no half-written task is made.
 pub fn parse(answer: &str) -> Result<Rewritten> {
@@ -59,7 +64,7 @@ pub fn parse(answer: &str) -> Result<Rewritten> {
             lines.pop();
         }
     }
-    let mut bodies: [Option<Vec<&str>>; 5] = Default::default();
+    let mut bodies: [Option<Vec<&str>>; 6] = Default::default();
     let mut current = None;
     for line in lines {
         let heading = line
@@ -87,16 +92,36 @@ pub fn parse(answer: &str) -> Result<Rewritten> {
     }
     let text: Vec<String> =
         bodies.iter().map(|b| b.as_ref().map(|l| l.join("\n").trim().to_string()).unwrap_or_default()).collect();
-    let missing: Vec<&str> = SECTIONS.iter().zip(&text).filter(|(_, t)| t.is_empty()).map(|(s, _)| *s).collect();
+    let missing: Vec<&str> =
+        SECTIONS.iter().zip(&text).skip(1).filter(|(_, t)| t.is_empty()).map(|(s, _)| *s).collect();
     if !missing.is_empty() {
         return Err(Error::Invalid(format!(
             "The agent's answer has no {}; nothing was created. Try again, or turn rewriting off and fill the fields in",
             missing.join(", ")
         )));
     }
-    let criteria = text[4].lines().map(criterion).filter(|c| !c.is_empty()).map(str::to_string).collect();
-    let [goal, description, constraints, definition_of_done, _] = <[String; 5]>::try_from(text).expect("five sections");
-    Ok(Rewritten { goal, description, constraints, definition_of_done, criteria })
+    let criteria = text[5].lines().map(criterion).filter(|c| !c.is_empty()).map(str::to_string).collect();
+    let [title, goal, description, constraints, definition_of_done, _] =
+        <[String; 6]>::try_from(text).expect("six sections");
+    let title = short_title(title.lines().next().unwrap_or_default());
+    Ok(Rewritten { title, goal, description, constraints, definition_of_done, criteria })
+}
+
+/// The first line of the title without quotes or markup, cut at a word to [`TITLE_MAX`] characters.
+fn short_title(line: &str) -> String {
+    let t = line.trim().trim_matches(|c: char| "\"'`*_".contains(c)).trim();
+    let mut out = String::new();
+    for word in t.split_whitespace() {
+        let next = if out.is_empty() { word.to_string() } else { format!("{out} {word}") };
+        if next.chars().count() > TITLE_MAX {
+            if out.is_empty() {
+                out = word.chars().take(TITLE_MAX).collect();
+            }
+            break;
+        }
+        out = next;
+    }
+    out
 }
 
 /// A criterion line without its list marker: `- `, `* `, `- [ ] `, `1. `, `1) `.
@@ -127,6 +152,7 @@ mod tests {
     #[test]
     fn answers_split_into_the_five_fields() {
         let r = parse(ANSWER).unwrap();
+        assert_eq!(r.title, "", "the title is optional");
         assert_eq!(r.goal, "Customers apply coupons.");
         assert_eq!(
             r.description, "A code field at checkout.\n### Notes\nPercent only.",
@@ -140,6 +166,17 @@ mod tests {
         );
         let fenced = format!("```markdown\n{}\n```", ANSWER.trim_start_matches("Here you go:\n"));
         assert_eq!(parse(&fenced).unwrap(), r);
+    }
+
+    #[test]
+    fn titles_are_one_short_line() {
+        let r = parse(&format!("# Title\n**\"Apply coupon codes at checkout\"**\nextra\n{ANSWER}")).unwrap();
+        assert_eq!(r.title, "Apply coupon codes at checkout");
+        let long = parse(&format!("## Title:\nLet customers apply percentage coupon codes during checkout\n{ANSWER}"))
+            .unwrap();
+        assert_eq!(long.title, "Let customers apply percentage coupon");
+        assert!(long.title.chars().count() <= TITLE_MAX);
+        assert_eq!(short_title(&"x".repeat(50)).len(), TITLE_MAX);
     }
 
     #[test]

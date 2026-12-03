@@ -912,10 +912,14 @@ fn sending_back_chooses_agents_and_a_stage() {
     let mut ui = fx.ui();
     press(&mut ui, "3 r");
     let s = screen(&ui);
-    assert!(s.contains("send to") && s.contains("new agent") && s.contains(&format!("{name} (submitted)")), "{s}");
+    // A long session name is shortened so its choices fit beside it; the hint names it in full.
+    assert!(s.contains("send to") && s.contains("new agent") && s.contains("dev·be (submitted)"), "{s}");
+    assert!(s.contains("resume with feedback") && s.contains("restart fresh"), "{s}");
     type_text(&mut ui, "Handle expired codes");
     // Stage: Ready. The earlier agent: resume with the feedback.
-    press(&mut ui, "tab l tab l enter");
+    press(&mut ui, "tab l tab");
+    assert!(screen(&ui).contains(&name), "{}", screen(&ui));
+    press(&mut ui, "l enter");
     assert_eq!(toast(&ui), "Sent T-1 back to Ready; agents start when you resume it");
     assert!(fx.shell.lines().iter().all(|l| !l.contains("new-session")), "nothing started");
     let d = crate::services::review::open_dispatch(&fx.app.ctx(), t.id).unwrap().unwrap();
@@ -2040,6 +2044,15 @@ fn rewrite_mode_has_the_agent_write_the_sections_and_creates_the_task() {
     // A repeated submit after the form closed creates nothing more.
     ui.rewrite_task();
     assert!(tasks::detail(&fx.app.ctx(), 5).is_err());
+
+    // Without a title the agent's short one is used.
+    press(&mut ui, "n tab tab tab tab tab tab tab tab l tab");
+    type_text(&mut ui, "a wishlist for customers");
+    assert_eq!(press(&mut ui, "enter"), Some(Effect::Rewrite), "{}", form_error(&ui));
+    fx.shell.answer(0, &format!("# Title\nCustomer wishlist\n\n{ANSWER}"), "");
+    ui.rewrite_task();
+    assert_eq!(toast(&ui), "Created T-5");
+    assert_eq!(tasks::detail(&fx.app.ctx(), 5).unwrap().task.title, "Customer wishlist");
 
     // When the task cannot be created, the sections the agent wrote are shown to fix.
     press(&mut ui, "n");

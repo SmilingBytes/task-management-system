@@ -1737,7 +1737,7 @@ impl<'a> Ui<'a> {
             let with = if rw.model.is_empty() { rw.runner.clone() } else { format!("{} ({})", rw.runner, rw.model) };
             fields.push(
                 Field::pick("rewrite", "Rewrite task details", &["off", "on"], "off")
-                    .hint("on: write the task in your own words and let the agent fill in the five sections"),
+                    .hint("on: write the task in your own words; the agent fills in the five sections, and the title if it is empty"),
             );
             let mut request = Field::long("request", "Task in your words", "").hint(&format!(
                 "Write it naturally · enter rewrites it with {with} and creates the task · ctrl-e opens your editor"
@@ -1844,10 +1844,12 @@ impl<'a> Ui<'a> {
                 ("resume".to_string(), "resume with feedback".to_string()),
                 ("restart".to_string(), "restart fresh".to_string()),
             ];
-            let label = format!("{} ({})", s.name, s.status(now, self.app.ctx().lease));
-            fields.push(Field::choice(&format!("agent.{}", s.name), &label, options, "skip").hint(
-                "resume keeps its conversation (typed into its terminal if open); restart ends it and starts over",
-            ));
+            // The short name keeps the label column narrow enough for the choices to sit beside it.
+            let label = format!("{} ({})", short_name(&s.name), s.status(now, self.app.ctx().lease));
+            fields.push(Field::choice(&format!("agent.{}", s.name), &label, options, "skip").hint(&format!(
+                "{}: resume keeps its conversation (typed into its terminal if open); restart ends it and starts over",
+                s.name
+            )));
         }
         let role = &self.app.cfg.agent.default_role;
         let mut new = vec![(String::new(), "none".to_string())];
@@ -2012,7 +2014,9 @@ impl<'a> Ui<'a> {
                     }
                 }
                 FormEvent::Submit if form.get("rewrite") == "on" => {
-                    let ready = check_title(&form.get("title")).and_then(|_| match form.opt("request") {
+                    // An empty title is fine here: the agent writes one.
+                    let title = form.opt("title").map_or(Ok(String::new()), |t| check_title(&t));
+                    let ready = title.and_then(|_| match form.opt("request") {
                         Some(_) => Ok(()),
                         None => Err(Error::Invalid("Write what the task is about first".to_string())),
                     });
@@ -2122,6 +2126,9 @@ impl<'a> Ui<'a> {
         match rewrite::rewrite(&self.app.cfg, self.app.shell, &form.get("request")) {
             Err(e) => form.error = Some(e.to_string()),
             Ok(r) => {
+                if form.opt("title").is_none() {
+                    form.set("title", &r.title);
+                }
                 for (key, value) in [
                     ("goal", r.goal),
                     ("description", r.description),
