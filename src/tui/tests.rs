@@ -1615,6 +1615,39 @@ fn narrow_boards_show_fewer_stages() {
 }
 
 #[test]
+fn t_opens_a_shell_in_the_task_worktree() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    // Backlog: T-2, backend only, and its branch does not exist yet.
+    assert_eq!(press(&mut ui, "t"), None);
+    let s = screen(&ui);
+    assert!(s.contains("no backend worktree"), "{s}");
+    press(&mut ui, "esc");
+    crate::services::review::ensure_branches(
+        &fx.app.ctx(),
+        &GitCli,
+        ME,
+        2,
+        &[AgentStack::Be],
+        crate::services::review::Checkout::InPlace,
+    )
+    .unwrap();
+    let Some(Effect::Shell(dir)) = press(&mut ui, "t") else { panic!("no shell: {}", toast(&ui)) };
+    assert_eq!(std::fs::canonicalize(dir).unwrap(), std::fs::canonicalize(fx.be.path()).unwrap());
+
+    // A full-stack task asks for the side first.
+    while ui.selected_task_id() != Some(1) {
+        press(&mut ui, "l");
+    }
+    assert_eq!(press(&mut ui, "t"), None);
+    let s = screen(&ui);
+    assert!(s.contains("Open a terminal in T-1") && s.contains("Backend") && s.contains("Frontend"), "{s}");
+    press(&mut ui, "j enter");
+    let s = screen(&ui);
+    assert!(s.contains("no frontend worktree"), "{s}");
+}
+
+#[test]
 fn h_and_l_skip_empty_stages() {
     let fx = Fx::seeded();
     let review = fx.task("Order history", Stack::Backend, Stage::Ready);

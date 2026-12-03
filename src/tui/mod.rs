@@ -131,6 +131,13 @@ fn perform(terminal: &mut DefaultTerminal, ui: &mut Ui, effect: Effect) -> Resul
             }
             ui.reload();
         }
+        Effect::Shell(dir) => {
+            let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "sh".to_string());
+            if let Err(e) = outside(terminal, || Command::new(&shell).current_dir(&dir).status())? {
+                ui.say(format!("Could not open {shell} in {dir}: {e}"));
+            }
+            ui.reload();
+        }
         Effect::Editor(text) => match outside(terminal, || edit(&text))? {
             Ok(edited) => ui.editor_done(&edited),
             Err(e) => ui.say(format!("Could not open the editor: {e}")),

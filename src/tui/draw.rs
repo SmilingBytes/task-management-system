@@ -478,7 +478,12 @@ impl Painter<'_, '_> {
                 Tab::Logs => one(&[(FollowLog, "follow")]),
                 _ => Vec::new(),
             };
-            list.extend(one(&[(StartAgents, "add agent"), (Attach, "attach"), (StopAgent, "stop")]));
+            list.extend(one(&[
+                (StartAgents, "add agent"),
+                (Attach, "attach"),
+                (Terminal, "terminal"),
+                (StopAgent, "stop"),
+            ]));
             list.push((vec![Left, Right], "tabs"));
             list.extend(one(&[(Help, "help")]));
             list.insert(0, (vec![Back], "back"));

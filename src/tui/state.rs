@@ -22,8 +22,8 @@ use crate::domain::project::{parse_meta, parse_worktrunk, worktrunk_label};
 use crate::domain::task::format_id;
 use crate::domain::AgentStatus;
 use crate::domain::{
-    AgentSpec, Dispatch, FeedbackAction, FeedbackTarget, NoteKind, Priority, Project, Session, Stack, Stage, Task,
-    TaskId, TaskType, UsageSummary,
+    AgentSpec, AgentStack, Dispatch, FeedbackAction, FeedbackTarget, NoteKind, Priority, Project, Session, Stack,
+    Stage, Task, TaskId, TaskType, UsageSummary,
 };
 use crate::error::{Error, Result};
 use crate::infra::store::TaskFilter;
@@ -113,6 +113,8 @@ pub enum Effect {
     Attach(String),
     OpenLink(String),
     Copy(String),
+    /// Leave the UI for an interactive shell in this folder, come back when it exits.
+    Shell(String),
     /// Edit this text in `$EDITOR`; the result goes to [`Ui::editor_done`].
     Editor(String),
     /// The configuration file changed: load it again and say this.
@@ -174,6 +176,7 @@ pub enum PickPurpose {
     Palette,
     Resume(TaskId),
     Attach,
+    Terminal(TaskId),
     Stop,
     Sort,
     Filter,
@@ -1190,6 +1193,28 @@ impl<'a> Ui<'a> {
                     return Some(Effect::Copy(t.branch));
                 }
             }
+            Terminal => {
+                let t = self.selected_task()?;
+                match t.stack.agent_stacks() {
+                    [one] => return self.terminal(t.id, *one),
+                    sides => {
+                        let items = sides
+                            .iter()
+                            .map(|s| {
+                                let label = if *s == AgentStack::Be { "Backend" } else { "Frontend" };
+                                PickItem::new(label, "", s.to_string())
+                            })
+                            .collect();
+                        self.pick(
+                            &format!("Open a terminal in {}", t.key()),
+                            PickPurpose::Terminal(t.id),
+                            items,
+                            0,
+                            false,
+                        );
+                    }
+                }
+            }
             OpenLink => {
                 if let Some(t) = self.selected_task() {
                     match t.link {
@@ -1869,6 +1894,16 @@ impl<'a> Ui<'a> {
         }
     }
 
+    /// A shell in the folder where the task's branch is checked out for `stack`.
+    fn terminal(&mut self, id: TaskId, stack: AgentStack) -> Option<Effect> {
+        let app = self.app;
+        match review::workdir(&app.ctx(), app.git, id, stack) {
+            Ok(dir) => return Some(Effect::Shell(dir)),
+            Err(e) => self.fail(e),
+        }
+        None
+    }
+
     fn in_agents(&self) -> bool {
         self.view == View::Agents && self.detail.is_none()
     }
@@ -2322,6 +2357,11 @@ impl<'a> Ui<'a> {
                 self.form(FormPurpose::Resume(id, names), form);
             }
             PickPurpose::Attach | PickPurpose::Stop => return self.session_chosen(&purpose, value),
+            PickPurpose::Terminal(id) => {
+                if let Ok(stack) = value.parse() {
+                    return self.terminal(id, stack);
+                }
+            }
             PickPurpose::Sort => {
                 self.sort = Sort::ALL.iter().copied().find(|s| s.label() == value).unwrap_or(self.sort);
             }
