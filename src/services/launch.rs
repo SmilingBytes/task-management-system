@@ -14,10 +14,11 @@ use serde::Serialize;
 const STARTING_GRACE_SECS: i64 = 30;
 
 use super::agents::{self, ClaimRequest, LaunchInfo};
-use super::template::{render, sanitize, shell_quote};
+use super::review::Checkout;
+use super::template::{fill_text, render, sanitize, shell_quote};
 use super::{brief, review, Ctx};
 use crate::config::{Config, HostConfig, RunnerConfig};
-use crate::domain::{AgentSpec, AgentStack, Session, SessionState, Task, TaskId};
+use crate::domain::{AgentSpec, AgentStack, Project, Session, SessionState, Task, TaskId};
 use crate::error::{Error, Result};
 use crate::ports::{Git, Shell};
 
@@ -42,6 +43,9 @@ pub struct StartRequest {
     /// Falls back to the task's saved host, then the configured default.
     pub host: Option<String>,
     pub runner: Option<String>,
+    /// Entry of `[prompts]` the agents start with; falls back to
+    /// `agent.default_prompt`.
+    pub prompt: Option<String>,
 }
 
 /// One agent that was started.
@@ -133,28 +137,29 @@ impl<'a> Launcher<'a> {
         Ok(file.display().to_string())
     }
 
-    /// Runs the runner inside the host. `resume` picks the runner's resume
-    /// template when it has one.
+    /// Runs the runner inside the host. `start_prompt` is the template a new
+    /// agent starts with; `None` resumes, with the runner's resume template
+    /// when it has one.
     fn spawn(
         &self,
         host: &HostConfig,
         runner: &RunnerConfig,
         task: &Task,
         session: &Session,
-        resume: bool,
+        start_prompt: Option<&str>,
     ) -> Result<Launched> {
+        let resume = start_prompt.is_none();
         let brief_file = self.write_brief(task, &session.name)?;
         let key = task.key();
-        let prompt = if resume {
-            format!(
+        let prompt = match start_prompt {
+            Some(template) => {
+                let project = self.ctx.store.project(task.project_id)?;
+                fill_text(template, &self.prompt_vars(task, &project, session, &brief_file))?
+            }
+            None => format!(
                 "You are resuming work on task {key} as agent {name}. Run `tms brief {key}` to see the current state and any review feedback, run `tms agent claim {key}` to take the task again, then continue. Report progress with the tms CLI as described in the brief.",
                 name = session.name
-            )
-        } else {
-            format!(
-                "You are agent {name} working on task {key}. Read your brief at {brief_file} and follow it exactly. Start by running `tms agent claim {key}`.",
-                name = session.name
-            )
+            ),
         };
         let vars = BTreeMap::from([
             ("model", session.model.clone().unwrap_or_default()),
@@ -199,8 +204,31 @@ impl<'a> Launcher<'a> {
         })
     }
 
-    /// Starts one agent per spec: creates the branch, registers the session,
-    /// writes the brief and launches the runner inside the host.
+    /// What a starting prompt can mention about the agent and its task.
+    fn prompt_vars(
+        &self,
+        task: &Task,
+        project: &Project,
+        session: &Session,
+        brief: &str,
+    ) -> BTreeMap<&'static str, String> {
+        BTreeMap::from([
+            ("session", session.name.clone()),
+            ("task", task.key()),
+            ("title", task.title.clone()),
+            ("project", project.name.clone()),
+            ("branch", task.branch.clone()),
+            ("base", project.base_branch.clone()),
+            ("brief", brief.to_string()),
+            ("workdir", session.workdir.clone().unwrap_or_default()),
+            ("role", session.role.clone()),
+            ("stack", session.stack.as_str().to_string()),
+        ])
+    }
+
+    /// Starts one agent per spec: gives the task branch a work tree in each
+    /// repository, registers the session, writes the brief and launches the
+    /// runner inside the host with the chosen starting prompt.
     pub fn start(&self, actor: &str, req: StartRequest) -> Result<Vec<Launched>> {
         let ctx = self.ctx;
         let task = ctx.store.task(req.task)?;
@@ -222,12 +250,19 @@ impl<'a> Launcher<'a> {
         let runner_name = req.runner.or(task.runner.clone()).unwrap_or_else(|| self.cfg.agent.default_runner.clone());
         let host = self.require_host(&host_name)?;
         let runner = self.require_runner(&runner_name)?;
+        // Every agent's prompt is checked before anything starts.
+        let run_prompt = req.prompt.as_deref().unwrap_or(&self.cfg.agent.default_prompt);
+        let prompts: Vec<&str> = req
+            .agents
+            .iter()
+            .map(|a| self.cfg.prompt(a.prompt.as_deref().unwrap_or(run_prompt)))
+            .collect::<Result<_>>()?;
 
-        let project = ctx.store.project(task.project_id)?;
         let mut stacks: Vec<AgentStack> = req.agents.iter().map(|a| a.stack).collect();
         stacks.sort();
         stacks.dedup();
-        review::ensure_branches(ctx, self.git, actor, task.id, &stacks, true)?;
+        let trees = review::ensure_branches(ctx, self.git, actor, task.id, &stacks, Checkout::Worktree(self.shell))?;
+        let workdir = |stack: AgentStack| trees.iter().find(|r| r.stack == stack).and_then(|r| r.worktree.clone());
 
         // Remember the choice on the task so resume, attach and stop use it.
         ctx.store.tx(|s| {
@@ -242,12 +277,12 @@ impl<'a> Launcher<'a> {
         })?;
 
         let mut started: Vec<Launched> = Vec::new();
-        for spec in &req.agents {
+        for (spec, prompt) in req.agents.iter().zip(prompts) {
             let info = LaunchInfo {
                 host: Some(host_name.clone()),
                 runner: Some(runner_name.clone()),
                 conversation: Some(uuid::Uuid::new_v4().to_string()),
-                workdir: Some(project.repo_for(spec.stack)?.to_string()),
+                workdir: workdir(spec.stack),
             };
             let claim = ClaimRequest {
                 name: None,
@@ -256,7 +291,7 @@ impl<'a> Launcher<'a> {
                 model: spec.model.clone(),
             };
             let session = agents::register_launch(ctx, actor, task.id, claim, info)?;
-            match self.spawn(host, runner, &task, &session, false) {
+            match self.spawn(host, runner, &task, &session, Some(prompt)) {
                 Ok(l) => started.push(l),
                 Err(e) => {
                     let _ = agents::launch_failed(ctx, &session.name);
@@ -326,19 +361,21 @@ impl<'a> Launcher<'a> {
                     old.name, old.name
                 )));
             }
-            let project = ctx.store.project(task.project_id)?;
-            review::ensure_branches(ctx, self.git, actor, task.id, &[old.stack], true)?;
+            let trees =
+                review::ensure_branches(ctx, self.git, actor, task.id, &[old.stack], Checkout::Worktree(self.shell))?;
             // Keep the conversation when the runner can resume it; otherwise start a fresh one.
             let keep = runner.resume.is_some() && old.conversation.is_some();
             let info = LaunchInfo {
                 host: Some(host_name),
                 runner: Some(runner_name),
                 conversation: if keep { old.conversation.clone() } else { Some(uuid::Uuid::new_v4().to_string()) },
-                workdir: Some(project.repo_for(old.stack)?.to_string()),
+                workdir: trees.into_iter().next().and_then(|r| r.worktree),
             };
             let claim = ClaimRequest { name: Some(old.name.clone()), ..Default::default() };
             let session = agents::register_launch(ctx, actor, task.id, claim, info)?;
-            match self.spawn(host, runner, &task, &session, keep) {
+            // A fresh conversation is a new agent: it gets the default starting prompt.
+            let fresh = if keep { None } else { Some(self.cfg.prompt(&self.cfg.agent.default_prompt)?) };
+            match self.spawn(host, runner, &task, &session, fresh) {
                 Ok(l) => resumed.push(l),
                 Err(e) => {
                     let _ = agents::stop(ctx, "system", &session.name, "failed to resume");
@@ -347,6 +384,67 @@ impl<'a> Launcher<'a> {
             }
         }
         Ok(resumed)
+    }
+
+    /// Attaches to several running agents at once: a view session of the
+    /// host with one pane per agent, each pane a nested attach. One name is a
+    /// plain attach. Returns the command that attaches to the view.
+    pub fn attach_split(&self, names: &[String]) -> Result<String> {
+        let [first, rest @ ..] = names else { return Err(Error::invalid("name at least one agent to attach to")) };
+        if rest.is_empty() {
+            return self.attach_command(first);
+        }
+        let mut host_name: Option<String> = None;
+        for name in names {
+            let s = self.ctx.store.session(name)?;
+            let h = s.host.ok_or_else(|| {
+                Error::NotAllowed(format!(
+                    "'{name}' was not started by tms, so there is no terminal session to attach to"
+                ))
+            })?;
+            match &host_name {
+                Some(other) if *other != h => {
+                    return Err(Error::NotAllowed(format!(
+                        "the agents run in different session hosts ({other} and {h}); attach to them one at a time"
+                    )))
+                }
+                _ => host_name = Some(h),
+            }
+        }
+        let host_name = host_name.unwrap_or_default();
+        let host = self.require_host(&host_name)?;
+        let (Some(start), Some(add)) = (&host.split_start, &host.split_add) else {
+            return Err(Error::NotAllowed(format!(
+                "session host '{host_name}' cannot show agents side by side (it has no split_start/split_add); attach to them one at a time"
+            )));
+        };
+        for name in names {
+            if self.alive(host, name)? == Some(false) {
+                return Err(Error::NotAllowed(format!("'{name}' is not running in {host_name}")));
+            }
+        }
+        const VIEW: &str = "tms-view";
+        // A view left over from last time is replaced; ending it only ends nested clients.
+        if let Some(stop) = &host.stop {
+            let _ = self.shell.run(&render(stop, &self.host_vars(host, VIEW))?, None, &BTreeMap::new());
+        }
+        for (i, name) in names.iter().enumerate() {
+            // Unset the outer client's variable so the pane attaches instead of switching.
+            let pane =
+                format!("env -u TMUX sh -c {}", shell_quote(&render(&host.attach, &self.host_vars(host, name))?));
+            let mut vars = self.host_vars(host, VIEW);
+            vars.insert("command", pane);
+            let line = render(if i == 0 { start } else { add }, &vars)?;
+            let out = self.shell.run(&line, None, &BTreeMap::new())?;
+            if !out.ok() {
+                let why = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+                return Err(Error::Io(std::io::Error::other(format!(
+                    "{host_name} could not open a pane for '{name}' (exit {}): {why}\n  command: {line}",
+                    out.code
+                ))));
+            }
+        }
+        render(&host.attach, &self.host_vars(host, VIEW))
     }
 
     /// The command that attaches a terminal to a running agent.
@@ -422,7 +520,7 @@ pub(crate) mod tests {
     use crate::infra::git::tests::repo;
     use crate::infra::git::GitCli;
     use crate::ports::{Clock, CmdOutput};
-    use crate::services::projects::{self, ProjectInput};
+    use crate::services::projects::{self, ProjectInput, ProjectPatch};
     use crate::services::tasks::{self, TaskInput};
     use crate::services::testing::{World, ME};
     use std::cell::RefCell;
@@ -468,6 +566,17 @@ pub(crate) mod tests {
             } else if line.contains("kill-session") {
                 self.sessions.borrow_mut().remove(Self::word_after(line, "-t"));
                 0
+            } else if let (true, Some(repo)) = (line.starts_with("wt "), _dir) {
+                // Plays Worktrunk: a sibling work tree, a new branch with --create.
+                let branch = Self::word_after(line, "switch");
+                let dir = format!("{}.{}", repo.display(), branch.replace('/', "-"));
+                let mut args = vec!["-C".to_string(), repo.display().to_string(), "worktree".into(), "add".into()];
+                if line.contains("--create") {
+                    args.extend(["-b".into(), branch.into(), dir, Self::word_after(line, "--base").into()]);
+                } else {
+                    args.extend([dir, branch.into()]);
+                }
+                std::process::Command::new("git").args(&args).output().unwrap().status.code().unwrap_or(1)
             } else {
                 0
             };
@@ -501,6 +610,17 @@ pub(crate) mod tests {
         Fixture { w, cfg: Config::defaults(), shell: FakeShell::with(bins), be, fe, data }
     }
 
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            // Work trees live next to the repositories, outside the temp dirs.
+            for s in self.w.store.sessions().unwrap_or_default() {
+                if let Some(dir) = s.workdir.filter(|d| d.contains(".feat-")) {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+        }
+    }
+
     impl Fixture {
         fn task(&self, stack: Stack) -> Task {
             let input = TaskInput {
@@ -514,11 +634,15 @@ pub(crate) mod tests {
         }
 
         fn with<T>(&self, f: impl FnOnce(&Launcher) -> T) -> T {
+            self.with_shell(&self.shell, f)
+        }
+
+        fn with_shell<T>(&self, shell: &dyn Shell, f: impl FnOnce(&Launcher) -> T) -> T {
             let ctx = self.w.ctx();
             let launcher = Launcher {
                 ctx: &ctx,
                 cfg: &self.cfg,
-                shell: &self.shell,
+                shell,
                 git: &GitCli,
                 data_dir: self.data.path().to_path_buf(),
                 db_file: self.data.path().join("tms.db"),
@@ -544,15 +668,23 @@ pub(crate) mod tests {
             vec!["dev@feat/t-1-coupon-codes-be", "dev@feat/t-1-coupon-codes-fe", "qa@feat/t-1-coupon-codes-be"]
         );
 
-        // Same branch in both repositories, checked out.
-        assert_eq!(GitCli.current_branch(f.be.path()).unwrap(), "feat/t-1-coupon-codes");
-        assert_eq!(GitCli.current_branch(f.fe.path()).unwrap(), "feat/t-1-coupon-codes");
+        // Same branch in both repositories, each in a work tree of its own
+        // (git worktree: wt is not installed); the repositories stay on main.
+        assert_eq!(GitCli.current_branch(f.be.path()).unwrap(), "main");
+        assert_eq!(GitCli.current_branch(f.fe.path()).unwrap(), "main");
+        let be_tree = launched[0].session.workdir.clone().unwrap();
+        assert_eq!(be_tree, format!("{}.feat-t-1-coupon-codes", f.be.path().display()));
+        assert_eq!(launched[2].session.workdir.as_deref(), Some(be_tree.as_str()), "agents on one side share it");
+        assert_eq!(GitCli.current_branch(Path::new(&be_tree)).unwrap(), "feat/t-1-coupon-codes");
+        assert!(f.shell.lines().iter().all(|l| !l.starts_with("wt ")));
 
         let starts: Vec<String> = f.shell.lines().into_iter().filter(|l| l.contains("new-session")).collect();
         assert_eq!(starts.len(), 3);
         let be_line = &starts[0];
         assert!(be_line.starts_with("tmux new-session -d -s dev@feat/t-1-coupon-codes-be -c "), "{be_line}");
-        assert!(be_line.contains(&f.be.path().display().to_string()));
+        assert!(be_line.contains(&be_tree));
+        // The default starting prompt, with the task filled in.
+        assert!(be_line.contains("working on task T-1 (Coupon codes) in project shop"), "{be_line}");
         for part in [
             "TMS_AGENT=dev@feat/t-1-coupon-codes-be",
             "TMS_TASK=T-1",
@@ -563,7 +695,7 @@ pub(crate) mod tests {
         ] {
             assert!(be_line.contains(part), "{part} missing in {be_line}");
         }
-        assert!(starts[1].contains(&f.fe.path().display().to_string()));
+        assert!(starts[1].contains(&format!("{}.feat-t-1-coupon-codes", f.fe.path().display())));
         assert!(!starts[1].contains("--model"), "no model chosen: the optional group is dropped");
 
         // The session is registered, waiting for the agent to check in.
@@ -589,8 +721,148 @@ pub(crate) mod tests {
         );
         let kinds = f.w.kinds(t.id);
         assert!(kinds.contains(&"task.host".to_string()) && kinds.contains(&"branch.created".to_string()));
+        assert_eq!(kinds.iter().filter(|k| *k == "worktree.created").count(), 2, "one per repository");
         assert_eq!(kinds.iter().filter(|k| *k == "agent.started").count(), 3);
         assert_eq!(kinds.iter().filter(|k| *k == "task.host").count(), 1);
+    }
+
+    #[test]
+    fn worktrunk_makes_the_work_tree_and_branch_when_the_project_uses_it() {
+        // auto: wt is installed, so Worktrunk is used.
+        let f = fixture(&["tmux", "claude", "wt"]);
+        let t = f.task(Stack::Backend);
+        let launched = f.start(t.id, &["dev:be"]).unwrap();
+        let repo = f.be.path().display().to_string();
+        let wt: Vec<String> = f.shell.lines().into_iter().filter(|l| l.starts_with("wt ")).collect();
+        assert_eq!(wt, vec![format!("wt -C {repo} switch feat/t-1-coupon-codes --create --base main --no-cd --yes")]);
+        let tree = launched[0].session.workdir.clone().unwrap();
+        assert_eq!(tree, format!("{repo}.feat-t-1-coupon-codes"));
+        assert!(f.w.kinds(t.id).contains(&"branch.created".to_string()), "a new branch is audited whoever made it");
+        let ev = f.w.store.events(t.id).unwrap();
+        let made = ev.iter().find(|e| e.kind == "worktree.created").unwrap();
+        assert!(made.detail.ends_with("(worktrunk)"), "{}", made.detail);
+
+        // Turned off, the project falls back to git worktree even with wt installed.
+        let t2 = f.task(Stack::Backend);
+        projects::edit(&f.w.ctx(), ME, "shop", ProjectPatch { worktrunk: Some(Some(false)), ..Default::default() })
+            .unwrap();
+        f.start(t2.id, &["dev:be"]).unwrap();
+        assert_eq!(f.shell.lines().iter().filter(|l| l.starts_with("wt ")).count(), 1);
+        let ev = f.w.store.events(t2.id).unwrap();
+        assert!(ev.iter().any(|e| e.kind == "worktree.created" && e.detail.ends_with("(git worktree)")));
+    }
+
+    #[test]
+    fn a_failing_worktrunk_is_explained_and_nothing_starts() {
+        let f = fixture(&["tmux", "claude"]);
+        let t = f.task(Stack::Backend);
+        projects::edit(&f.w.ctx(), ME, "shop", ProjectPatch { worktrunk: Some(Some(true)), ..Default::default() })
+            .unwrap();
+        let agents = vec![AgentSpec::parse("dev:be").unwrap()];
+        let err = f.with_shell(&FailingWt, |l| l.start(ME, StartRequest { task: t.id, agents, ..Default::default() }));
+        let msg = err.unwrap_err().to_string();
+        assert!(msg.contains("Worktrunk could not create a work tree") && msg.contains("Turn Worktrunk off"), "{msg}");
+        assert!(f.w.store.sessions_for(t.id).unwrap().is_empty());
+    }
+
+    /// Has every tool, and `wt` always fails.
+    struct FailingWt;
+    impl Shell for FailingWt {
+        fn has(&self, _bin: &str) -> bool {
+            true
+        }
+        fn run(&self, line: &str, _dir: Option<&Path>, _env: &BTreeMap<String, String>) -> Result<CmdOutput> {
+            let code = i32::from(line.starts_with("wt "));
+            Ok(CmdOutput {
+                code,
+                stderr: if code == 1 { "hook failed".into() } else { String::new() },
+                ..Default::default()
+            })
+        }
+    }
+
+    #[test]
+    fn the_chosen_starting_prompt_is_what_the_agent_reads_first() {
+        let f = fixture(&["tmux", "claude"]);
+        let t = f.task(Stack::Backend);
+        let agents = vec![AgentSpec::parse("dev:be").unwrap()];
+        let bad = f.with(|l| {
+            l.start(
+                ME,
+                StartRequest { task: t.id, agents: agents.clone(), prompt: Some("nope".into()), ..Default::default() },
+            )
+        });
+        let e = bad.unwrap_err();
+        assert_eq!(e.exit_code(), 2);
+        assert!(
+            e.to_string()
+                .contains("starting prompt 'nope' is not configured (configured: bugfix, default, plan-first, small-steps, tests-first)"),
+            "{e}"
+        );
+        assert!(f.shell.lines().is_empty(), "nothing ran");
+
+        let l = f
+            .with(|l| {
+                l.start(
+                    ME,
+                    StartRequest { task: t.id, agents, prompt: Some("plan-first".into()), ..Default::default() },
+                )
+            })
+            .unwrap();
+        let line = f.shell.lines().into_iter().find(|l| l.contains("new-session")).unwrap();
+        let tree = l[0].session.workdir.clone().unwrap();
+        for part in [
+            "in the work tree",
+            tree.as_str(),
+            "on branch feat/t-1-coupon-codes",
+            "Post your plan",
+            l[0].brief.as_str(),
+        ] {
+            assert!(line.contains(part), "{part:?} missing in {line}");
+        }
+    }
+
+    #[test]
+    fn several_agents_open_side_by_side_in_one_view() {
+        let f = fixture(&["tmux", "claude"]);
+        let t = f.task(Stack::FullStack);
+        let l = f.start(t.id, &["dev:be#bugfix", "dev:fe"]).unwrap();
+        let names: Vec<String> = l.iter().map(|x| x.session.name.clone()).collect();
+        let starts: Vec<String> = f.shell.lines().into_iter().filter(|x| x.contains("new-session")).collect();
+        assert!(
+            starts[0].contains("Reproduce the bug") && !starts[1].contains("Reproduce the bug"),
+            "per-agent prompt"
+        );
+
+        let cmd = f.with(|l| l.attach_split(&names)).unwrap();
+        assert!(cmd.contains("tmux attach-session -t =tms-view"), "{cmd}");
+        let lines = f.shell.lines();
+        let view: Vec<&String> = lines.iter().filter(|x| x.contains("tms-view")).collect();
+        assert!(view[0].starts_with("tmux kill-session -t =tms-view"), "an old view is replaced");
+        assert!(view[1].starts_with("tmux new-session -d -s tms-view") && view[1].contains(&names[0]), "{}", view[1]);
+        assert!(view[2].starts_with("tmux split-window -h -t =tms-view: ") && view[2].contains(&names[1]), "{}", view[2]);
+        assert!(view[1].contains("env -u TMUX sh -c"));
+        // One name is a plain attach; a host without split templates says so.
+        assert!(f.with(|l| l.attach_split(&names[..1])).unwrap().contains(&names[0]));
+        assert_eq!(f.with(|l| l.attach_split(&[])).unwrap_err().exit_code(), 2);
+        let mut cfg = f.cfg.clone();
+        cfg.hosts.get_mut("tmux").unwrap().split_add = None;
+        cfg.hosts.get_mut("tmux").unwrap().split_start = None;
+        let ctx = f.w.ctx();
+        let plain = Launcher { cfg: &cfg, ..launcher(&f, &ctx) };
+        assert!(plain.attach_split(&names).unwrap_err().to_string().contains("cannot show agents side by side"));
+    }
+
+    fn launcher<'a>(f: &'a Fixture, ctx: &'a Ctx<'a>) -> Launcher<'a> {
+        Launcher {
+            ctx,
+            cfg: &f.cfg,
+            shell: &f.shell,
+            git: &GitCli,
+            data_dir: f.data.path().to_path_buf(),
+            db_file: f.data.path().join("tms.db"),
+            config_file: None,
+        }
     }
 
     #[test]
@@ -602,7 +874,13 @@ pub(crate) mod tests {
             .with(|l| {
                 l.start(
                     ME,
-                    StartRequest { task: t.id, agents: agents.clone(), host: Some("herdr".into()), runner: None },
+                    StartRequest {
+                        task: t.id,
+                        agents: agents.clone(),
+                        host: Some("herdr".into()),
+                        runner: None,
+                        prompt: None,
+                    },
                 )
             })
             .unwrap_err();
@@ -622,8 +900,9 @@ pub(crate) mod tests {
         assert_eq!(f.w.store.task(t.id).unwrap().stage, Stage::Ready);
         assert_eq!(GitCli.current_branch(f.be.path()).unwrap(), "main");
 
-        let unknown =
-            f.with(|l| l.start(ME, StartRequest { task: t.id, agents, host: Some("screen".into()), runner: None }));
+        let unknown = f.with(|l| {
+            l.start(ME, StartRequest { task: t.id, agents, host: Some("screen".into()), runner: None, prompt: None })
+        });
         assert_eq!(unknown.unwrap_err().exit_code(), 2);
     }
 

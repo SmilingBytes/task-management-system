@@ -4,10 +4,11 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use super::template::shell_quote;
 use super::Ctx;
-use crate::domain::{AgentStack, Note, NoteKind, SessionState, Stage, Task, TaskId};
+use crate::domain::{AgentStack, Note, NoteKind, Project, SessionState, Stage, Task, TaskId};
 use crate::error::{Error, Result};
-use crate::ports::Git;
+use crate::ports::{Git, Shell};
 
 /// What happened to the task branch in one repository.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -19,6 +20,51 @@ pub struct BranchReport {
     pub created: bool,
     /// The work tree now has the branch checked out.
     pub checked_out: bool,
+    /// Directory of the work tree that has the branch, with [`Checkout::Worktree`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+}
+
+/// Where the task branch ends up checked out.
+#[derive(Clone, Copy)]
+pub enum Checkout<'a> {
+    /// Nowhere: the branch only has to exist.
+    No,
+    /// In the repository's own work tree.
+    InPlace,
+    /// In a work tree of its own, made by Worktrunk when the project uses
+    /// it and by `git worktree` otherwise. The shell runs `wt`.
+    Worktree(&'a dyn Shell),
+}
+
+/// Whether the project's task worktrees are made by Worktrunk.
+pub fn uses_worktrunk(project: &Project, shell: &dyn Shell) -> bool {
+    project.worktrunk.unwrap_or_else(|| shell.has("wt"))
+}
+
+/// Where `git worktree` puts a branch: next to the repository, named like
+/// Worktrunk's default (`<repo>.<branch with / as ->`).
+fn sibling_dir(repo: &Path, branch: &str) -> std::path::PathBuf {
+    let name = repo.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into());
+    repo.with_file_name(format!("{name}.{}", branch.replace('/', "-")))
+}
+
+/// Runs `wt switch` so Worktrunk creates the work tree (and the branch,
+/// when `create`) and runs its hooks. `--yes` approves the project's hooks
+/// up front because there is no terminal to ask in.
+fn worktrunk_switch(shell: &dyn Shell, repo: &Path, branch: &str, base: &str, create: bool) -> Result<()> {
+    let repo_q = shell_quote(&repo.display().to_string());
+    let create = if create { format!(" --create --base {}", shell_quote(base)) } else { String::new() };
+    let line = format!("wt -C {repo_q} switch {}{create} --no-cd --yes", shell_quote(branch));
+    let out = shell.run(&line, Some(repo), &Default::default())?;
+    if out.ok() {
+        return Ok(());
+    }
+    let why = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+    Err(Error::Git(format!(
+        "Worktrunk could not create a work tree for {branch} (exit {}): {why}\n  command: {line}\n  Turn Worktrunk off for this project to use plain git worktrees.",
+        out.code
+    )))
 }
 
 /// What the task branch changes in one repository.
@@ -43,18 +89,19 @@ pub struct Approval {
 }
 
 /// Makes sure the task branch exists in the repository of each given stack,
-/// creating it from the project's base branch, and optionally checks it out.
+/// creating it from the project's base branch, and checks it out as asked.
 pub fn ensure_branches(
     ctx: &Ctx,
     git: &dyn Git,
     actor: &str,
     id: TaskId,
     stacks: &[AgentStack],
-    checkout: bool,
+    checkout: Checkout,
 ) -> Result<Vec<BranchReport>> {
     let mut task = ctx.store.task(id)?;
     let project = ctx.store.project(task.project_id)?;
     let mut reports = Vec::new();
+    let mut new_worktrees: Vec<String> = Vec::new();
     for &stack in stacks {
         if !task.stack.allows(stack) {
             return Err(Error::NotAllowed(format!(
@@ -72,29 +119,63 @@ pub fn ensure_branches(
             )));
         }
         let created = !git.branch_exists(repo, &task.branch)?;
-        if created {
-            if !git.branch_exists(repo, &project.base_branch)? {
-                return Err(Error::Git(format!(
-                    "base branch '{}' does not exist in {repo_str}; set the right one with `tms project edit {} --base <branch>`",
-                    project.base_branch, project.name
-                )));
-            }
+        if created && !git.branch_exists(repo, &project.base_branch)? {
+            return Err(Error::Git(format!(
+                "base branch '{}' does not exist in {repo_str}; set the right one with `tms project edit {} --base <branch>`",
+                project.base_branch, project.name
+            )));
+        }
+        let worktrunk = match checkout {
+            Checkout::Worktree(shell) => uses_worktrunk(&project, shell),
+            _ => false,
+        };
+        // Worktrunk creates a missing branch itself, so its hooks see it.
+        if created && !worktrunk {
             git.create_branch(repo, &task.branch, &project.base_branch)?;
         }
-        let mut checked_out = false;
-        if checkout {
-            if git.current_branch(repo)? != task.branch {
-                if !git.is_clean(repo)? {
-                    return Err(Error::NotAllowed(format!(
-                        "{repo_str} has uncommitted changes; commit or stash them before switching to {}",
-                        task.branch
-                    )));
+        let mut worktree = None;
+        match checkout {
+            Checkout::No => {}
+            Checkout::InPlace => {
+                if git.current_branch(repo)? != task.branch {
+                    if !git.is_clean(repo)? {
+                        return Err(Error::NotAllowed(format!(
+                            "{repo_str} has uncommitted changes; commit or stash them before switching to {}",
+                            task.branch
+                        )));
+                    }
+                    git.checkout(repo, &task.branch)?;
                 }
-                git.checkout(repo, &task.branch)?;
             }
-            checked_out = true;
+            Checkout::Worktree(shell) => {
+                let mut via = None;
+                if git.worktree_of(repo, &task.branch)?.is_none() {
+                    if worktrunk {
+                        worktrunk_switch(shell, repo, &task.branch, &project.base_branch, created)?;
+                        via = Some("worktrunk");
+                    } else {
+                        git.add_worktree(repo, &sibling_dir(repo, &task.branch), &task.branch)?;
+                        via = Some("git worktree");
+                    }
+                }
+                let dir = git.worktree_of(repo, &task.branch)?.ok_or_else(|| {
+                    Error::Git(format!("no work tree of {repo_str} has {} checked out after creating one", task.branch))
+                })?;
+                if let Some(via) = via {
+                    new_worktrees.push(format!("{} at {dir} ({via})", task.branch));
+                }
+                worktree = Some(dir);
+            }
         }
-        reports.push(BranchReport { stack, repo: repo_str, branch: task.branch.clone(), created, checked_out });
+        let checked_out = !matches!(checkout, Checkout::No);
+        reports.push(BranchReport {
+            stack,
+            repo: repo_str,
+            branch: task.branch.clone(),
+            created,
+            checked_out,
+            worktree,
+        });
     }
     ctx.store.tx(|s| {
         for r in reports.iter().filter(|r| r.created) {
@@ -104,6 +185,9 @@ pub fn ensure_branches(
                 "branch.created",
                 format!("{} from {} in {}", r.branch, project.base_branch, r.repo),
             )?;
+        }
+        for detail in &new_worktrees {
+            ctx.audit(Some(id), actor, "worktree.created", detail)?;
         }
         if !task.branch_locked && !reports.is_empty() {
             task = s.task(id)?;
@@ -327,7 +411,8 @@ mod tests {
     fn branches_are_created_once_from_the_base_and_lock_the_name() {
         let (w, be, fe) = world();
         let t = task(&w, Stack::FullStack);
-        let r = ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be, AgentStack::Fe], true).unwrap();
+        let r =
+            ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be, AgentStack::Fe], Checkout::InPlace).unwrap();
         assert_eq!(r.len(), 2);
         assert!(r.iter().all(|b| b.created && b.checked_out && b.branch == "feat/t-1-coupon-codes"));
         assert_eq!(GitCli.current_branch(be.path()).unwrap(), "feat/t-1-coupon-codes");
@@ -336,7 +421,7 @@ mod tests {
         assert_eq!(w.kinds(t.id)[1..], ["branch.created", "branch.created"]);
 
         // Running it again changes nothing and writes no audit rows.
-        let again = ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], false).unwrap();
+        let again = ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], Checkout::No).unwrap();
         assert!(!again[0].created && !again[0].checked_out);
         assert_eq!(w.kinds(t.id).len(), 3);
     }
@@ -345,12 +430,12 @@ mod tests {
     fn branch_setup_explains_what_is_wrong() {
         let (w, be, _fe) = world();
         let t = task(&w, Stack::Backend);
-        let wrong_side = ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Fe], false).unwrap_err();
+        let wrong_side = ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Fe], Checkout::No).unwrap_err();
         assert_eq!(wrong_side.exit_code(), 4);
 
         // Uncommitted work is never switched away from.
         std::fs::write(be.path().join("README.md"), "dirty\n").unwrap();
-        let dirty = ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], true).unwrap_err();
+        let dirty = ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], Checkout::InPlace).unwrap_err();
         assert!(dirty.to_string().contains("uncommitted changes"), "{dirty}");
         assert_eq!(GitCli.current_branch(be.path()).unwrap(), "main");
 
@@ -367,7 +452,7 @@ mod tests {
             TaskInput { project: "shop".into(), title: "Other".into(), ..Default::default() },
         )
         .unwrap();
-        let no_base = ensure_branches(&w.ctx(), &GitCli, ME, t2.id, &[AgentStack::Be], false).unwrap_err();
+        let no_base = ensure_branches(&w.ctx(), &GitCli, ME, t2.id, &[AgentStack::Be], Checkout::No).unwrap_err();
         assert!(no_base.to_string().contains("base branch 'develop' does not exist"), "{no_base}");
 
         let plain = tempfile::tempdir().unwrap();
@@ -378,21 +463,24 @@ mod tests {
             ProjectPatch { backend_path: Some(plain.path().display().to_string()), ..Default::default() },
         )
         .unwrap();
-        let not_repo = ensure_branches(&w.ctx(), &GitCli, ME, t2.id, &[AgentStack::Be], false).unwrap_err();
+        let not_repo = ensure_branches(&w.ctx(), &GitCli, ME, t2.id, &[AgentStack::Be], Checkout::No).unwrap_err();
         assert!(not_repo.to_string().contains("is not a git repository"));
 
         projects::edit(&w.ctx(), ME, "shop", ProjectPatch { backend_path: Some(String::new()), ..Default::default() })
             .unwrap();
-        let no_path = ensure_branches(&w.ctx(), &GitCli, ME, t2.id, &[AgentStack::Be], false).unwrap_err();
+        let no_path = ensure_branches(&w.ctx(), &GitCli, ME, t2.id, &[AgentStack::Be], Checkout::No).unwrap_err();
         assert!(no_path.to_string().contains("no backend repository path"));
-        assert_eq!(ensure_branches(&w.ctx(), &GitCli, ME, 99, &[AgentStack::Be], false).unwrap_err().exit_code(), 3);
+        assert_eq!(
+            ensure_branches(&w.ctx(), &GitCli, ME, 99, &[AgentStack::Be], Checkout::No).unwrap_err().exit_code(),
+            3
+        );
     }
 
     #[test]
     fn diff_reports_each_repository() {
         let (w, be, _fe) = world();
         let t = task(&w, Stack::FullStack);
-        ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], true).unwrap();
+        ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], Checkout::InPlace).unwrap();
         commit(be.path(), "coupon.rs", "fn coupon() {}\n", "add coupons");
         let d = diff(&w.ctx(), &GitCli, t.id).unwrap();
         assert_eq!(d.len(), 2);
@@ -434,7 +522,7 @@ mod tests {
     fn approve_and_merge_merges_every_repository_that_has_the_branch() {
         let (w, be, fe) = world();
         let t = task(&w, Stack::FullStack);
-        ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], true).unwrap();
+        ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], Checkout::InPlace).unwrap();
         commit(be.path(), "coupon.rs", "fn coupon() {}\n", "add coupons");
         submit(&w, t.id, AgentStack::Be);
 
@@ -451,7 +539,7 @@ mod tests {
     fn a_failed_merge_leaves_the_task_in_review() {
         let (w, be, _fe) = world();
         let t = task(&w, Stack::Backend);
-        ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], false).unwrap();
+        ensure_branches(&w.ctx(), &GitCli, ME, t.id, &[AgentStack::Be], Checkout::No).unwrap();
         commit(be.path(), "README.md", "main side\n", "main change");
         GitCli.checkout(be.path(), &t.branch).unwrap();
         commit(be.path(), "README.md", "feature side\n", "feature change");

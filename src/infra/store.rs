@@ -19,7 +19,7 @@ use crate::domain::{
 };
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = r#"
 CREATE TABLE projects (
@@ -30,6 +30,7 @@ CREATE TABLE projects (
     frontend_path TEXT,
     base_branch   TEXT NOT NULL DEFAULT 'main',
     metadata      TEXT NOT NULL DEFAULT '{}',
+    worktrunk     INTEGER,
     archived      INTEGER NOT NULL DEFAULT 0,
     created_at    TEXT NOT NULL
 );
@@ -213,7 +214,7 @@ fn get_pct(row: &Row<'_>, idx: usize) -> rusqlite::Result<u8> {
 }
 
 const PROJECT_COLS: &str =
-    "id, name, description, backend_path, frontend_path, base_branch, metadata, archived, created_at";
+    "id, name, description, backend_path, frontend_path, base_branch, metadata, archived, created_at, worktrunk";
 
 fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
     let meta: String = row.get(6)?;
@@ -227,6 +228,7 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         metadata: serde_json::from_str::<BTreeMap<String, String>>(&meta).map_err(|e| conv_err(6, e))?,
         archived: row.get(7)?,
         created_at: get_ts(row, 8)?,
+        worktrunk: row.get(9)?,
     })
 }
 
@@ -346,8 +348,11 @@ impl Store {
                     s.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                     Ok(())
                 }
-                1 => {
-                    s.conn.execute_batch("ALTER TABLE tasks ADD COLUMN parent_id INTEGER REFERENCES tasks(id)")?;
+                1 | 2 => {
+                    if version == 1 {
+                        s.conn.execute_batch("ALTER TABLE tasks ADD COLUMN parent_id INTEGER REFERENCES tasks(id)")?;
+                    }
+                    s.conn.execute_batch("ALTER TABLE projects ADD COLUMN worktrunk INTEGER")?;
                     s.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                     Ok(())
                 }
@@ -387,9 +392,9 @@ impl Store {
     pub fn insert_project(&self, p: &Project) -> Result<i64> {
         let meta = serde_json::to_string(&p.metadata).unwrap_or_else(|_| "{}".into());
         let res = self.conn.execute(
-            "INSERT INTO projects (name, description, backend_path, frontend_path, base_branch, metadata, archived, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![p.name, p.description, p.backend_path, p.frontend_path, p.base_branch, meta, p.archived, ts(p.created_at)],
+            "INSERT INTO projects (name, description, backend_path, frontend_path, base_branch, metadata, archived, created_at, worktrunk)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![p.name, p.description, p.backend_path, p.frontend_path, p.base_branch, meta, p.archived, ts(p.created_at), p.worktrunk],
         );
         match res {
             Ok(_) => Ok(self.conn.last_insert_rowid()),
@@ -404,8 +409,18 @@ impl Store {
         let meta = serde_json::to_string(&p.metadata).unwrap_or_else(|_| "{}".into());
         let res = self.conn.execute(
             "UPDATE projects SET name=?1, description=?2, backend_path=?3, frontend_path=?4, base_branch=?5,
-             metadata=?6, archived=?7 WHERE id=?8",
-            params![p.name, p.description, p.backend_path, p.frontend_path, p.base_branch, meta, p.archived, p.id],
+             metadata=?6, archived=?7, worktrunk=?9 WHERE id=?8",
+            params![
+                p.name,
+                p.description,
+                p.backend_path,
+                p.frontend_path,
+                p.base_branch,
+                meta,
+                p.archived,
+                p.id,
+                p.worktrunk
+            ],
         );
         match res {
             Ok(0) => Err(Error::NotFound(format!("project #{}", p.id))),
@@ -919,6 +934,7 @@ pub(crate) mod tests {
             frontend_path: None,
             base_branch: "main".into(),
             metadata: BTreeMap::from([("team".to_string(), "core".to_string())]),
+            worktrunk: Some(true),
             archived: false,
             created_at: t0(),
         }
@@ -1227,11 +1243,16 @@ pub(crate) mod tests {
         let path = dir.path().join("tms.db");
         {
             let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(&SCHEMA.replace(",\n    parent_id          INTEGER REFERENCES tasks(id)", "")).unwrap();
+            let old = SCHEMA
+                .replace(",\n    parent_id          INTEGER REFERENCES tasks(id)", "")
+                .replace("\n    worktrunk     INTEGER,", "");
+            assert_ne!(old, SCHEMA);
+            conn.execute_batch(&old).unwrap();
             conn.pragma_update(None, "user_version", 1).unwrap();
         }
         let s = Store::open(&path).unwrap();
         let pid = s.insert_project(&project("shop")).unwrap();
+        assert_eq!(s.project(pid).unwrap().worktrunk, Some(true));
         let parent = s.insert_task(&task(pid, "one")).unwrap();
         let child = s.insert_task(&Task { parent_id: Some(parent), ..task(pid, "two") }).unwrap();
         assert_eq!(s.task(child).unwrap().parent_id, Some(parent));

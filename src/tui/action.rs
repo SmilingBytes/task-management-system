@@ -58,9 +58,9 @@ actions! {
     ViewProjects => ("view-projects", "Views", ["5"], "Projects"),
     ToggleView => ("toggle-view", "Views", ["v"], "Switch between board and list"),
     PickProject => ("pick-project", "Views", ["p"], "Filter by project"),
-    Search => ("search", "Views", ["/"], "Search tasks"),
-    Filter => ("filter", "Views", ["f"], "Filter by stack"),
-    Sort => ("sort", "Views", ["S"], "Change the sort order of the list"),
+    Search => ("search", "Views", ["/"], "Search tasks (agents in the agents view)"),
+    Filter => ("filter", "Views", ["f"], "Filter by stack (by status or task in the agents view)"),
+    Sort => ("sort", "Views", ["S"], "Change the sort order (grouping in the agents view)"),
 
     New => ("new", "Task", ["n"], "New task, project or note"),
     Edit => ("edit", "Task", ["e"], "Edit the selected task or project"),
@@ -71,7 +71,7 @@ actions! {
     MoveTo => ("move-to", "Task", ["m"], "Move to a chosen stage"),
     ToggleBlock => ("toggle-block", "Task", ["b"], "Block or unblock"),
     AddCriterion => ("add-criterion", "Task", ["c"], "Add an acceptance criterion"),
-    ToggleCriterion => ("toggle-criterion", "Task", ["space"], "Tick or untick the selected criterion"),
+    ToggleCriterion => ("toggle-criterion", "Task", ["space"], "Tick a criterion; in the agents view, mark an agent"),
     CopyId => ("copy-id", "Task", ["y y"], "Copy the task id"),
     CopyBranch => ("copy-branch", "Task", ["y b"], "Copy the branch name"),
     OpenLink => ("open-link", "Task", ["o"], "Open the external link"),
@@ -79,7 +79,7 @@ actions! {
 
     StartAgents => ("start-agents", "Agents", ["s"], "Start agents on the task"),
     Resume => ("resume", "Agents", ["R"], "Resume stopped or stale agents"),
-    Attach => ("attach", "Agents", ["A"], "Attach to the agent's terminal"),
+    Attach => ("attach", "Agents", ["A"], "Attach to the agent's terminal (marked agents side by side)"),
     StopAgent => ("stop-agent", "Agents", ["X"], "Stop the selected agent"),
     FollowLog => ("follow-log", "Agents", ["F"], "Follow the execution log"),
 

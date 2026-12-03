@@ -15,7 +15,7 @@ use super::state::*;
 use crate::cli::App;
 use crate::config::icons::IconSet;
 use crate::config::{Config, Paths};
-use crate::domain::{AgentStack, EvidenceKind, LogLevel, Stack, Stage, Task, TokenCounts};
+use crate::domain::{AgentStack, AgentStatus, EvidenceKind, LogLevel, Stack, Stage, Task, TokenCounts};
 use crate::infra::git::tests::{commit, repo};
 use crate::infra::git::GitCli;
 use crate::infra::store::Store;
@@ -107,8 +107,15 @@ impl Fx {
     pub fn submit(&self, task: &Task) -> String {
         let ctx = self.app.ctx();
         let name = self.claim(task.id, task.stack.agent_stacks()[0]);
-        crate::services::review::ensure_branches(&ctx, &GitCli, ME, task.id, &[task.stack.agent_stacks()[0]], true)
-            .unwrap();
+        crate::services::review::ensure_branches(
+            &ctx,
+            &GitCli,
+            ME,
+            task.id,
+            &[task.stack.agent_stacks()[0]],
+            crate::services::review::Checkout::InPlace,
+        )
+        .unwrap();
         commit(
             if task.stack == Stack::Frontend { self.fe.path() } else { self.be.path() },
             "work.txt",
@@ -426,6 +433,12 @@ fn project_picker_and_projects_view() {
     press(&mut ui, "enter");
     let p = fx.app.store.find_project("shop").unwrap();
     assert_eq!(p.metadata.into_iter().collect::<Vec<_>>(), vec![("tier".to_string(), "2".to_string())]);
+    assert_eq!(p.worktrunk, None, "auto unless changed");
+    // The last field picks how task worktrees are made.
+    press(&mut ui, "e tab tab tab tab tab tab");
+    assert!(screen(&ui).contains("worktrunk") && screen(&ui).contains("wt is installed"), "{}", screen(&ui));
+    press(&mut ui, "l l enter");
+    assert_eq!(fx.app.store.find_project("shop").unwrap().worktrunk, Some(false));
     // A bad value keeps the form open with the reason.
     press(&mut ui, "e tab tab tab tab tab ctrl-u");
     type_text(&mut ui, "novalue");
@@ -732,9 +745,16 @@ fn start_dialog_launches_agents_in_the_chosen_host() {
     press(&mut ui, "l s");
     assert_eq!(ui.selected_task_id(), Some(1));
     let s = screen(&ui);
-    for part in
-        ["Start agents on T-1", "session host", "‹ tmux ›", "agent runner", "ROLE", "SESSION NAME", "ctrl-a add agent"]
-    {
+    for part in [
+        "Start agents on T-1",
+        "session host",
+        "‹ tmux ›",
+        "agent runner",
+        "PROMPT",
+        "ROLE",
+        "SESSION NAME",
+        "ctrl-a add agent",
+    ] {
         assert!(s.contains(part), "start dialog lacks {part:?}:\n{s}");
     }
     // Hosts that are not installed are labelled as such.
@@ -748,17 +768,17 @@ fn start_dialog_launches_agents_in_the_chosen_host() {
 
     // Add a third agent, give it a role and a model, then remove the second.
     press(&mut ui, "ctrl-a");
-    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 11 && form.focus == 8));
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 14 && form.focus == 10));
     press(&mut ui, "ctrl-u");
     type_text(&mut ui, "qa");
     press(&mut ui, "tab tab");
     type_text(&mut ui, "opus");
     press(&mut ui, "shift-tab shift-tab shift-tab ctrl-x");
     assert!(
-        matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 8 && form.get("role.1") == "qa" && form.get("model.1") == "opus")
+        matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 10 && form.get("role.1") == "qa" && form.get("model.1") == "opus")
     );
     press(&mut ui, "ctrl-x ctrl-x");
-    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 5), "the last agent stays");
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 6), "the last agent stays");
     press(&mut ui, "ctrl-a ctrl-y enter");
     let started = toast(&ui);
     assert!(started.starts_with("Started dev@feat/t-1-coupon-codes-be, ") && started.contains("-fe"), "{started}");
@@ -780,13 +800,45 @@ fn start_dialog_launches_agents_in_the_chosen_host() {
     assert_eq!(ui.selected_task_id(), Some(1));
     let attach = press(&mut ui, "A");
     assert!(matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("tmux attach-session -t =")), "{attach:?}");
-    // From the task, with two running agents, tms asks which one.
+
+    // Group, filter and search the agents; mark two and attach side by side.
+    press(&mut ui, "S j enter");
+    assert_eq!(ui.agent_group, AgentGroup::Task);
+    let s = screen(&ui);
+    assert!(s.contains("by task") && s.contains("TASK") && s.contains("T-1"), "{s}");
+    press(&mut ui, "f");
+    assert!(screen(&ui).contains("Show agents"));
+    press(&mut ui, "j enter");
+    assert_eq!(ui.agent_status, Some(AgentStatus::Starting));
+    press(&mut ui, "/");
+    type_text(&mut ui, "-fe");
+    press(&mut ui, "enter");
+    assert_eq!(ui.agent_rows().len(), 1, "the search narrows to one");
+    assert!(screen(&ui).contains("“-fe”"));
+    press(&mut ui, "esc");
+    assert!(!ui.agent_filtered() && ui.agent_rows().len() == 2, "esc clears agent filters");
+    press(&mut ui, "space space");
+    assert_eq!(ui.agent_marks.len(), 2);
+    assert!(screen(&ui).contains("2 marked"));
+    let before = fx.shell.lines().len();
+    let attach = press(&mut ui, "A");
+    assert!(matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("=tms-view")), "{attach:?}");
+    let split = &fx.shell.lines()[before..];
+    assert!(split.iter().any(|l| l.contains("split-window -h -t =tms-view:")), "{split:#?}");
+    press(&mut ui, "esc");
+    assert!(ui.agent_marks.is_empty());
+    press(&mut ui, "S enter");
+
+    // From the task, with two running agents, tms asks which one, or all.
     press(&mut ui, "enter");
     assert!(ui.detail.is_some());
     press(&mut ui, "A");
-    assert!(screen(&ui).contains("Attach to which agent?"));
-    let attach = press(&mut ui, "j enter");
+    assert!(screen(&ui).contains("Attach to which agent?") && screen(&ui).contains("All 2 side by side"));
+    let attach = press(&mut ui, "j j enter");
     assert!(matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("-fe")), "{attach:?}");
+    press(&mut ui, "A");
+    let attach = press(&mut ui, "enter");
+    assert!(matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("=tms-view")), "{attach:?}");
 
     press(&mut ui, "X");
     assert!(screen(&ui).contains("Stop which agent?"));
@@ -1248,7 +1300,15 @@ fn drawing_covers_the_less_common_states() {
     // A patch with removed lines.
     commit(fx.be.path(), "old.txt", "one\ntwo\n", "add old");
     let t = fx.task("Trim", Stack::Backend, Stage::Ready);
-    crate::services::review::ensure_branches(&ctx, &GitCli, ME, t.id, &[AgentStack::Be], true).unwrap();
+    crate::services::review::ensure_branches(
+        &ctx,
+        &GitCli,
+        ME,
+        t.id,
+        &[AgentStack::Be],
+        crate::services::review::Checkout::InPlace,
+    )
+    .unwrap();
     commit(fx.be.path(), "old.txt", "one\n", "trim");
     ui.reload();
     press(&mut ui, "esc esc 2 G D");
@@ -1393,6 +1453,7 @@ fn shots() {
     use ratatui::style::{Color, Modifier};
     let Ok(dir) = std::env::var("TMS_SHOTS") else { return };
     let fx = Fx::seeded();
+    let ctx = fx.app.ctx();
     for (title, stack, stage) in [
         ("Wishlist sharing", Stack::Frontend, Stage::Backlog),
         ("Rate-limit login", Stack::Backend, Stage::Backlog),
@@ -1410,9 +1471,26 @@ fn shots() {
         let name = fx.claim(n, if stack == Stack::Frontend { AgentStack::Fe } else { AgentStack::Be });
         agents::progress(&fx.app.ctx(), &name, pct, Some(note)).unwrap();
     }
+    // Readable paths instead of temp dirs: the repositories are copied to a
+    // directory literally named `~` in a stage dir that becomes the working
+    // directory, so `~/src/shop-api` still resolves for git. Only this
+    // ignored test changes the process cwd.
+    let stage = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(stage.path().join("~/src")).unwrap();
+    for (from, to) in [(fx.be.path(), "~/src/shop-api"), (fx.fe.path(), "~/src/shop-web")] {
+        let ok = std::process::Command::new("cp").arg("-a").arg(from).arg(stage.path().join(to)).status().unwrap();
+        assert!(ok.success());
+    }
+    std::env::set_current_dir(stage.path()).unwrap();
+    let paths = crate::services::projects::ProjectPatch {
+        backend_path: Some("~/src/shop-api".into()),
+        frontend_path: Some("~/src/shop-web".into()),
+        ..Default::default()
+    };
+    crate::services::projects::edit(&ctx, ME, "shop", paths).unwrap();
     let mut ui = fx.ui();
     let dump = |ui: &Ui, name: &str| {
-        let (w, h) = (130u16, 36u16);
+        let (w, h) = (140u16, 30u16);
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal.draw(|f| draw(f, ui)).unwrap();
         let buf = terminal.backend().buffer().clone();
@@ -1439,14 +1517,17 @@ fn shots() {
     press(&mut ui, "l l");
     press(&mut ui, "enter");
     dump(&ui, "detail");
-    press(&mut ui, "esc 4");
+    press(&mut ui, "esc 4 S j enter space space");
     dump(&ui, "agents");
-    press(&mut ui, "1 h h h h l s");
+    press(&mut ui, "esc S enter");
+    press(&mut ui, "1 h h h h l s tab tab tab tab tab l");
     dump(&ui, "start");
     press(&mut ui, "esc 3");
     dump(&ui, "review");
     press(&mut ui, "esc 2");
     dump(&ui, "list");
+    press(&mut ui, "5 j e");
+    dump(&ui, "project");
 }
 
 #[test]

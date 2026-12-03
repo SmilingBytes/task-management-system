@@ -466,7 +466,7 @@ pub fn report_usage(ctx: &Ctx, name: &str, model: &str, tokens: TokenCounts, mes
 fn check_evidence(s: &Store, task: &Task, name: &str) -> Result<()> {
     let since = s.notes(task.id)?.iter().filter(|n| n.kind == NoteKind::Feedback).map(|n| n.at).max();
     let all = s.evidence(task.id)?;
-    let mine: Vec<&Evidence> = all.iter().filter(|e| e.session == name && since.map_or(true, |at| e.at > at)).collect();
+    let mine: Vec<&Evidence> = all.iter().filter(|e| e.session == name && since.is_none_or(|at| e.at > at)).collect();
     if mine.is_empty() {
         let when = if since.is_some() { "new evidence for the requested changes" } else { "evidence" };
         return Err(Error::NotAllowed(format!(

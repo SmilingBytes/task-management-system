@@ -21,6 +21,8 @@ require_evidence = true
 default_role = "dev"
 default_host = "tmux"
 default_runner = "claude"
+# Entry of [prompts] a newly started agent gets unless another is picked.
+default_prompt = "default"
 
 # Key bindings: action = ["key", "other key"]. Keys look like "j", "G",
 # "ctrl-d", "enter", "space", "g g" (a sequence). An empty list unbinds.
@@ -38,6 +40,9 @@ default_runner = "claude"
 # {command} the agent command line (passed as one shell word).
 # `alive` and `stop` are optional. `replace` rewrites characters the host
 # does not accept in session names.
+# `split_start` and `split_add` (optional, together) show several agents in
+# one window: tms starts a view session {session} whose first pane runs
+# {command} (an attach to one agent), then adds a pane per other agent.
 
 [hosts.tmux]
 bin = "tmux"
@@ -46,6 +51,8 @@ start = "tmux new-session -d -s {session} -c {dir} {command}"
 attach = "if test -n \"$TMUX\"; then tmux switch-client -t ={session}; else tmux attach-session -t ={session}; fi"
 alive = "tmux has-session -t ={session}"
 stop = "tmux kill-session -t ={session}"
+split_start = "tmux new-session -d -s {session} -x 240 -y 60 {command}"
+split_add = "tmux split-window -h -t ={session}: {command} && tmux select-layout -t ={session}: even-horizontal"
 install_hint = "Arch: sudo pacman -S tmux · Debian/Ubuntu: sudo apt install tmux · macOS: brew install tmux"
 replace = { "." = "_", ":" = "_" }
 
@@ -96,6 +103,20 @@ resume = "claude --resume {conversation} {prompt}"
 usage = "claude-transcript"
 transcripts = "~/.claude/projects"
 install_hint = "npm install -g @anthropic-ai/claude-code"
+
+# ---- starting prompts ----------------------------------------------------
+# The first message a newly started agent receives (the runner's {prompt}).
+# Built-in templates live in templates/*.md in the tms source: default,
+# plan-first, tests-first, bugfix and small-steps. Add or override one with
+# ~/.config/tms/templates/<name>.md, or inline here as [prompts] name = "...".
+# Pick one per start with `tms run --prompt <name>` or in the start dialog;
+# `tms prompts` lists them. Resumed agents get a fixed "carry on" prompt.
+#
+# Placeholders (inserted as is): {session} agent session name, {task} T-<id>,
+# {title}, {project}, {branch} task branch, {base} base branch, {brief} path
+# of the brief file, {workdir} the agent's work tree, {role}, {stack} be|fe.
+
+[prompts]
 
 # ---- pricing -------------------------------------------------------------
 # US dollars per million tokens, used to estimate cost from token counts.

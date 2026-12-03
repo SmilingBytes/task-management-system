@@ -102,6 +102,9 @@ impl Env {
             "Web shop",
             "--meta",
             "team=core",
+            // Plain git worktrees, whether or not this machine has wt.
+            "--worktrunk",
+            "off",
         ]);
         self.ok(&[
             "task",
@@ -163,6 +166,19 @@ fn project_lifecycle() {
     let shown = env.json(&["project", "show", "shop"]);
     assert_eq!(shown["backend_path"], be.display().to_string(), "relative paths become absolute");
     assert_eq!(shown["metadata"]["team"], "core");
+    assert!(shown["worktrunk"].is_null(), "auto by default");
+    env.ok(&["project", "edit", "shop", "--worktrunk", "on"]);
+    assert_eq!(env.json(&["project", "show", "shop"])["worktrunk"], true);
+    assert!(env.ok(&["project", "show", "shop"]).contains("worktrunk    on"));
+    env.fails(&["project", "edit", "shop", "--worktrunk", "sometimes"], 2);
+    env.ok(&["project", "edit", "shop", "--worktrunk", "auto"]);
+    assert!(env.ok(&["project", "show", "shop"]).contains("worktrunk    auto: "));
+    let prompts = env.ok(&["prompts"]);
+    assert!(prompts.contains("default  (default)") && prompts.contains("plan-first"), "{prompts}");
+    let listed = env.json(&["prompts"]);
+    assert_eq!(listed.as_array().unwrap().len(), 5, "the built-in templates");
+    assert!(listed.as_array().unwrap().iter().any(|p| p["name"] == "default" && p["default"] == true));
+    env.ok(&["project", "edit", "shop", "--worktrunk", "off"]);
 
     env.fails(&["project", "add", "shop"], 2);
     env.fails(&["project", "add", "bad name!"], 2);
@@ -702,11 +718,14 @@ if [ -f "{hold}" ]; then sleep 600; fi
     assert_eq!(shown["agents"].as_array().unwrap().len(), 2);
     assert_eq!(shown["evidence"].as_array().unwrap().len(), 2);
     assert_eq!(shown["usage"]["rows"].as_array().unwrap().len(), 2);
-    // Each agent ran in its own repository, on the shared branch.
-    assert_eq!(std::fs::read_to_string(be.join("agent-was-here.txt")).unwrap().trim(), b);
-    assert_eq!(std::fs::read_to_string(fe.join("agent-was-here.txt")).unwrap().trim(), f);
+    // Each agent ran in a work tree of its own repository, on the shared
+    // branch; the repositories themselves stay on main.
+    let tree = |repo: &Path| PathBuf::from(format!("{}.feat-t-2-checkout-page", repo.display()));
+    assert_eq!(std::fs::read_to_string(tree(&be).join("agent-was-here.txt")).unwrap().trim(), b);
+    assert_eq!(std::fs::read_to_string(tree(&fe).join("agent-was-here.txt")).unwrap().trim(), f);
     for repo in [&be, &fe] {
-        assert_eq!(git(repo, &["branch", "--show-current"]).trim(), "feat/t-2-checkout-page");
+        assert_eq!(git(&tree(repo), &["branch", "--show-current"]).trim(), "feat/t-2-checkout-page");
+        assert_eq!(git(repo, &["branch", "--show-current"]).trim(), "main");
     }
     let text = env.ok(&["agents", "--task", "T-2"]);
     assert!(text.contains("submitted") && text.contains("claude-opus-5-5") && text.contains("tmux"), "{text}");
@@ -911,7 +930,7 @@ fn a_failed_launch_changes_nothing_and_paths_keep_their_spaces() {
     let env = Env::new();
     env.seeded();
     let odd = env.repo("odd  repo");
-    env.ok(&["project", "add", "odd", "--backend", odd.to_str().unwrap()]);
+    env.ok(&["project", "add", "odd", "--backend", odd.to_str().unwrap(), "--worktrunk", "off"]);
     env.ok(&["task", "add", "Spaces", "-p", "odd", "--ready"]);
     let log = env.path("started.log");
     std::fs::write(
@@ -958,7 +977,8 @@ cache_write_1h = -5.0
 
     // The directory reaches the shell with both of its spaces.
     env.ok(&["run", "T-2", "--host", "plain", "--runner", "echo", "-a", "dev:be"]);
-    assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), odd.canonicalize().unwrap().to_str().unwrap());
+    let tree = format!("{}.feat-t-2-spaces", odd.canonicalize().unwrap().display());
+    assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), tree);
 }
 
 #[test]

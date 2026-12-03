@@ -63,6 +63,21 @@ impl Git for GitCli {
         git_ok(repo, &["checkout", "--quiet", branch]).map(drop)
     }
 
+    fn worktree_of(&self, repo: &Path, branch: &str) -> Result<Option<String>> {
+        let list = git_ok(repo, &["worktree", "list", "--porcelain"])?;
+        let want = format!("branch refs/heads/{branch}");
+        // Records are blank-line separated; the first line is `worktree <path>`.
+        Ok(list
+            .split("\n\n")
+            .find(|rec| rec.lines().any(|l| l == want))
+            .and_then(|rec| rec.lines().next()?.strip_prefix("worktree ").map(str::to_string)))
+    }
+
+    fn add_worktree(&self, repo: &Path, dir: &Path, branch: &str) -> Result<()> {
+        let dir = dir.to_str().ok_or_else(|| Error::Git(format!("worktree path {} is not UTF-8", dir.display())))?;
+        git_ok(repo, &["worktree", "add", "--quiet", dir, branch]).map(drop)
+    }
+
     fn merge(&self, repo: &Path, branch: &str, into: &str, message: &str) -> Result<()> {
         let before = self.current_branch(repo)?;
         self.checkout(repo, into)?;
@@ -143,6 +158,24 @@ pub(crate) mod tests {
         assert_eq!(dup.exit_code(), 1);
         assert!(GitCli.create_branch(p, "other", "no-such-base").is_err());
         assert!(GitCli.checkout(p, "nope").is_err());
+    }
+
+    #[test]
+    fn worktrees_are_added_and_found_by_branch() {
+        let dir = repo();
+        let p = dir.path();
+        let main = std::fs::canonicalize(p).unwrap().display().to_string();
+        assert_eq!(GitCli.worktree_of(p, "main").unwrap().as_deref(), Some(main.as_str()));
+        GitCli.create_branch(p, "feat/t-1-x", "main").unwrap();
+        assert_eq!(GitCli.worktree_of(p, "feat/t-1-x").unwrap(), None, "a branch without a work tree");
+        let side = tempfile::tempdir().unwrap();
+        let wt = side.path().join("shop.feat-t-1-x");
+        GitCli.add_worktree(p, &wt, "feat/t-1-x").unwrap();
+        let found = GitCli.worktree_of(p, "feat/t-1-x").unwrap().unwrap();
+        assert_eq!(std::fs::canonicalize(&found).unwrap(), std::fs::canonicalize(&wt).unwrap());
+        assert_eq!(GitCli.current_branch(&wt).unwrap(), "feat/t-1-x");
+        assert_eq!(GitCli.current_branch(p).unwrap(), "main", "the main work tree did not move");
+        assert!(GitCli.add_worktree(p, &side.path().join("again"), "feat/t-1-x").is_err(), "one work tree per branch");
     }
 
     #[test]

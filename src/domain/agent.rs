@@ -141,19 +141,27 @@ pub struct AgentSpec {
     pub role: String,
     pub stack: AgentStack,
     pub model: Option<String>,
+    /// Starting prompt template; `None` uses the run's or the configured default.
+    pub prompt: Option<String>,
 }
 
 impl AgentSpec {
-    /// Parses `role:stack[:model]`, e.g. `dev:be:sonnet`.
+    /// Parses `role:stack[:model][#prompt]`, e.g. `dev:be:sonnet#tests-first`.
     pub fn parse(s: &str) -> Result<Self> {
+        let (s, prompt) = match s.rsplit_once('#') {
+            Some((head, p)) => (head, Some(p.trim()).filter(|p| !p.is_empty()).map(str::to_string)),
+            None => (s, None),
+        };
         let mut parts = s.splitn(3, ':');
         let role = parts.next().unwrap_or_default().trim();
         let stack = parts.next().ok_or_else(|| {
-            Error::Invalid(format!("agent '{s}' must look like role:stack[:model], e.g. dev:be:sonnet"))
+            Error::Invalid(format!(
+                "agent '{s}' must look like role:stack[:model][#prompt], e.g. dev:be:sonnet#tests-first"
+            ))
         })?;
         check_role(role)?;
         let model = parts.next().map(str::trim).filter(|m| !m.is_empty()).map(str::to_string);
-        Ok(AgentSpec { role: role.to_string(), stack: stack.parse()?, model })
+        Ok(AgentSpec { role: role.to_string(), stack: stack.parse()?, model, prompt })
     }
 }
 
@@ -259,6 +267,10 @@ pub(crate) mod tests {
         assert_eq!(AgentSpec::parse("qa:fe:").unwrap().model, None);
         // A model id may itself contain colons.
         assert_eq!(AgentSpec::parse("dev:be:vendor:model").unwrap().model.as_deref(), Some("vendor:model"));
+        let p = AgentSpec::parse("dev:be:opus#tests-first").unwrap();
+        assert_eq!((p.model.as_deref(), p.prompt.as_deref()), (Some("opus"), Some("tests-first")));
+        assert_eq!(AgentSpec::parse("dev:be#bugfix").unwrap().prompt.as_deref(), Some("bugfix"));
+        assert_eq!(AgentSpec::parse("dev:be#").unwrap().prompt, None);
         assert!(AgentSpec::parse("dev").is_err());
         assert!(AgentSpec::parse("Dev:be").is_err());
         assert!(AgentSpec::parse("dev:xx").is_err());

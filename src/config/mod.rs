@@ -16,6 +16,15 @@ pub use theme::{Theme, ThemeDef};
 /// The defaults that ship inside the binary.
 pub const DEFAULT_TOML: &str = include_str!("default.toml");
 
+/// Starting prompt templates that ship inside the binary (`templates/*.md`).
+pub const BUILTIN_PROMPTS: &[(&str, &str)] = &[
+    ("default", include_str!("../../templates/default.md")),
+    ("plan-first", include_str!("../../templates/plan-first.md")),
+    ("tests-first", include_str!("../../templates/tests-first.md")),
+    ("bugfix", include_str!("../../templates/bugfix.md")),
+    ("small-steps", include_str!("../../templates/small-steps.md")),
+];
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UiConfig {
@@ -33,6 +42,8 @@ pub struct AgentConfig {
     pub default_role: String,
     pub default_host: String,
     pub default_runner: String,
+    /// Name of the entry in `[prompts]` a new agent starts with.
+    pub default_prompt: String,
 }
 
 /// A terminal multiplexer (or similar) that keeps agent sessions alive.
@@ -47,6 +58,13 @@ pub struct HostConfig {
     pub alive: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop: Option<String>,
+    /// Starts a view session ({session}) whose first pane runs {command};
+    /// with `split_add`, lets several agents be watched side by side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_start: Option<String>,
+    /// Adds a pane running {command} to the view session {session}.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_add: Option<String>,
     #[serde(default)]
     pub install_hint: String,
     /// Characters to rewrite in session names the host cannot take verbatim.
@@ -92,6 +110,10 @@ pub struct Config {
     pub hosts: BTreeMap<String, HostConfig>,
     #[serde(default)]
     pub runners: BTreeMap<String, RunnerConfig>,
+    /// Starting prompts: name = template. The chosen one is the first thing
+    /// a newly started agent reads.
+    #[serde(default)]
+    pub prompts: BTreeMap<String, String>,
     #[serde(default)]
     pub pricing: BTreeMap<String, Price>,
     #[serde(default)]
@@ -135,6 +157,11 @@ impl Paths {
         self.config_file.parent().map(|d| d.join("themes")).unwrap_or_else(|| PathBuf::from("themes"))
     }
 
+    /// Directory of the user's starting prompt templates (`<name>.md`).
+    pub fn templates_dir(&self) -> PathBuf {
+        self.config_file.parent().map(|d| d.join("templates")).unwrap_or_else(|| PathBuf::from("templates"))
+    }
+
     pub fn state_file(&self) -> PathBuf {
         self.data_dir().join("state.toml")
     }
@@ -173,7 +200,11 @@ impl Config {
         let mut value: toml::Value = toml::from_str(DEFAULT_TOML).map_err(|e| Error::Config(e.to_string()))?;
         let over: toml::Value = toml::from_str(user).map_err(|e| Error::Config(e.to_string()))?;
         merge(&mut value, over);
-        value.try_into().map_err(|e: toml::de::Error| Error::Config(e.to_string()))
+        let mut cfg: Config = value.try_into().map_err(|e: toml::de::Error| Error::Config(e.to_string()))?;
+        for (name, text) in BUILTIN_PROMPTS {
+            cfg.prompts.entry(name.to_string()).or_insert_with(|| text.to_string());
+        }
+        Ok(cfg)
     }
 
     /// Loads the user's file (if there is one) over the defaults, plus any
@@ -201,6 +232,21 @@ impl Config {
                 cfg.themes.insert(name, def);
             }
         }
+        // Template files win over [prompts] entries and built-ins of the same name.
+        if let Ok(entries) = std::fs::read_dir(paths.templates_dir()) {
+            for file in entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "md")) {
+                let Some(name) = file.file_stem().and_then(|s| s.to_str()).map(str::to_string) else { continue };
+                if name.eq_ignore_ascii_case("readme") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&file)?;
+                let sample: BTreeMap<&str, String> =
+                    crate::services::template::PROMPT_VARS.iter().map(|k| (*k, "x".to_string())).collect();
+                crate::services::template::fill_text(&text, &sample)
+                    .map_err(|e| Error::Config(format!("{}: {e}", file.display())))?;
+                cfg.prompts.insert(name, text);
+            }
+        }
         cfg.validate().map_err(in_file)?;
         Ok(cfg)
     }
@@ -226,6 +272,15 @@ impl Config {
             if !h.start.contains("{command}") {
                 return bad(format!("hosts.{name}.start must contain {{command}}"));
             }
+            match (&h.split_start, &h.split_add) {
+                (None, None) => {}
+                (Some(s), Some(a)) if s.contains("{command}") && a.contains("{command}") => {}
+                _ => {
+                    return bad(format!(
+                        "hosts.{name}: split_start and split_add go together and both need {{command}}"
+                    ))
+                }
+            }
         }
         for (name, r) in &self.runners {
             if r.bin.trim().is_empty() || r.start.trim().is_empty() {
@@ -238,6 +293,16 @@ impl Config {
                     ));
                 }
             }
+        }
+        self.prompt(&self.agent.default_prompt).map_err(|e| Error::Config(format!("agent.default_prompt: {e}")))?;
+        let sample: BTreeMap<&str, String> =
+            crate::services::template::PROMPT_VARS.iter().map(|k| (*k, "x".to_string())).collect();
+        for (name, text) in &self.prompts {
+            if text.trim().is_empty() {
+                return bad(format!("prompts.{name} must not be empty"));
+            }
+            crate::services::template::fill_text(text, &sample)
+                .map_err(|e| Error::Config(format!("prompts.{name}: {e}")))?;
         }
         for (model, p) in &self.pricing {
             let all = [Some(p.input), Some(p.output), p.cache_write, p.cache_write_1h, p.cache_read];
@@ -277,6 +342,16 @@ impl Config {
             Error::Invalid(format!(
                 "agent runner '{name}' is not configured (configured: {})",
                 self.runners.keys().cloned().collect::<Vec<_>>().join(", ")
+            ))
+        })
+    }
+
+    /// A starting prompt template by name.
+    pub fn prompt(&self, name: &str) -> Result<&str> {
+        self.prompts.get(name).map(String::as_str).ok_or_else(|| {
+            Error::Invalid(format!(
+                "starting prompt '{name}' is not configured (configured: {})",
+                self.prompts.keys().cloned().collect::<Vec<_>>().join(", ")
             ))
         })
     }
@@ -438,6 +513,41 @@ mod tests {
         let odd = Paths { config_file: PathBuf::from("/"), db_file: PathBuf::from("/") };
         assert_eq!((odd.data_dir(), odd.themes_dir()), (PathBuf::from("."), PathBuf::from("themes")));
         assert!(Paths::from_env().db_file.ends_with("tms.db") || std::env::var("TMS_DB").is_ok());
+    }
+
+    #[test]
+    fn starting_prompts_come_built_in_and_from_the_templates_directory() {
+        let c = Config::defaults();
+        let names: Vec<&str> = c.prompts.keys().map(String::as_str).collect();
+        assert_eq!(names, vec!["bugfix", "default", "plan-first", "small-steps", "tests-first"]);
+        assert_eq!(c.agent.default_prompt, "default");
+        assert!(c.prompt("default").unwrap().contains("{brief}"));
+        assert_eq!(c.prompt("nope").unwrap_err().exit_code(), 2);
+        // An inline [prompts] entry overrides a built-in of the same name.
+        let c = Config::from_user_toml(
+            "[prompts]
+bugfix = \"fix {task}\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.prompt("bugfix").unwrap(), "fix {task}");
+        for bad in ["[prompts]\nx = \"{tsk}\"", "[prompts]\nx = \" \"", "[agent]\ndefault_prompt = \"gone\""] {
+            assert_eq!(Config::from_user_toml(bad).unwrap_err().exit_code(), 2, "{bad}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { config_file: dir.path().join("tms/config.toml"), db_file: dir.path().join("data/tms.db") };
+        std::fs::create_dir_all(paths.templates_dir()).unwrap();
+        std::fs::write(paths.templates_dir().join("hotfix.md"), "Hotfix {task} on {branch}.\n").unwrap();
+        std::fs::write(paths.templates_dir().join("default.md"), "Mine: {task}").unwrap();
+        std::fs::write(paths.templates_dir().join("README.md"), "{not a template}").unwrap();
+        std::fs::write(paths.templates_dir().join("notes.txt"), "{ignored}").unwrap();
+        let c = Config::load(&paths).unwrap();
+        assert_eq!(c.prompt("hotfix").unwrap(), "Hotfix {task} on {branch}.\n");
+        assert_eq!(c.prompt("default").unwrap(), "Mine: {task}", "a file overrides the built-in");
+        assert!(!c.prompts.contains_key("README") && !c.prompts.contains_key("notes"));
+        std::fs::write(paths.templates_dir().join("broken.md"), "{tsk}").unwrap();
+        let e = Config::load(&paths).unwrap_err().to_string();
+        assert!(e.contains("broken.md") && e.contains("{tsk}"), "{e}");
     }
 
     #[test]

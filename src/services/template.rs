@@ -84,6 +84,44 @@ pub fn render(template: &str, vars: &BTreeMap<&str, String>) -> Result<String> {
     Ok(out.trim_end().to_string())
 }
 
+/// Placeholders a starting prompt can use.
+pub const PROMPT_VARS: &[&str] =
+    &["session", "task", "title", "project", "branch", "base", "brief", "workdir", "role", "stack"];
+
+/// Fills a prompt template: `{name}` becomes the value as is (no quoting,
+/// the prompt is one argument). Braces around anything that is not a plain
+/// lowercase name stay literal, so JSON or code in a prompt is left alone.
+pub fn fill_text(template: &str, vars: &BTreeMap<&str, String>) -> Result<String> {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let name = after
+            .find('}')
+            .map(|c| &after[..c])
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+        match name {
+            Some(n) => {
+                let v = vars.get(n).ok_or_else(|| {
+                    Error::Config(format!(
+                        "unknown placeholder {{{n}}} in prompt (known: {})",
+                        vars.keys().map(|k| format!("{{{k}}}")).collect::<Vec<_>>().join(" ")
+                    ))
+                })?;
+                out.push_str(v);
+                rest = &after[n.len() + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    Ok(out.trim().to_string())
+}
+
 /// Rewrites characters a host does not accept in session names.
 pub fn sanitize(name: &str, replace: &BTreeMap<String, String>) -> String {
     replace.iter().fold(name.to_string(), |acc, (from, to)| acc.replace(from.as_str(), to))
@@ -147,6 +185,17 @@ mod tests {
             assert_eq!(e.exit_code(), 2);
             assert!(e.to_string().contains(expect), "{t}: {e}");
         }
+    }
+
+    #[test]
+    fn prompts_fill_names_verbatim_and_keep_other_braces() {
+        let v = vars(&[("task", "T-1"), ("title", "it's {odd}")]);
+        let out = fill_text(" Do {task}: {title}. JSON {\"a\": 1} {} {Task}\n", &v).unwrap();
+        assert_eq!(out, "Do T-1: it's {odd}. JSON {\"a\": 1} {} {Task}");
+        let e = fill_text("{tsk}", &v).unwrap_err();
+        assert_eq!(e.exit_code(), 2);
+        assert!(e.to_string().contains("unknown placeholder {tsk} in prompt"), "{e}");
+        assert_eq!(fill_text("dangling {task", &v).unwrap(), "dangling {task");
     }
 
     #[test]

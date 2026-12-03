@@ -85,6 +85,10 @@ pub trait Git {
     /// Creates `branch` from `base` without checking it out.
     fn create_branch(&self, repo: &Path, branch: &str, base: &str) -> Result<()>;
     fn checkout(&self, repo: &Path, branch: &str) -> Result<()>;
+    /// Directory of the work tree (main or linked) that has `branch` checked out.
+    fn worktree_of(&self, repo: &Path, branch: &str) -> Result<Option<String>>;
+    /// Adds a linked work tree at `dir` with the existing `branch` checked out.
+    fn add_worktree(&self, repo: &Path, dir: &Path, branch: &str) -> Result<()>;
     /// Merges `branch` into `into` with a merge commit; never pushes.
     fn merge(&self, repo: &Path, branch: &str, into: &str, message: &str) -> Result<()>;
     /// `git diff --stat` of what `branch` adds on top of `base`.

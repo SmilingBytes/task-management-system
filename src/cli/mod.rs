@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use crate::config::{Config, Paths};
-use crate::domain::project::parse_meta;
+use crate::domain::project::{parse_meta, parse_worktrunk};
 use crate::domain::task::{format_id, parse_id};
 use crate::domain::{AgentSpec, NoteKind, TokenCounts};
 use crate::error::{Error, Result};
@@ -146,7 +146,7 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
         Command::Tui => return Ok(Outcome::Tui),
         Command::Project(cmd) => project(cmd, app, &ctx, &me, &mut p)?,
         Command::Task(cmd) => task(cmd, app, &ctx, &me, &mut p)?,
-        Command::Run(RunArgs { task, agents: specs, host, runner }) => {
+        Command::Run(RunArgs { task, agents: specs, host, runner, prompt }) => {
             let id = parse_id(&task)?;
             let t = app.store.task(id)?;
             let specs: Vec<AgentSpec> = if specs.is_empty() {
@@ -154,19 +154,45 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
                 t.stack
                     .agent_stacks()
                     .iter()
-                    .map(|s| AgentSpec { role: app.cfg.agent.default_role.clone(), stack: *s, model: None })
+                    .map(|s| AgentSpec {
+                        role: app.cfg.agent.default_role.clone(),
+                        stack: *s,
+                        model: None,
+                        prompt: None,
+                    })
                     .collect()
             } else {
                 specs.iter().map(|s| AgentSpec::parse(s)).collect::<Result<_>>()?
             };
-            let launched = app.launcher(&ctx).start(&me, StartRequest { task: id, agents: specs, host, runner })?;
+            let launched =
+                app.launcher(&ctx).start(&me, StartRequest { task: id, agents: specs, host, runner, prompt })?;
             p.emit(&launched, |l| render::launched(l, "Started"))?;
         }
         Command::Resume { task, sessions } => {
             let launched = app.launcher(&ctx).resume(&me, parse_id(&task)?, &sessions)?;
             p.emit(&launched, |l| render::launched(l, "Resumed"))?;
         }
-        Command::Attach { session } => return Ok(Outcome::Exec(app.launcher(&ctx).attach_command(&session)?)),
+        Command::Attach { sessions, task } => {
+            let names = match task {
+                Some(t) => {
+                    let id = parse_id(&t)?;
+                    let now = ctx.now();
+                    let live: Vec<String> = app
+                        .store
+                        .sessions_for(id)?
+                        .into_iter()
+                        .filter(|s| s.is_live(now, ctx.lease))
+                        .map(|s| s.name)
+                        .collect();
+                    if live.is_empty() {
+                        return Err(Error::NotAllowed(format!("{t} has no running agent to attach to")));
+                    }
+                    live
+                }
+                None => sessions,
+            };
+            return Ok(Outcome::Exec(app.launcher(&ctx).attach_split(&names)?));
+        }
         Command::Stop { session, message } => {
             let t = app.launcher(&ctx).stop(&me, &session, &message)?;
             p.emit(&t, |t| format!("Stopped {session}. {} is in {}.", t.key(), t.stage.label()))?;
@@ -187,6 +213,19 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
         Command::Hosts => {
             let hosts = app.launcher(&ctx).hosts();
             p.emit(&hosts, |h| render::hosts(h, &app.cfg))?;
+        }
+        Command::Prompts => {
+            let list: Vec<render::PromptInfo> = app
+                .cfg
+                .prompts
+                .iter()
+                .map(|(name, text)| render::PromptInfo {
+                    name: name.clone(),
+                    default: *name == app.cfg.agent.default_prompt,
+                    text: text.clone(),
+                })
+                .collect();
+            p.emit(&list, |l| render::prompts(l))?;
         }
         Command::Diff { task, patch } => {
             let id = parse_id(&task)?;
@@ -278,7 +317,7 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
 
 fn project(cmd: ProjectCmd, app: &App, ctx: &Ctx, me: &str, p: &mut Printer) -> Result<()> {
     match cmd {
-        ProjectCmd::Add { name, description, backend, frontend, base, meta } => {
+        ProjectCmd::Add { name, description, backend, frontend, base, meta, worktrunk } => {
             let input = ProjectInput {
                 name,
                 description,
@@ -286,6 +325,7 @@ fn project(cmd: ProjectCmd, app: &App, ctx: &Ctx, me: &str, p: &mut Printer) -> 
                 frontend_path: frontend.map(|f| app.abs_path(&f)),
                 base_branch: base,
                 metadata: meta.iter().map(|m| parse_meta(m)).collect::<Result<_>>()?,
+                worktrunk: parse_worktrunk(&worktrunk)?,
             };
             let created = projects::create(ctx, me, input)?;
             p.emit(&created, |c| format!("Created project {}", c.name))
@@ -301,6 +341,7 @@ fn project(cmd: ProjectCmd, app: &App, ctx: &Ctx, me: &str, p: &mut Printer) -> 
             unset_meta,
             archive,
             restore,
+            worktrunk,
         } => {
             let patch = ProjectPatch {
                 name,
@@ -310,6 +351,7 @@ fn project(cmd: ProjectCmd, app: &App, ctx: &Ctx, me: &str, p: &mut Printer) -> 
                 base_branch: base,
                 set_meta: meta.iter().map(|m| parse_meta(m)).collect::<Result<_>>()?,
                 unset_meta,
+                worktrunk: worktrunk.as_deref().map(parse_worktrunk).transpose()?,
                 archived: if archive {
                     Some(true)
                 } else if restore {
@@ -327,7 +369,8 @@ fn project(cmd: ProjectCmd, app: &App, ctx: &Ctx, me: &str, p: &mut Printer) -> 
         }
         ProjectCmd::Show { project } => {
             let found = app.store.find_project(&project)?;
-            p.emit(&found, render::project)
+            let wt = app.shell.has("wt");
+            p.emit(&found, |f| render::project(f, wt))
         }
     }
 }
@@ -428,10 +471,15 @@ fn task(cmd: TaskCmd, app: &App, ctx: &Ctx, me: &str, p: &mut Printer) -> Result
             let n = tasks::add_note(ctx, me, parse_id(&task)?, NoteKind::Note, &text)?;
             p.emit(&n, |_| "Note added".to_string())
         }
-        TaskCmd::Branch { task, checkout } => {
+        TaskCmd::Branch { task, checkout, worktree } => {
             let id = parse_id(&task)?;
             let stacks = app.store.task(id)?.stack.agent_stacks().to_vec();
-            let reports = review::ensure_branches(ctx, app.git, me, id, &stacks, checkout)?;
+            let mode = match (checkout, worktree) {
+                (_, true) => review::Checkout::Worktree(app.shell),
+                (true, false) => review::Checkout::InPlace,
+                (false, false) => review::Checkout::No,
+            };
+            let reports = review::ensure_branches(ctx, app.git, me, id, &stacks, mode)?;
             p.emit(&reports, |r| render::branches(r))
         }
     }

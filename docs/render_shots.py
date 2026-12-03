@@ -4,17 +4,35 @@
 
     TMS_SHOTS=/tmp/shots cargo test --lib shots -- --ignored
     python3 docs/render_shots.py /tmp/shots docs/screenshots
+
+Needs Pillow, fontTools and JetBrains Mono (the Nerd Font build works too);
+glyphs the main font lacks come from DejaVu or Noto symbol fonts.
 """
 import json
 import sys
 from pathlib import Path
 
+from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont
 
-FONT = "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf"
-FALLBACK = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+def font(*names: str) -> str:
+    """First of the usual install locations that has one of the files."""
+    dirs = ["/usr/share/fonts/truetype/jetbrains-mono", "/usr/share/fonts/TTF", "/usr/share/fonts/truetype/dejavu",
+            "/usr/share/fonts/noto", str(Path.home() / ".local/share/fonts")]
+    for d in dirs:
+        for n in names:
+            if (Path(d) / n).is_file():
+                return str(Path(d) / n)
+    sys.exit(f"none of {names} found in {dirs}")
+
+
+FONT = font("JetBrainsMono-Regular.ttf", "JetBrainsMonoNerdFont-Regular.ttf")
+# Symbol fonts tried in order for glyphs the main font lacks.
+FALLBACKS = [f for f in (font(n) if any((Path(d) / n).is_file() for d in [
+    "/usr/share/fonts/truetype/dejavu", "/usr/share/fonts/TTF", "/usr/share/fonts/noto"]) else None
+    for n in ["DejaVuSansMono.ttf", "NotoSansSymbols2-Regular.ttf", "NotoSansSymbols-Regular.ttf", "NotoSansMono-Regular.ttf"]) if f]
 WIDE = set("☐☑▣⎇✦↗⌕⊘◎◐◑⏸△▲✗‼↩≋◷◈↺▤▥▢▸")
-BOLD = "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Bold.ttf"
+BOLD = font("JetBrainsMono-Bold.ttf", "JetBrainsMonoNerdFont-Bold.ttf")
 SIZE, SCALE = 15, 2
 BG, TEXT = (26, 27, 38), (192, 202, 245)
 CHROME = (22, 22, 30)
@@ -23,7 +41,11 @@ CHROME = (22, 22, 30)
 def render(src: Path, dst: Path) -> None:
     data = json.loads(src.read_text())
     w, h, cells = data["w"], data["h"], data["cells"]
-    fb = ImageFont.truetype(FALLBACK, SIZE * SCALE)
+    main_cmap = TTFont(FONT).getBestCmap()
+    fallbacks = [(TTFont(f).getBestCmap(), ImageFont.truetype(f, SIZE * SCALE)) for f in FALLBACKS]
+
+    def fb_for(s: str):
+        return next((f for cmap, f in fallbacks if all(ord(c) in cmap for c in s)), None)
     regular, bold = ImageFont.truetype(FONT, SIZE * SCALE), ImageFont.truetype(BOLD, SIZE * SCALE)
     cw = round(regular.getlength("M"))
     ch = round(SIZE * SCALE * 1.45)
@@ -46,7 +68,8 @@ def render(src: Path, dst: Path) -> None:
             if c["bg"]:
                 d.rectangle((px, py, px + cw, py + ch), fill=tuple(c["bg"]))
             if c["s"].strip():
-                f = fb if c["s"] in WIDE else (bold if c["b"] else regular)
+                own = all(ord(ch) in main_cmap for ch in c["s"])
+                f = (bold if c["b"] else regular) if own and c["s"] not in WIDE else (fb_for(c["s"]) or regular)
                 d.text((px, py + ch // 2), c["s"], font=f, fill=tuple(c["fg"] or TEXT), anchor="lm")
     img.save(dst)
 

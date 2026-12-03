@@ -42,8 +42,15 @@ pub enum Command {
         /// Sessions to resume (default: every resumable one)
         sessions: Vec<String>,
     },
-    /// Attach your terminal to a running agent
-    Attach { session: String },
+    /// Attach your terminal to a running agent; several open side by side
+    Attach {
+        /// Sessions to attach to; two or more open in one split window
+        #[arg(required_unless_present = "task")]
+        sessions: Vec<String>,
+        /// Every running agent of this task, side by side
+        #[arg(long, conflicts_with = "sessions")]
+        task: Option<String>,
+    },
     /// Stop a running agent (it stays resumable)
     Stop {
         session: String,
@@ -58,6 +65,8 @@ pub enum Command {
     },
     /// List configured session hosts and whether they are installed
     Hosts,
+    /// List the starting prompts new agents can be given
+    Prompts,
     /// Show what a task's branch changes
     Diff {
         task: String,
@@ -139,6 +148,9 @@ pub enum ProjectCmd {
         /// Extra metadata, repeatable
         #[arg(long = "meta", value_name = "KEY=VALUE")]
         meta: Vec<String>,
+        /// Make task worktrees with Worktrunk (`wt`): auto (on when wt is installed), on or off
+        #[arg(long, value_name = "auto|on|off", default_value = "auto")]
+        worktrunk: String,
     },
     /// Change a project
     Edit {
@@ -159,6 +171,9 @@ pub enum ProjectCmd {
         meta: Vec<String>,
         #[arg(long = "unset-meta", value_name = "KEY")]
         unset_meta: Vec<String>,
+        /// Make task worktrees with Worktrunk (`wt`): auto, on or off
+        #[arg(long, value_name = "auto|on|off")]
+        worktrunk: Option<String>,
         #[arg(long, conflicts_with = "restore")]
         archive: bool,
         #[arg(long)]
@@ -273,9 +288,13 @@ pub enum TaskCmd {
     /// Create the task branch in its repositories
     Branch {
         task: String,
-        /// Also check the branch out
+        /// Also check the branch out in the repository itself
         #[arg(long)]
         checkout: bool,
+        /// Give the branch a work tree of its own (Worktrunk or git worktree,
+        /// per the project's setting), as `tms run` does
+        #[arg(long, conflicts_with = "checkout")]
+        worktree: bool,
     },
 }
 
@@ -294,8 +313,8 @@ pub enum CriterionCmd {
 #[derive(Debug, Args)]
 pub struct RunArgs {
     pub task: String,
-    /// Agent to start as role:stack[:model], repeatable (e.g. dev:be:opus)
-    #[arg(short, long = "agent", value_name = "ROLE:STACK[:MODEL]")]
+    /// Agent to start as role:stack[:model][#prompt], repeatable (e.g. dev:be:opus#tests-first)
+    #[arg(short, long = "agent", value_name = "ROLE:STACK[:MODEL][#PROMPT]")]
     pub agents: Vec<String>,
     /// Session host (default: the task's saved host, then agent.default_host)
     #[arg(long)]
@@ -303,6 +322,9 @@ pub struct RunArgs {
     /// Agent runner (default: the task's saved runner, then agent.default_runner)
     #[arg(long)]
     pub runner: Option<String>,
+    /// Starting prompt for agents that do not name one with #prompt (default: agent.default_prompt); `tms prompts` lists them
+    #[arg(long, value_name = "NAME")]
+    pub prompt: Option<String>,
 }
 
 #[derive(Debug, Args)]

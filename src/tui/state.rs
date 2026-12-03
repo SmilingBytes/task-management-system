@@ -3,7 +3,7 @@
 //! loop to carry out, which keeps this module testable without a screen.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use ratatui::crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
@@ -16,8 +16,9 @@ use crate::cli::{render, App};
 use crate::config::icons::{IconSet, Icons};
 use crate::config::theme::Theme;
 use crate::config::State as Remembered;
-use crate::domain::project::parse_meta;
+use crate::domain::project::{parse_meta, parse_worktrunk, worktrunk_label};
 use crate::domain::task::format_id;
+use crate::domain::AgentStatus;
 use crate::domain::{
     AgentSpec, NoteKind, Priority, Project, Session, Stack, Stage, Task, TaskId, TaskType, UsageSummary,
 };
@@ -115,6 +116,30 @@ pub enum FormPurpose {
     Criterion(TaskId),
     Note(TaskId),
     Search,
+    AgentSearch,
+}
+
+/// How the agents view groups its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AgentGroup {
+    #[default]
+    None,
+    Task,
+    Status,
+    Host,
+}
+
+impl AgentGroup {
+    pub const ALL: [AgentGroup; 4] = [AgentGroup::None, AgentGroup::Task, AgentGroup::Status, AgentGroup::Host];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AgentGroup::None => "no grouping",
+            AgentGroup::Task => "task",
+            AgentGroup::Status => "status",
+            AgentGroup::Host => "host",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +153,8 @@ pub enum PickPurpose {
     Sort,
     Filter,
     Icons,
+    AgentFilter,
+    AgentGroup,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,6 +301,13 @@ pub struct Ui<'a> {
     pub list_row: usize,
     pub review_row: usize,
     pub agent_row: usize,
+    /// Agents view: text search, status and task filters, grouping, and the
+    /// sessions marked for a side-by-side attach.
+    pub agent_search: String,
+    pub agent_status: Option<AgentStatus>,
+    pub agent_task: Option<TaskId>,
+    pub agent_group: AgentGroup,
+    pub agent_marks: BTreeSet<String>,
     pub project_row: usize,
     pub detail: Option<Detail>,
     pub dialog: Option<Dialog>,
@@ -327,6 +361,11 @@ impl<'a> Ui<'a> {
             list_row: 0,
             review_row: 0,
             agent_row: 0,
+            agent_search: String::new(),
+            agent_status: None,
+            agent_task: None,
+            agent_group: AgentGroup::None,
+            agent_marks: BTreeSet::new(),
             project_row: 0,
             detail: None,
             dialog: None,
@@ -500,7 +539,7 @@ impl<'a> Ui<'a> {
                 self.toast = None;
             }
         }
-        let due = self.ticks % SYNC_EVERY == 0;
+        let due = self.ticks.is_multiple_of(SYNC_EVERY);
         if due {
             self.sync();
         }
@@ -534,14 +573,51 @@ impl<'a> Ui<'a> {
         self.column_tasks(Stage::Review)
     }
 
-    /// Sessions of the visible tasks: live ones first, then the most recent.
+    /// Sessions of the visible tasks after the agents view's search and
+    /// filters, grouped, then live ones first, then the most recent.
     pub fn agent_rows(&self) -> Vec<&Session> {
         let ctx = self.app.ctx();
         let now = ctx.now();
-        let mut rows: Vec<&Session> =
-            self.data.sessions.iter().filter(|s| self.data.tasks.iter().any(|t| t.id == s.task_id)).collect();
-        rows.sort_by_key(|s| (!s.is_live(now, ctx.lease), std::cmp::Reverse(s.last_seen()), s.id));
+        let q = self.agent_search.to_lowercase();
+        let mut rows: Vec<&Session> = self
+            .data
+            .sessions
+            .iter()
+            .filter(|s| {
+                let Some(task) = self.data.tasks.iter().find(|t| t.id == s.task_id) else { return false };
+                let text = [
+                    &s.name,
+                    &task.key(),
+                    &task.title,
+                    &s.role,
+                    s.host.as_deref().unwrap_or(""),
+                    s.model.as_deref().unwrap_or(""),
+                ];
+                self.agent_status.is_none_or(|st| s.status(now, ctx.lease) == st)
+                    && self.agent_task.is_none_or(|id| s.task_id == id)
+                    && (q.is_empty() || text.iter().any(|t| t.to_lowercase().contains(&q)))
+            })
+            .collect();
+        rows.sort_by_key(|s| {
+            (self.agent_group_key(s), !s.is_live(now, ctx.lease), std::cmp::Reverse(s.last_seen()), s.id)
+        });
         rows
+    }
+
+    /// The label of the group a session falls in; empty without grouping.
+    pub fn agent_group_key(&self, s: &Session) -> String {
+        let ctx = self.app.ctx();
+        match self.agent_group {
+            AgentGroup::None => String::new(),
+            AgentGroup::Task => format_id(s.task_id),
+            AgentGroup::Status => s.status(ctx.now(), ctx.lease).as_str().to_string(),
+            AgentGroup::Host => s.host.clone().unwrap_or_else(|| "-".into()),
+        }
+    }
+
+    /// Whether the agents view shows less than everything.
+    pub fn agent_filtered(&self) -> bool {
+        !self.agent_search.is_empty() || self.agent_status.is_some() || self.agent_task.is_some()
     }
 
     pub fn sessions_of(&self, id: TaskId) -> Vec<&Session> {
@@ -927,6 +1003,31 @@ impl<'a> Ui<'a> {
                     self.project.and_then(|id| self.data.projects.iter().position(|p| p.id == id)).map_or(0, |i| i + 1);
                 self.pick("Project", PickPurpose::Project, items, selected, false);
             }
+            Search if self.in_agents() => {
+                let field = Field::text("q", "Search", &self.agent_search)
+                    .hint("Matches session, task id or title, role, host or model. Empty clears it.");
+                self.form(FormPurpose::AgentSearch, Form::new("Search agents", vec![field]));
+            }
+            Filter if self.in_agents() => {
+                let mut items = vec![PickItem::new("Every agent", "", "all")];
+                items.extend(
+                    AgentStatus::ALL.iter().map(|s| PickItem::new(s.as_str(), "status", format!("s:{}", s.as_str()))),
+                );
+                let mut ids: Vec<TaskId> = self.data.sessions.iter().map(|s| s.task_id).collect();
+                ids.sort_unstable();
+                ids.dedup();
+                for id in ids {
+                    if let Some(t) = self.task(id) {
+                        items.push(PickItem::new(format!("{} {}", t.key(), t.title), "task", format!("t:{id}")));
+                    }
+                }
+                self.pick("Show agents", PickPurpose::AgentFilter, items, 0, false);
+            }
+            Sort if self.in_agents() => {
+                let items = AgentGroup::ALL.iter().map(|g| PickItem::new(g.label(), "", g.label())).collect();
+                let at = AgentGroup::ALL.iter().position(|g| *g == self.agent_group).unwrap_or(0);
+                self.pick("Group agents by", PickPurpose::AgentGroup, items, at, false);
+            }
             Search => {
                 let field = Field::text("q", "Search", &self.search)
                     .hint("Matches title, branch or id. Empty clears the search.");
@@ -991,6 +1092,18 @@ impl<'a> Ui<'a> {
                     );
                 }
             }
+            ToggleCriterion if self.in_agents() => {
+                let (picked, len) = {
+                    let rows = self.agent_rows();
+                    (rows.get(self.agent_row).map(|s| s.name.clone()), rows.len())
+                };
+                if let Some(name) = picked {
+                    if !self.agent_marks.remove(&name) {
+                        self.agent_marks.insert(name);
+                    }
+                    move_by(&mut self.agent_row, len, 1);
+                }
+            }
             ToggleCriterion => self.toggle_criterion(),
             CopyId => {
                 if let Some(t) = self.selected_task() {
@@ -1028,7 +1141,7 @@ impl<'a> Ui<'a> {
             }
             StartAgents => {
                 if let Some(t) = self.selected_task() {
-                    let rows: Vec<(String, String, String)> = t
+                    let rows: Vec<StartRow> = t
                         .stack
                         .agent_stacks()
                         .iter()
@@ -1037,6 +1150,7 @@ impl<'a> Ui<'a> {
                                 self.app.cfg.agent.default_role.clone(),
                                 s.as_str().to_string(),
                                 t.model.clone().unwrap_or_default(),
+                                self.app.cfg.agent.default_prompt.clone(),
                             )
                         })
                         .collect();
@@ -1068,6 +1182,16 @@ impl<'a> Ui<'a> {
                         Err(e) => self.fail(e),
                     }
                 }
+            }
+            Attach if self.in_agents() && !self.agent_marks.is_empty() => {
+                // Marked agents, in the order the view shows them.
+                let names: Vec<String> = self
+                    .agent_rows()
+                    .iter()
+                    .filter(|s| self.agent_marks.contains(&s.name))
+                    .map(|s| s.name.clone())
+                    .collect();
+                return self.attach_many(&names);
             }
             Attach => return self.session_action(PickPurpose::Attach, "Attach to"),
             StopAgent => return self.session_action(PickPurpose::Stop, "Stop"),
@@ -1171,6 +1295,12 @@ impl<'a> Ui<'a> {
         if self.detail.is_some() {
             self.detail = None;
             self.data.detail = None;
+        } else if self.in_agents() && (self.agent_filtered() || !self.agent_marks.is_empty()) {
+            self.agent_search.clear();
+            self.agent_status = None;
+            self.agent_task = None;
+            self.agent_marks.clear();
+            self.say("Agent filters and marks cleared");
         } else if !self.search.is_empty() || self.stack.is_some() || self.show_archived {
             self.search.clear();
             self.stack = None;
@@ -1343,10 +1473,10 @@ impl<'a> Ui<'a> {
             let (id, title) = (d.task, format!("Note on {}", format_id(d.task)));
             self.form(FormPurpose::Note(id), Form::new(&title, vec![field]));
         } else if self.view == View::Projects && self.detail.is_none() {
-            self.form(FormPurpose::NewProject, project_form("New project", None));
+            self.form(FormPurpose::NewProject, project_form("New project", None, self.app.shell.has("wt")));
         } else if self.data.projects.is_empty() {
             self.say("Create a project first");
-            self.form(FormPurpose::NewProject, project_form("New project", None));
+            self.form(FormPurpose::NewProject, project_form("New project", None, self.app.shell.has("wt")));
         } else {
             let project = self
                 .selected_task_id()
@@ -1364,7 +1494,7 @@ impl<'a> Ui<'a> {
             if let Some(p) = self.selected_project().cloned() {
                 self.form(
                     FormPurpose::EditProject(p.name.clone()),
-                    project_form(&format!("Edit {}", p.name), Some(&p)),
+                    project_form(&format!("Edit {}", p.name), Some(&p), self.app.shell.has("wt")),
                 );
             }
         } else if let Some(t) = self.selected_task() {
@@ -1489,7 +1619,7 @@ impl<'a> Ui<'a> {
         task: &Task,
         host: Option<&str>,
         runner: Option<&str>,
-        rows: &[(String, String, String)],
+        rows: &[StartRow],
         focus: usize,
     ) -> Form {
         let cfg = &self.app.cfg;
@@ -1504,6 +1634,7 @@ impl<'a> Ui<'a> {
             })
             .collect();
         let runners: Vec<(String, String)> = cfg.runners.keys().map(|r| (r.clone(), r.clone())).collect();
+        let prompts: Vec<&str> = cfg.prompts.keys().map(String::as_str).collect();
         let host = host.or(task.host.as_deref()).unwrap_or(&cfg.agent.default_host);
         let runner = runner.or(task.runner.as_deref()).unwrap_or(&cfg.agent.default_runner);
         let models = cfg.runners.get(runner).map(|r| r.models.join(", ")).filter(|m| !m.is_empty());
@@ -1517,7 +1648,8 @@ impl<'a> Ui<'a> {
                 .hint("Where the agents run. Saved on the task. h/l changes it"),
             Field::choice("runner", "Agent runner", runners, runner).hint("The agent program. Saved on the task"),
         ];
-        for (i, (role, side, model)) in rows.iter().enumerate() {
+        debug_assert_eq!(fields.len(), START_HEAD);
+        for (i, (role, side, model, prompt)) in rows.iter().enumerate() {
             let n = i + 1;
             fields.push(
                 Field::text(&format!("role.{i}"), &format!("Agent {n} role"), role)
@@ -1528,6 +1660,9 @@ impl<'a> Ui<'a> {
                     .hint("be works in the backend repository, fe in the frontend one"),
             );
             fields.push(Field::text(&format!("model.{i}"), &format!("Agent {n} model"), model).hint(&model_hint));
+            fields.push(Field::pick(&format!("prompt.{i}"), &format!("Agent {n} prompt"), &prompts, prompt).hint(
+                "The first message this agent gets: a template from templates/ or [prompts]. `tms prompts` lists them",
+            ));
         }
         let mut form = Form::new(&format!("Start agents on {}", task.key()), fields);
         form.focus = focus.min(form.fields.len().saturating_sub(1));
@@ -1538,10 +1673,13 @@ impl<'a> Ui<'a> {
         form
     }
 
-    fn start_rows(form: &Form) -> Vec<(String, String, String)> {
+    fn start_rows(form: &Form) -> Vec<StartRow> {
         (0..)
             .take_while(|i| form.fields.iter().any(|f| f.key == format!("role.{i}")))
-            .map(|i| (form.get(&format!("role.{i}")), form.get(&format!("side.{i}")), form.get(&format!("model.{i}"))))
+            .map(|i| {
+                let get = |k: &str| form.get(&format!("{k}.{i}"));
+                (get("role"), get("side"), get("model"), get("prompt"))
+            })
             .collect()
     }
 
@@ -1562,15 +1700,43 @@ impl<'a> Ui<'a> {
             }
             [one] => self.session_chosen(&purpose, &one.clone()),
             many => {
-                let items = many.iter().map(|n| PickItem::new(n, "", n)).collect();
+                let mut items: Vec<PickItem> = many.iter().map(|n| PickItem::new(n, "", n)).collect();
+                if purpose == PickPurpose::Attach {
+                    items.insert(0, PickItem::new(format!("All {} side by side", many.len()), "split", "*"));
+                }
                 self.pick(&format!("{verb} which agent?"), purpose, items, 0, false);
                 None
             }
         }
     }
 
+    fn in_agents(&self) -> bool {
+        self.view == View::Agents && self.detail.is_none()
+    }
+
+    /// Opens several agents side by side in one window of their host.
+    fn attach_many(&mut self, names: &[String]) -> Option<Effect> {
+        let app = self.app;
+        match app.launcher(&app.ctx()).attach_split(names) {
+            Ok(command) => return Some(Effect::Attach(command)),
+            Err(e) => self.fail(e),
+        }
+        None
+    }
+
     fn session_chosen(&mut self, purpose: &PickPurpose, name: &str) -> Option<Effect> {
         let app = self.app;
+        if *purpose == PickPurpose::Attach && name == "*" {
+            let ctx = app.ctx();
+            let id = self.selected_task_id()?;
+            let names: Vec<String> = self
+                .sessions_of(id)
+                .iter()
+                .filter(|s| s.is_live(ctx.now(), ctx.lease))
+                .map(|s| s.name.clone())
+                .collect();
+            return self.attach_many(&names);
+        }
         if *purpose == PickPurpose::Attach {
             match app.launcher(&app.ctx()).attach_command(name) {
                 Ok(command) => return Some(Effect::Attach(command)),
@@ -1673,17 +1839,25 @@ impl<'a> Ui<'a> {
         let focus = match (key.code, key.ctrl) {
             (KeyCode::Char('a'), true) => {
                 let side = task.stack.agent_stacks()[rows.len() % task.stack.agent_stacks().len()].as_str().to_string();
-                rows.push((self.app.cfg.agent.default_role.clone(), side, task.model.clone().unwrap_or_default()));
-                2 + (rows.len() - 1) * 3
+                // A new row starts with the prompt of the row above it.
+                let prompt = rows.last().map_or_else(|| self.app.cfg.agent.default_prompt.clone(), |r| r.3.clone());
+                rows.push((
+                    self.app.cfg.agent.default_role.clone(),
+                    side,
+                    task.model.clone().unwrap_or_default(),
+                    prompt,
+                ));
+                START_HEAD + (rows.len() - 1) * START_ROW
             }
             (KeyCode::Char('x'), true) if rows.len() > 1 => {
                 let at = focused.unwrap_or(rows.len() - 1);
                 rows.remove(at);
-                2 + at.min(rows.len() - 1) * 3
+                START_HEAD + at.min(rows.len() - 1) * START_ROW
             }
             _ => return None,
         };
-        Some(self.start_form(task, Some(&form.get("host")), Some(&form.get("runner")), &rows, focus))
+        let (host, runner) = (form.get("host"), form.get("runner"));
+        Some(self.start_form(task, Some(&host), Some(&runner), &rows, focus))
     }
 
     /// The text that came back from `$EDITOR` goes into the focused field.
@@ -1703,6 +1877,11 @@ impl<'a> Ui<'a> {
             FormPurpose::Search => {
                 self.search = form.get("q").trim().to_string();
                 self.reload();
+                return Ok(());
+            }
+            FormPurpose::AgentSearch => {
+                self.agent_search = form.get("q").trim().to_string();
+                self.agent_row = 0;
                 return Ok(());
             }
             FormPurpose::NewTask | FormPurpose::FollowUp(_) => {
@@ -1764,6 +1943,7 @@ impl<'a> Ui<'a> {
                     frontend_path: form.opt("frontend").map(|p| app.abs_path(&p)),
                     base_branch: form.opt("base"),
                     metadata: parse_meta_list(&form.get("meta"))?,
+                    worktrunk: parse_worktrunk(&form.get("worktrunk"))?,
                 };
                 let p = projects::create(&ctx, &me, input)?;
                 format!("Created project {}", p.name)
@@ -1781,6 +1961,7 @@ impl<'a> Ui<'a> {
                     base_branch: form.opt("base"),
                     set_meta,
                     unset_meta,
+                    worktrunk: Some(parse_worktrunk(&form.get("worktrunk"))?),
                     archived: None,
                 };
                 let p = projects::edit(&ctx, &me, name, patch)?;
@@ -1789,12 +1970,19 @@ impl<'a> Ui<'a> {
             FormPurpose::Start(id) => {
                 let agents = Ui::start_rows(form)
                     .into_iter()
-                    .map(|(role, side, model)| {
+                    .map(|(role, side, model, prompt)| {
                         let model = Some(model.trim().to_string()).filter(|m| !m.is_empty());
-                        Ok(AgentSpec { role: role.trim().to_string(), stack: side.parse()?, model })
+                        let prompt = Some(prompt).filter(|p| !p.is_empty());
+                        Ok(AgentSpec { role: role.trim().to_string(), stack: side.parse()?, model, prompt })
                     })
                     .collect::<Result<Vec<_>>>()?;
-                let request = StartRequest { task: *id, agents, host: form.opt("host"), runner: form.opt("runner") };
+                let request = StartRequest {
+                    task: *id,
+                    agents,
+                    host: form.opt("host"),
+                    runner: form.opt("runner"),
+                    prompt: None,
+                };
                 let started = app.launcher(&ctx).start(&me, request)?;
                 format!("Started {}", started.iter().map(|l| l.session.name.as_str()).collect::<Vec<_>>().join(", "))
             }
@@ -1855,6 +2043,18 @@ impl<'a> Ui<'a> {
                 }
                 self.reload();
             }
+            PickPurpose::AgentFilter => {
+                match value.split_once(':') {
+                    Some(("s", s)) => self.agent_status = s.parse().ok(),
+                    Some(("t", id)) => self.agent_task = id.parse().ok(),
+                    _ => (self.agent_status, self.agent_task) = (None, None),
+                }
+                self.agent_row = 0;
+            }
+            PickPurpose::AgentGroup => {
+                self.agent_group = AgentGroup::ALL.iter().copied().find(|g| g.label() == value).unwrap_or_default();
+                self.agent_row = 0;
+            }
             PickPurpose::Icons => {
                 if let Some(set) = IconSet::parse(value) {
                     self.icons = Icons::new(set, &app.cfg.icons).unwrap_or_else(|_| Icons::ascii());
@@ -1896,7 +2096,14 @@ impl<'a> Ui<'a> {
     }
 }
 
-fn project_form(title: &str, p: Option<&Project>) -> Form {
+/// Fields before the agent rows in the start dialog: host, runner.
+const START_HEAD: usize = 2;
+/// Fields per agent row: role, side, model, prompt.
+const START_ROW: usize = 4;
+/// One agent row of the start dialog: role, side, model, prompt.
+type StartRow = (String, String, String, String);
+
+fn project_form(title: &str, p: Option<&Project>, wt_installed: bool) -> Form {
     let meta = p
         .map(|p| p.metadata.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", "))
         .unwrap_or_default();
@@ -1912,6 +2119,16 @@ fn project_form(title: &str, p: Option<&Project>) -> Form {
             Field::text("base", "Base branch", p.map_or("", |p| &p.base_branch))
                 .hint("Task branches start from and merge into this one. Empty: main"),
             Field::text("meta", "Metadata", &meta).hint("key=value pairs separated by commas"),
+            Field::choice(
+                "worktrunk",
+                "Worktrunk",
+                ["auto", "on", "off"].iter().map(|v| (v.to_string(), v.to_string())).collect(),
+                worktrunk_label(p.and_then(|p| p.worktrunk)),
+            )
+            .hint(&format!(
+                "Task worktrees: on uses `wt switch` (runs its hooks), off uses git worktree. auto is on when wt is installed ({})",
+                if wt_installed { "it is" } else { "it is not" }
+            )),
         ],
     )
 }

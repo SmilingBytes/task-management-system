@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration, Utc};
+use serde::Serialize;
 use unicode_width::UnicodeWidthStr;
 
 use crate::config::{icons, Config};
@@ -91,13 +92,21 @@ pub fn projects(list: &[Project]) -> String {
     table(&["PROJECT", "BACKEND", "FRONTEND", "BASE", ""], &rows)
 }
 
-pub fn project(p: &Project) -> String {
+/// `wt_installed` explains what an `auto` Worktrunk setting comes to.
+pub fn project(p: &Project, wt_installed: bool) -> String {
+    let worktrunk = match p.worktrunk {
+        Some(true) => "on".to_string(),
+        Some(false) => "off (git worktree)".to_string(),
+        None if wt_installed => "auto: on (wt is installed)".to_string(),
+        None => "auto: off, using git worktree (wt is not installed)".to_string(),
+    };
     let mut out = vec![
         format!("{}{}", p.name, if p.archived { "  (archived)" } else { "" }),
         format!("  description  {}", dash(&p.description)),
         format!("  backend      {}", dash(p.backend_path.as_deref().unwrap_or(""))),
         format!("  frontend     {}", dash(p.frontend_path.as_deref().unwrap_or(""))),
         format!("  base branch  {}", p.base_branch),
+        format!("  worktrunk    {worktrunk}"),
     ];
     for (k, v) in &p.metadata {
         out.push(format!("  {k} = {v}"));
@@ -208,6 +217,31 @@ pub fn hosts(list: &[HostStatus], cfg: &Config) -> String {
         })
         .collect();
     table(&["HOST", "STATUS", "NOTES"], &rows)
+}
+
+/// A starting prompt, for `tms prompts`.
+#[derive(Debug, Clone, Serialize)]
+pub struct PromptInfo {
+    pub name: String,
+    pub default: bool,
+    pub text: String,
+}
+
+pub fn prompts(list: &[PromptInfo]) -> String {
+    if list.is_empty() {
+        return "No starting prompts are configured. Add one under [prompts] in your config.".to_string();
+    }
+    let mut out = Vec::new();
+    for p in list {
+        out.push(format!("{}{}", p.name, if p.default { "  (default)" } else { "" }));
+        out.push(indent(p.text.trim()));
+        out.push(String::new());
+    }
+    out.push("Pick one with: tms run <task> --prompt <name>".to_string());
+    out.join(
+        "
+",
+    )
 }
 
 pub fn diffs(list: &[RepoDiff]) -> String {
@@ -357,7 +391,8 @@ pub fn branches(list: &[BranchReport]) -> String {
                 (false, true) => "checked out",
                 (false, false) => "already exists",
             };
-            format!("{} · {} · {} {what}", b.stack.as_str(), b.repo, b.branch)
+            let at = b.worktree.as_deref().filter(|w| *w != b.repo).map(|w| format!(" in {w}")).unwrap_or_default();
+            format!("{} · {} · {} {what}{at}", b.stack.as_str(), b.repo, b.branch)
         })
         .collect::<Vec<_>>()
         .join("\n")

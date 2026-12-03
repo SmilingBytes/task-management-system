@@ -16,6 +16,7 @@ require_evidence = true # agents must attach evidence before submitting
 default_role = "dev"
 default_host = "tmux"   # tmux | herdr | tuios | rex, or one you define below
 default_runner = "claude"
+default_prompt = "default" # entry of [prompts] new agents start with
 
 # Key bindings replace the defaults of that action. `tms config --keys` lists
 # every action. Sequences are written with spaces.
@@ -51,6 +52,16 @@ selection = "#33467c"
 # bin = "codex"
 # start = "codex [--model {model}] {prompt}"
 # install_hint = "npm install -g @openai/codex"
+
+# Another starting prompt: the first message a new agent gets. Longer ones
+# read better as ~/.config/tms/templates/<name>.md files. Pick it with
+# `tms run --prompt <name>` or in the start dialog; `tms prompts` lists them.
+# {session} {task} {title} {project} {branch} {base} {brief} {workdir} {role}
+# and {stack} are filled in as is.
+# [prompts]
+# small-steps = """
+# You are {session} on {task} ({title}) in {workdir}. Read {brief}, run
+# `tms agent claim {task}`, and commit after every passing test."""
 
 # Prices in US dollars per million tokens. A key ending in * matches every
 # model id starting with it; the longest match wins.

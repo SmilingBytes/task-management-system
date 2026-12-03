@@ -20,6 +20,9 @@ pub struct Project {
     pub base_branch: String,
     /// Free-form key/value pairs (team, tracker URL, deploy target, …).
     pub metadata: BTreeMap<String, String>,
+    /// Create task worktrees with Worktrunk (`wt`). `None` means auto: on
+    /// when `wt` is installed.
+    pub worktrunk: Option<bool>,
     pub archived: bool,
     pub created_at: DateTime<Utc>,
 }
@@ -37,6 +40,25 @@ impl Project {
                 self.name, self.name
             ))
         })
+    }
+}
+
+/// Parses a Worktrunk setting: `auto`, `on` or `off`.
+pub fn parse_worktrunk(text: &str) -> Result<Option<bool>> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "auto" | "" => Ok(None),
+        "on" | "true" | "yes" => Ok(Some(true)),
+        "off" | "false" | "no" => Ok(Some(false)),
+        other => Err(Error::Invalid(format!("worktrunk setting '{other}' must be auto, on or off"))),
+    }
+}
+
+/// The label `parse_worktrunk` reads back.
+pub fn worktrunk_label(setting: Option<bool>) -> &'static str {
+    match setting {
+        None => "auto",
+        Some(true) => "on",
+        Some(false) => "off",
     }
 }
 
@@ -77,6 +99,7 @@ mod tests {
             frontend_path: None,
             base_branch: "main".into(),
             metadata: BTreeMap::new(),
+            worktrunk: None,
             archived: false,
             created_at: DateTime::UNIX_EPOCH,
         }
@@ -99,6 +122,15 @@ mod tests {
         for bad in ["", "my shop", "a/b", "123", &"x".repeat(49)] {
             assert!(check_project_name(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn worktrunk_settings_round_trip() {
+        for s in [None, Some(true), Some(false)] {
+            assert_eq!(parse_worktrunk(worktrunk_label(s)).unwrap(), s);
+        }
+        assert_eq!(parse_worktrunk(" ON ").unwrap(), Some(true));
+        assert_eq!(parse_worktrunk("maybe").unwrap_err().exit_code(), 2);
     }
 
     #[test]

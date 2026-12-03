@@ -18,6 +18,8 @@ pub struct ProjectInput {
     /// Defaults to `main`.
     pub base_branch: Option<String>,
     pub metadata: Vec<(String, String)>,
+    /// `None`: auto (on when `wt` is installed).
+    pub worktrunk: Option<bool>,
 }
 
 /// Changes to an existing project. `None` leaves a field alone; for the
@@ -31,6 +33,8 @@ pub struct ProjectPatch {
     pub base_branch: Option<String>,
     pub set_meta: Vec<(String, String)>,
     pub unset_meta: Vec<String>,
+    /// `Some(None)` switches back to auto.
+    pub worktrunk: Option<Option<bool>>,
     pub archived: Option<bool>,
 }
 
@@ -45,6 +49,7 @@ pub fn create(ctx: &Ctx, actor: &str, input: ProjectInput) -> Result<Project> {
         frontend_path: non_empty(input.frontend_path),
         base_branch,
         metadata: BTreeMap::from_iter(input.metadata),
+        worktrunk: input.worktrunk,
         archived: false,
         created_at: ctx.now(),
     };
@@ -81,6 +86,9 @@ pub fn edit(ctx: &Ctx, actor: &str, key: &str, patch: ProjectPatch) -> Result<Pr
             }
         }
         p.metadata.extend(patch.set_meta);
+        if let Some(w) = patch.worktrunk {
+            p.worktrunk = w;
+        }
         if let Some(a) = patch.archived {
             p.archived = a;
         }
@@ -105,6 +113,7 @@ fn describe_changes(a: &Project, b: &Project) -> String {
     field("frontend path", a.frontend_path != b.frontend_path);
     field("base branch", a.base_branch != b.base_branch);
     field("metadata", a.metadata != b.metadata);
+    field("worktrunk", a.worktrunk != b.worktrunk);
     field(if b.archived { "archived" } else { "restored" }, a.archived != b.archived);
     format!("{}: {}", parts[0], parts[1..].join(", "))
 }
@@ -127,6 +136,7 @@ mod tests {
                 frontend_path: Some("  ".into()),
                 base_branch: None,
                 metadata: vec![("team".into(), "core".into())],
+                worktrunk: None,
             },
         )
         .unwrap();
@@ -164,6 +174,7 @@ mod tests {
                 frontend_path: Some(String::new()),
                 base_branch: Some("develop".into()),
                 set_meta: vec![("tracker".into(), "https://t".into())],
+                worktrunk: Some(Some(false)),
                 ..Default::default()
             },
         )
@@ -173,9 +184,10 @@ mod tests {
         assert_eq!(p.backend_path.as_deref(), Some("/srv/shop-api"));
         assert_eq!(p.base_branch, "develop");
         assert_eq!(p.metadata["tracker"], "https://t");
+        assert_eq!(p.worktrunk, Some(false));
         let ev = &w.store.recent_events(1).unwrap()[0];
         assert_eq!(ev.kind, "project.edited");
-        assert_eq!(ev.detail, "shop: description, frontend path, base branch, metadata");
+        assert_eq!(ev.detail, "shop: description, frontend path, base branch, metadata, worktrunk");
 
         let p = edit(
             &w.ctx(),

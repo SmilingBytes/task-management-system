@@ -53,7 +53,7 @@ fn short_model(model: &str) -> String {
 }
 
 fn is_agent_cell(key: &str) -> bool {
-    key.starts_with("role.") || key.starts_with("side.") || key.starts_with("model.")
+    ["role.", "side.", "model.", "prompt."].iter().any(|p| key.starts_with(p))
 }
 
 /// A rectangle of at most `w` × `h` in the middle of `area`.
@@ -414,10 +414,12 @@ impl Painter<'_, '_> {
             ],
             View::Agents => &[
                 (Attach, "attach"),
-                (Resume, "resume"),
+                (ToggleCriterion, "mark"),
+                (Search, "search"),
+                (Filter, "filter"),
+                (Sort, "group"),
                 (StopAgent, "stop"),
                 (Open, "open task"),
-                (FollowLog, "follow log"),
                 (Help, "help"),
             ],
             View::Projects => {
@@ -1077,6 +1079,9 @@ impl Painter<'_, '_> {
         let ui = self.ui;
         let t = &ui.theme;
         let sessions = ui.agent_rows();
+        if sessions.is_empty() && ui.agent_filtered() {
+            return self.empty(f, area, "No agent matches the search or filter.\nPress esc to clear them.");
+        }
         if sessions.is_empty() {
             let key = ui.keymap.hint(Action::StartAgents);
             return self.empty(
@@ -1085,9 +1090,21 @@ impl Painter<'_, '_> {
                 &format!("No agents have worked here yet.\nSelect a task on the board and press {key} to start some."),
             );
         }
+        let grouped = ui.agent_group != super::state::AgentGroup::None;
+        let marking = !ui.agent_marks.is_empty();
+        let mut last_group = None;
         let rows = sessions
             .iter()
             .map(|s| {
+                // A group's label shows on its first row only.
+                let key = ui.agent_group_key(s);
+                let group = if last_group.as_ref() == Some(&key) { String::new() } else { key.clone() };
+                last_group = Some(key);
+                let mark = match (marking, ui.agent_marks.contains(&s.name)) {
+                    (false, _) => String::new(),
+                    (true, true) => "● ".to_string(),
+                    (true, false) => "  ".to_string(),
+                };
                 let status = self.status(s);
                 let color = self.status_color(status);
                 let mut tokens = TokenCounts::default();
@@ -1110,8 +1127,17 @@ impl Painter<'_, '_> {
                 } else {
                     format!("ended {}", ago(self.now, s.last_seen()))
                 };
-                Row::new(vec![
-                    Cell::from(Span::styled(s.name.clone(), Style::new().fg(t.text))),
+                let mut cells = vec![Cell::from(Line::from(vec![
+                    Span::styled(mark, Style::new().fg(t.accent)),
+                    Span::styled(s.name.clone(), Style::new().fg(t.text)),
+                ]))];
+                if grouped {
+                    cells.insert(
+                        0,
+                        Cell::from(Span::styled(group, Style::new().fg(t.accent).add_modifier(Modifier::BOLD))),
+                    );
+                }
+                cells.extend([
                     Cell::from(Span::styled(format_id(s.task_id), Style::new().fg(t.text))),
                     Cell::from(Span::styled(
                         s.model.as_deref().map(short_model).unwrap_or_else(|| "-".into()),
@@ -1136,12 +1162,15 @@ impl Painter<'_, '_> {
                         Style::new().fg(t.muted),
                     )),
                     Cell::from(Span::styled(s.note.clone().unwrap_or_default(), Style::new().fg(t.muted))),
-                ])
+                ]);
+                Row::new(cells)
             })
             .collect();
         use Constraint::{Length, Min};
-        let name = sessions.iter().map(|s| s.name.width()).max().unwrap_or(10).clamp(10, 40) as u16;
-        let widths = [
+        let name = sessions.iter().map(|s| s.name.width()).max().unwrap_or(10).clamp(10, 40) as u16
+            + if marking { 2 } else { 0 };
+        let group_width = sessions.iter().map(|s| ui.agent_group_key(s).width()).max().unwrap_or(0).max(5) as u16;
+        let mut widths = vec![
             Length(name),
             Length(5),
             Length(7),
@@ -1153,15 +1182,30 @@ impl Painter<'_, '_> {
             Length(7),
             Min(0),
         ];
-        self.table(
-            f,
-            area,
-            &format!("Sessions · {}", sessions.len()),
-            &["SESSION", "TASK", "MODEL", "HOST", "STATE", "PROGRESS", "HEARTBEAT", "TOKENS", "COST", "LAST NOTE"],
-            &widths,
-            rows,
-            ui.agent_row,
-        );
+        let mut header =
+            vec!["SESSION", "TASK", "MODEL", "HOST", "STATE", "PROGRESS", "HEARTBEAT", "TOKENS", "COST", "LAST NOTE"];
+        let group_title = ui.agent_group.label().to_uppercase();
+        if grouped {
+            widths.insert(0, Length(group_width.max(group_title.width() as u16)));
+            header.insert(0, &group_title);
+        }
+        let mut title = format!("Sessions · {}", sessions.len());
+        if grouped {
+            title.push_str(&format!(" · by {}", ui.agent_group.label()));
+        }
+        if let Some(s) = ui.agent_status {
+            title.push_str(&format!(" · {}", s.as_str()));
+        }
+        if let Some(id) = ui.agent_task {
+            title.push_str(&format!(" · {}", format_id(id)));
+        }
+        if !ui.agent_search.is_empty() {
+            title.push_str(&format!(" · “{}”", ui.agent_search));
+        }
+        if marking {
+            title.push_str(&format!(" · {} marked", ui.agent_marks.len()));
+        }
+        self.table(f, area, &title, &header, &widths, rows, ui.agent_row);
     }
 
     fn projects(&self, f: &mut Frame, area: Rect) {
@@ -1809,18 +1853,20 @@ impl Painter<'_, '_> {
         // Agents as one table: role, side, model and the session name that follows.
         if table {
             y += 1;
-            let cols = [4u16, 14, 8, 16];
+            let cols = [4u16, 12, 8, 14, 16];
             let head = Line::from(Span::styled(
                 format!(
-                    " {:<c0$}{:<c1$}{:<c2$}{:<c3$}SESSION NAME",
+                    " {:<c0$}{:<c1$}{:<c2$}{:<c3$}{:<c4$}SESSION NAME",
                     "#",
                     "ROLE",
                     "SIDE",
                     "MODEL",
+                    "PROMPT",
                     c0 = cols[0] as usize,
                     c1 = cols[1] as usize,
                     c2 = cols[2] as usize,
-                    c3 = cols[3] as usize
+                    c3 = cols[3] as usize,
+                    c4 = cols[4] as usize
                 ),
                 Style::new().fg(t.faint).add_modifier(Modifier::BOLD),
             ));
@@ -1836,7 +1882,7 @@ impl Painter<'_, '_> {
                     Rect { x, width: cols[0], ..row_rect(ry) },
                 );
                 x += cols[0];
-                for (k, key) in ["role", "side", "model"].iter().enumerate() {
+                for (k, key) in ["role", "side", "model", "prompt"].iter().enumerate() {
                     let id = format!("{key}.{n}");
                     let Some(index) = form.fields.iter().position(|x| x.key == id) else { continue };
                     let field = &form.fields[index];
