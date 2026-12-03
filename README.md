@@ -30,10 +30,13 @@ from one keyboard-driven TUI or a scriptable CLI.
 | **Tasks** | Goal, constraints, criteria, definition of done, type, priority, stack, progress, notes, logs and evidence. Duplicate a task or create a linked follow-up. |
 | **Kanban board** | Backlog → Ready → In progress → Review → Done, plus blocked and archived. |
 | **Agents** | Claim a task, work in a git worktree, report progress and evidence, then submit for review. |
-| **Review** | Criteria, verification and the diff side by side. Approval can merge the branch locally. |
+| **Review** | Criteria, verification and the diff side by side. A task reaches Review only with every criterion met. Approval can merge the branch locally. |
 | **Audit trail** | Every change by a person or an agent is recorded. |
 | **Cost tracking** | Tokens and estimated cost per task, with cached tokens priced separately. |
 | **Terminal UI** | Keyboard and mouse, Markdown rendering, five themes, rebindable keys. |
+| **Configuration** | A Configuration view groups every setting by category (ui, time, agent, hosts, runners, keys, icons, prompts, pricing) and saves changes checked, with your comments kept. |
+| **Date and time** | Your date format, 12- or 24-hour clock and IANA timezone on every screen, daylight saving included. |
+| **Agent teamwork** | Prompts can name the other agents on the task as `@session-name`, and each agent can get its own extra prompt when started or resumed. |
 | **CLI** | Every action is scriptable, with `--json` output and stable exit codes. |
 
 ## Installation
@@ -80,13 +83,13 @@ cp -r skills/tms ~/.claude/skills/tms
 1. **Add a project:**
 
    ```sh
-   tms project add shop --backend ~/src/shop-api --frontend ~/src/shop-web
+   tms project add plexor --backend ~/src/plexor-api --frontend ~/src/plexor-web
    ```
 
 2. **Create a ready task:**
 
    ```sh
-   tms task add "Coupon codes" -p shop --stack full-stack --ready \
+   tms task add "Coupon codes" -p plexor --stack full-stack --ready \
        --goal "Customers can redeem a coupon at checkout" \
        -c "A valid code reduces the total"
    ```
@@ -142,6 +145,10 @@ Run `tms` to open the board.
 | List | Project settings |
 |---|---|
 | ![Task list](docs/screenshots/list.png) | ![Project settings](docs/screenshots/project.png) |
+
+| Configuration |
+|---|
+| ![Configuration view, grouped by category](docs/screenshots/config.png) |
 
 ### Keys
 
@@ -199,6 +206,8 @@ tms config [--default | --keys | --icons] | get <key> | set <key> <value>
 - Role, side, model and starting prompt are chosen per agent: `-a dev:be:opus#tests-first`.
 - Full-stack tasks use the same branch in both repositories, with one or more agents per side.
 - Evidence is run by TMS itself (`tms agent evidence --run "cargo test"`). A failing check blocks submit.
+- **Review needs every acceptance criterion met.** The last agent's submit (and a person's move to Review) is refused while a criterion is open; agents tick them with `tms agent criterion <n>`.
+- **Extra prompt per agent:** the start dialog has an **EXTRA PROMPT** column, and resuming (`R`) asks for one per agent. It is added after the agent's prompt and may use the placeholders below.
 - An agent that stays silent for 15 minutes is marked stale and can be resumed or taken over.
 
 **Watching several agents at once:**
@@ -209,7 +218,7 @@ tms config [--default | --keys | --icons] | get <key> | set <key> <value>
 
 ### Worktrees
 
-- **One worktree per task branch** per repository, next to it, for example `~/src/shop-api.feat-t-1-coupon-codes`.
+- **One worktree per task branch** per repository, next to it, for example `~/src/plexor-api.feat-t-1-coupon-codes`.
 - **The repository itself** stays on its own branch.
 - **Agents on the same side** share the worktree.
 
@@ -251,6 +260,12 @@ Read {brief}, run `tms agent claim {task}`, keep commits small and explain each 
 ```
 
 - **Placeholders:** `{session}`, `{task}`, `{title}`, `{project}`, `{branch}`, `{base}`, `{brief}`, `{workdir}`, `{role}`, `{stack}`. Other braces (JSON, code) are left alone; a misspelt placeholder is a config error.
+- **Other agents, for collaboration:** `{agents}` lists every agent on the task as `@session-name`, comma separated; agents started together all see each other. `{@<role>-<be|fe>}` names one agent: `{@dev-fe}` becomes `@dev@feat/t-1-coupon-codes-fe`, `{@qa-be-2}` the second qa agent on the backend.
+
+```markdown
+You are {session}. The team on {task}: {agents}.
+Agree the API shape with {@dev-fe} before you write the endpoint.
+```
 - **Inline prompts:** short ones can go in the config as `[prompts] name = "..."`.
 - **Resumed agents** that keep their conversation get a fixed "carry on" prompt instead.
 
@@ -274,8 +289,9 @@ Read {brief}, run `tms agent claim {task}`, keep commits small and explain each 
 - **Defaults:** `tms config --default` prints every setting with comments.
 - **Merged result:** `tms config` prints what TMS actually uses.
 - **Full example:** [`config.example.toml`](config.example.toml).
-- **In the TUI:** press `6` for the Configuration view. `enter` edits a setting, a starting prompt template or the whole file (`ctrl-e` opens `$EDITOR`); `n` adds a template. Changes are checked before they are saved and apply at once.
-- **From the shell:** `tms config set time.timezone Europe/Berlin`, `tms config get time.timezone`. Templates: `tms config set prompts.<name> "..."`.
+- **In the TUI:** press `6` for the Configuration view, grouped by category: ui, time, agent, hosts, runners, keys, icons, prompts and pricing. `h`/`l` jump between categories, `enter` edits a setting, a template or the whole file (`ctrl-e` opens `$EDITOR`), `n` adds a template. Changes are checked before they are saved and apply at once. Theme colours are edited in the file.
+- **From the shell:** `tms config set time.timezone Europe/Berlin`, `tms config get keys.quit`, `tms config set pricing."my-model".input 3`. Lists are comma separated (`tms config set keys.quit "ctrl-c, Z Z"`). Templates: `tms config set prompts.<name> "..."`.
+- **Back to the default:** set a value to nothing (`tms config set keys.quit ""`).
 - **Edits keep your file's comments and layout.** A value that does not validate is refused and nothing is written.
 - **A broken file:** commands stop with the reason (exit 2); the TUI opens on the defaults and says why, so you can fix it there. `tms config set` works on a broken file too.
 

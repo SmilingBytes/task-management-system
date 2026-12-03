@@ -154,11 +154,10 @@ impl<'a> Launcher<'a> {
         let resume = start_prompt.is_none();
         let brief_file = self.write_brief(task, &session.name)?;
         let key = task.key();
+        let project = self.ctx.store.project(task.project_id)?;
+        let known = self.prompt_vars(task, &project, session, &brief_file);
         let mut prompt = match start_prompt {
-            Some(template) => {
-                let project = self.ctx.store.project(task.project_id)?;
-                fill_text(template, &self.prompt_vars(task, &project, session, &brief_file))?
-            }
+            Some(template) => fill_text(template, &known)?,
             None => format!(
                 "You are resuming work on task {key} as agent {name}. Run `tms brief {key}` to see the current state and any review feedback, run `tms agent claim {key}` to take the task again, then continue. Report progress with the tms CLI as described in the brief.",
                 name = session.name
@@ -170,7 +169,7 @@ impl<'a> Launcher<'a> {
             ));
         }
         if !extra.trim().is_empty() {
-            prompt.push_str(&format!("\n\n{}", extra.trim()));
+            prompt.push_str(&format!("\n\n{}", fill_text(extra, &known)?));
         }
         let vars = BTreeMap::from([
             ("model", session.model.clone().unwrap_or_default()),
@@ -1024,7 +1023,8 @@ pub(crate) mod tests {
         let mut f = fixture(&["tmux", "claude"]);
         f.cfg.prompts.insert("team".into(), "I am {session}. Team: {agents}. Ask {@dev-fe} about the UI.".into());
         let t = f.task(Stack::FullStack);
-        let agents = vec![AgentSpec::parse("dev:be").unwrap(), AgentSpec::parse("dev:fe").unwrap()];
+        let mut agents = vec![AgentSpec::parse("dev:be").unwrap(), AgentSpec::parse("dev:fe").unwrap()];
+        agents[1].extra = Some("Show {@dev-be} the UI first.".into());
         f.with(|l| l.start(ME, StartRequest { task: t.id, agents, prompt: Some("team".into()), ..Default::default() }))
             .unwrap();
         let lines: Vec<String> = f.shell.lines().into_iter().filter(|l| l.contains("new-session")).collect();
@@ -1035,6 +1035,10 @@ pub(crate) mod tests {
             assert!(line.contains(&format!("Team: @{be}, @{fe}.")), "{line}");
             assert!(line.contains(&format!("Ask @{fe} about the UI.")), "{line}");
         }
+        assert!(
+            !lines[0].contains("UI first") && lines[1].contains(&format!("Show @{be} the UI first.")),
+            "{lines:#?}"
+        );
     }
 
     #[test]

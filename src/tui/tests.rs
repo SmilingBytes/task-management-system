@@ -1641,18 +1641,21 @@ fn shots() {
     }
     // Readable paths instead of temp dirs: the repositories are copied to a
     // directory literally named `~` in a stage dir that becomes the working
-    // directory, so `~/src/shop-api` still resolves for git. Only this
+    // directory, so `~/src/plexor-api` still resolves for git. Only this
     // ignored test changes the process cwd.
     let stage = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(stage.path().join("~/src")).unwrap();
-    for (from, to) in [(fx.be.path(), "~/src/shop-api"), (fx.fe.path(), "~/src/shop-web")] {
+    for (from, to) in [(fx.be.path(), "~/src/plexor-api"), (fx.fe.path(), "~/src/plexor-web")] {
         let ok = std::process::Command::new("cp").arg("-a").arg(from).arg(stage.path().join(to)).status().unwrap();
         assert!(ok.success());
     }
     std::env::set_current_dir(stage.path()).unwrap();
+    // The screenshots show a project named plexor.
     let paths = crate::services::projects::ProjectPatch {
-        backend_path: Some("~/src/shop-api".into()),
-        frontend_path: Some("~/src/shop-web".into()),
+        name: Some("plexor".into()),
+        description: Some("Storefront and checkout".into()),
+        backend_path: Some("~/src/plexor-api".into()),
+        frontend_path: Some("~/src/plexor-web".into()),
         ..Default::default()
     };
     crate::services::projects::edit(&ctx, ME, "shop", paths).unwrap();
@@ -1688,7 +1691,9 @@ fn shots() {
     press(&mut ui, "esc 4 S j enter G k space space");
     dump(&ui, "agents");
     press(&mut ui, "esc S enter");
-    press(&mut ui, "1 h h h h l s tab tab tab tab tab l");
+    press(&mut ui, "1 h h h h l s tab tab tab tab tab l tab");
+    type_text(&mut ui, "Agree the API with {@dev-fe} first");
+    ui.toast = None;
     dump(&ui, "start");
     press(&mut ui, "esc 3");
     dump(&ui, "review");
@@ -1696,6 +1701,9 @@ fn shots() {
     dump(&ui, "list");
     press(&mut ui, "5 j e");
     dump(&ui, "project");
+    press(&mut ui, "esc 6");
+    ui.toast = None;
+    dump(&ui, "config");
 }
 
 #[test]
