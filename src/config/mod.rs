@@ -43,50 +43,12 @@ pub struct AgentConfig {
     pub lease_secs: i64,
     pub require_evidence: bool,
     pub default_role: String,
-    pub default_host: String,
     pub default_runner: String,
     /// Name of the entry in `[prompts]` a new agent starts with.
     pub default_prompt: String,
 }
 
-/// A terminal multiplexer (or similar) that keeps agent sessions alive.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HostConfig {
-    /// Executable looked up on `PATH` to decide whether the host is installed.
-    pub bin: String,
-    pub start: String,
-    pub attach: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alive: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stop: Option<String>,
-    /// Starts a view session ({session}) whose first pane runs {command};
-    /// with `split_add`, lets several agents be watched side by side.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub split_start: Option<String>,
-    /// Adds a pane running {command} to the view session {session}.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub split_add: Option<String>,
-    /// Commands run after tms opens a terminal session, each as written
-    /// except {session}; the tmux preset adds the "back to tms" key and button.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub setup: Vec<String>,
-    /// Types {text} into the running session {session} and presses Enter;
-    /// how review feedback reaches an agent whose terminal is still open.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub send: Option<String>,
-    #[serde(default)]
-    pub install_hint: String,
-    /// Characters to rewrite in session names the host cannot take verbatim.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub replace: BTreeMap<String, String>,
-    /// Preset written from documentation and not run against the real tool.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub untested: bool,
-}
-
-/// An agent program started inside a session host.
+/// An agent program started inside tmux.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunnerConfig {
@@ -139,8 +101,6 @@ pub struct Config {
     pub keys: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub icons: BTreeMap<String, String>,
-    #[serde(default)]
-    pub hosts: BTreeMap<String, HostConfig>,
     #[serde(default)]
     pub runners: BTreeMap<String, RunnerConfig>,
     /// Starting prompts: name = template. The chosen one is the first thing
@@ -231,7 +191,14 @@ impl Config {
 
     fn parse(user: &str) -> Result<Config> {
         let mut value: toml::Value = toml::from_str(DEFAULT_TOML).map_err(|e| Error::Config(e.to_string()))?;
-        let over: toml::Value = toml::from_str(user).map_err(|e| Error::Config(e.to_string()))?;
+        let mut over: toml::Value = toml::from_str(user).map_err(|e| Error::Config(e.to_string()))?;
+        // Files written before tmux became the only host may still pick one; that choice is gone.
+        if let Some(t) = over.as_table_mut() {
+            t.remove("hosts");
+            if let Some(agent) = t.get_mut("agent").and_then(toml::Value::as_table_mut) {
+                agent.remove("default_host");
+            }
+        }
         merge(&mut value, over);
         let mut cfg: Config = value.try_into().map_err(|e: toml::de::Error| Error::Config(e.to_string()))?;
         for (name, text) in BUILTIN_PROMPTS {
@@ -306,25 +273,6 @@ impl Config {
         }
         self.time.validate().map_err(Error::Config)?;
         crate::domain::naming::check_role(&self.agent.default_role).map_err(|e| Error::Config(e.to_string()))?;
-        for (name, h) in &self.hosts {
-            for (field, text) in [("bin", &h.bin), ("start", &h.start), ("attach", &h.attach)] {
-                if text.trim().is_empty() {
-                    return bad(format!("hosts.{name}.{field} must not be empty"));
-                }
-            }
-            if !h.start.contains("{command}") {
-                return bad(format!("hosts.{name}.start must contain {{command}}"));
-            }
-            match (&h.split_start, &h.split_add) {
-                (None, None) => {}
-                (Some(s), Some(a)) if s.contains("{command}") && a.contains("{command}") => {}
-                _ => {
-                    return bad(format!(
-                        "hosts.{name}: split_start and split_add go together and both need {{command}}"
-                    ))
-                }
-            }
-        }
         for (name, r) in &self.runners {
             if r.bin.trim().is_empty() || r.start.trim().is_empty() {
                 return bad(format!("runners.{name} needs both bin and start"));
@@ -375,15 +323,6 @@ impl Config {
         let mut names: Vec<String> = self.themes.keys().filter(|n| **n != self.ui.theme).cloned().collect();
         names.insert(0, self.ui.theme.clone());
         names
-    }
-
-    pub fn host(&self, name: &str) -> Result<&HostConfig> {
-        self.hosts.get(name).ok_or_else(|| {
-            Error::Invalid(format!(
-                "session host '{name}' is not configured (configured: {})",
-                self.hosts.keys().cloned().collect::<Vec<_>>().join(", ")
-            ))
-        })
     }
 
     pub fn runner(&self, name: &str) -> Result<&RunnerConfig> {
@@ -451,8 +390,6 @@ mod tests {
         assert_eq!(c.ui.icons, "auto");
         assert_eq!(c.agent.lease_secs, 900);
         assert!(c.agent.require_evidence);
-        assert_eq!(c.hosts.keys().collect::<Vec<_>>(), vec!["herdr", "rex", "tmux", "tuios"]);
-        assert!(!c.hosts["tmux"].untested && c.hosts["herdr"].untested);
         assert!(c.runners["claude"].start.contains("{conversation}"));
         assert!(c.runners["claude"].print.as_deref().unwrap().contains("{prompt}"));
         assert_eq!((c.rewrite.runner.as_str(), c.rewrite.model.as_str()), ("claude", "sonnet"));
@@ -472,14 +409,12 @@ mod tests {
             theme = "mine"
             [agent]
             lease_secs = 60
+            default_host = "herdr"
             [keys]
             quit = ["Q"]
-            [hosts.tmux]
-            install_hint = "ask ops"
+
             [hosts.zellij]
             bin = "zellij"
-            start = "zellij run -n {session} -- {command}"
-            attach = "zellij attach {session}"
             [pricing."my-model"]
             input = 1.0
             output = 2.0
@@ -492,15 +427,14 @@ mod tests {
         assert_eq!(c.ui.theme, "mine");
         assert_eq!(c.ui.icons, "auto", "untouched keys keep their defaults");
         assert_eq!(c.agent.lease_secs, 60);
-        assert_eq!(c.agent.default_host, "tmux");
         assert_eq!(c.keys["quit"], vec!["Q"]);
-        assert_eq!(c.hosts["tmux"].install_hint, "ask ops");
-        assert!(c.hosts["tmux"].start.contains("new-session"), "the rest of the preset survives");
-        assert_eq!(c.hosts["zellij"].alive, None);
+        let merged = c.to_toml();
+        assert!(
+            !merged.contains("default_host") && !merged.contains("zellij"),
+            "host choices of older files are dropped"
+        );
         assert_eq!(c.pricing["my-model"].cache_read, None);
         assert_eq!(c.theme("mine").unwrap().accent, ratatui::style::Color::Rgb(255, 0, 0));
-        assert_eq!(c.host("zellij").unwrap().bin, "zellij");
-        assert!(c.host("screen").unwrap_err().to_string().contains("configured: herdr, rex, tmux, tuios, zellij"));
         assert_eq!(c.runner("claude").unwrap().bin, "claude");
         assert_eq!(c.runner("nope").unwrap_err().exit_code(), 2);
     }
@@ -515,8 +449,6 @@ mod tests {
             ("[ui]\nrefresh_ms = 5", "at least 100"),
             ("[agent]\nlease_secs = 1", "at least 10"),
             ("[agent]\ndefault_role = \"Dev Ops\"", "role"),
-            ("[hosts.x]\nbin = \"x\"\nstart = \"x {session}\"\nattach = \"x a\"", "must contain {command}"),
-            ("[hosts.x]\nbin = \"\"\nstart = \"x {command}\"\nattach = \"x a\"", "hosts.x.bin must not be empty"),
             ("[runners.x]\nbin = \"x\"\nstart = \" \"", "needs both bin and start"),
             ("[runners.claude]\nusage = \"magic\"", "is not known"),
             ("[pricing.m]\ninput = -1.0\noutput = 1.0", "negative"),
@@ -538,7 +470,7 @@ mod tests {
     fn printed_config_round_trips() {
         let c = Config::defaults();
         let printed = c.to_toml();
-        assert!(printed.contains("[hosts.tmux]") && printed.contains("[themes.tokyo-night]"));
+        assert!(printed.contains("[runners.claude]") && printed.contains("[themes.tokyo-night]"));
         assert_eq!(Config::from_user_toml(&printed).unwrap(), c);
     }
 

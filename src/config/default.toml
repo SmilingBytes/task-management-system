@@ -19,7 +19,6 @@ lease_secs = 900
 # Agents must attach at least one piece of evidence before submitting.
 require_evidence = true
 default_role = "dev"
-default_host = "tmux"
 default_runner = "claude"
 # Entry of [prompts] a newly started agent gets unless another is picked.
 default_prompt = "default"
@@ -77,79 +76,8 @@ timezone = "UTC"
 # Icon overrides: name = "glyph". `tms config --icons` lists the names.
 [icons]
 
-# ---- session hosts -------------------------------------------------------
-# A session host keeps an agent's terminal alive so you can attach to it.
-# None is bundled: tms runs whichever of these you have installed.
-#
-# Placeholders: {session} agent session name, {dir} repository path,
-# {command} the agent command line (passed as one shell word).
-# `alive` and `stop` are optional. `replace` rewrites characters the host
-# does not accept in session names.
-# `split_start` and `split_add` (optional, together) show several agents in
-# one window: tms starts a view session {session} whose first pane runs
-# {command} (an attach to one agent), then adds a pane per other agent.
-# `send` (optional) types {text} into a running agent's terminal; review
-# feedback reaches an agent that is still mid-work this way. Idle agents
-# (submitted or stopped) are resumed in their conversation with the feedback
-# as the prompt instead, since typed text cannot be confirmed.
-
-[hosts.tmux]
-bin = "tmux"
-start = "tmux new-session -d -s {session} -c {dir} {command}"
-# Inside tmux, switch the current client instead of nesting a second one.
-attach = "if test -n \"$TMUX\"; then tmux switch-client -t ={session}; else tmux attach-session -t ={session}; fi"
-alive = "tmux has-session -t ={session}"
-stop = "tmux kill-session -t ={session}"
-split_start = "tmux new-session -d -s {session} -x 240 -y 60 {command}"
-split_add = "tmux split-window -h -t ={session}: {command} && tmux select-layout -t ={session}: even-horizontal"
-send = "tmux send-keys -t ={session}: -l {text} && sleep 0.3 && tmux send-keys -t ={session}: Enter"
-install_hint = "Arch: sudo pacman -S tmux · Debian/Ubuntu: sudo apt install tmux · macOS: brew install tmux"
-replace = { "." = "_", ":" = "_" }
-# Back to tms from an agent: Ctrl-q, or click the button in the status bar.
-# It switches back to the session tms runs in, or detaches when tms is not
-# inside tmux. The bindings act only in sessions tms marked (@tms); anywhere
-# else Ctrl-q reaches the program and a status click selects the window.
-setup = [
-  "tmux set -t ={session}: @tms 1",
-  "tmux set -t ={session}: mouse on",
-  "tmux set -t ={session}: status-right-length 60",
-  "tmux set -t ={session}: status-right '#[range=user|tms-back,reverse] ⏎ back to tms: Ctrl-q or click #[norange default] '",
-  "tmux bind -n C-q if -F '#{@tms}' 'if -F \"#{client_last_session}\" \"switch-client -l\" detach-client' 'send-keys C-q'",
-  "tmux bind -n MouseDown1Status if -F '#{==:#{mouse_status_range},tms-back}' 'if -F \"#{client_last_session}\" \"switch-client -l\" detach-client' 'switch-client -t ='",
-]
-
-# The three presets below were written from each project's documentation and
-# have not been run against the real tool. If one misbehaves, correct the
-# command lines here; nothing else in tms depends on them.
-
-[hosts.herdr]
-bin = "herdr"
-start = "herdr new --name {session} --cwd {dir} -- sh -c {command}"
-attach = "herdr attach {session}"
-alive = "herdr status {session}"
-stop = "herdr kill {session}"
-install_hint = "curl -fsSL https://herdr.dev/install.sh | sh · macOS/Linux: brew install herdr"
-untested = true
-
-[hosts.tuios]
-bin = "tuios"
-start = "cd {dir} && tuios new -d {session} -- sh -c {command}"
-attach = "tuios attach {session}"
-stop = "tuios kill-session {session}"
-install_hint = "Arch: yay -S tuios-bin · macOS/Linux: brew install tuios"
-replace = { "/" = "_", "@" = "_" }
-untested = true
-
-[hosts.rex]
-bin = "rex"
-start = "rex run --name {session} --cwd {dir} -- sh -c {command}"
-attach = "rex attach {session}"
-stop = "rex kill {session}"
-install_hint = "See https://rex.superlogical.com for installation"
-untested = true
-
 # ---- agent runners -------------------------------------------------------
-# A runner is the agent program started inside the session host.
+# A runner is the agent program started inside tmux.
 #
 # Placeholders: {model}, {conversation} (an id tms generates so the same
 # conversation can be resumed), {session}, {prompt} (the kick-off prompt),

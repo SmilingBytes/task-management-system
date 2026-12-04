@@ -19,7 +19,16 @@ impl Env {
         let env = Env { dir: tempfile::tempdir().unwrap() };
         std::fs::create_dir_all(env.path("home")).unwrap();
         std::fs::create_dir_all(env.path("tmux")).unwrap();
+        std::fs::create_dir_all(env.path("bin")).unwrap();
         env
+    }
+
+    /// Puts an executable shell script named `name` first on the PATH tms sees.
+    fn fake_bin(&self, name: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let file = self.path("bin").join(name);
+        std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -29,7 +38,7 @@ impl Env {
     fn tms(&self) -> Command {
         let mut c = Command::cargo_bin("tms").unwrap();
         c.env_clear()
-            .env("PATH", std::env::var("PATH").unwrap())
+            .env("PATH", format!("{}:{}", self.path("bin").display(), std::env::var("PATH").unwrap()))
             .env("HOME", self.path("home"))
             .env("TMS_DB", self.path("data/tms.db"))
             .env("TMS_CONFIG", self.path("config.toml"))
@@ -587,10 +596,10 @@ fn only_one_of_many_concurrent_claims_wins() {
 fn configuration_commands_and_errors() {
     let env = Env::new();
     let default = env.ok(&["config", "--default"]);
-    assert!(default.contains("[hosts.tmux]") && default.contains("# "), "defaults keep their comments");
+    assert!(default.contains("[runners.claude]") && default.contains("# "), "defaults keep their comments");
+    assert!(!default.contains("host"), "no host can be chosen");
     let merged = env.ok(&["config"]);
     assert!(merged.contains("tokyo-night") && merged.contains("lease_secs"));
-    assert_eq!(env.json(&["config"])["agent"]["default_host"], "tmux");
     let keys = env.ok(&["config", "--keys"]);
     assert!(keys.contains("start-agents") && keys.contains("[Agents]"), "{keys}");
     assert!(env.json(&["config", "--keys"])["back"].as_array().unwrap().iter().any(|k| k == "q"));
@@ -644,45 +653,77 @@ fn configuration_commands_and_errors() {
 }
 
 #[test]
-fn hosts_and_missing_tools_are_reported_plainly() {
+fn missing_tools_are_reported_plainly() {
     let env = Env::new();
     env.seeded();
+    env.fake_bin("tmux", "exit 0");
     std::fs::write(
         env.path("config.toml"),
         r#"
-[hosts.ghost]
-bin = "tms-test-no-such-host"
-start = "tms-test-no-such-host {session} {command}"
-attach = "tms-test-no-such-host attach {session}"
-install_hint = "Install it from https://example.test/ghost"
-
 [runners.phantom]
 bin = "tms-test-no-such-runner"
 start = "tms-test-no-such-runner {prompt}"
 "#,
     )
     .unwrap();
-    let hosts = env.ok(&["hosts"]);
-    assert!(hosts.contains("ghost  not installed  Install it from https://example.test/ghost"), "{hosts}");
-    assert_eq!(env.json(&["hosts"]).as_array().unwrap().iter().filter(|h| h["name"] == "ghost").count(), 1);
-
-    let err = env.fails(&["run", "T-1", "--host", "ghost"], 6);
-    assert!(
-        err.contains("ghost") && err.contains("not installed") && err.contains("https://example.test/ghost"),
-        "{err}"
-    );
-    let err = env.fails(&["run", "T-1", "--host", "nope"], 2);
-    assert!(err.contains("nope"), "{err}");
-    if StdCommand::new("tmux").arg("-V").output().is_ok() {
-        let err = env.fails(&["run", "T-1", "--runner", "phantom"], 6);
-        assert!(err.contains("tms-test-no-such-runner"), "{err}");
-    }
+    env.fails(&["hosts"], 2);
+    env.fails(&["run", "T-1", "--host", "tmux"], 2);
+    let err = env.fails(&["run", "T-1", "--runner", "phantom"], 6);
+    assert!(err.contains("tms-test-no-such-runner"), "{err}");
     env.fails(&["run", "T-1", "-a", "dev"], 2);
     // Nothing was started and nothing was saved on the task.
     assert_eq!(env.json(&["agents"]).as_array().unwrap().len(), 0);
-    assert_eq!(env.json(&["task", "show", "T-1"])["task"]["host"], Value::Null);
+    assert_eq!(env.json(&["task", "show", "T-1"])["task"]["runner"], Value::Null);
     env.fails(&["attach", "nobody@x-be"], 3);
     env.fails(&["resume", "T-1"], 4);
+}
+
+/// Without tmux, a command that needs it installs it with the package
+/// manager first, once; commands that do not need it never install.
+#[test]
+fn missing_tmux_is_installed_once_then_used() {
+    let env = Env::new();
+    env.seeded();
+    let bin = env.path("bin");
+    for tool in ["sh", "chmod"] {
+        let real = String::from_utf8(
+            StdCommand::new("sh").args(["-c", &format!("command -v {tool}")]).output().unwrap().stdout,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(real.trim(), bin.join(tool)).unwrap();
+    }
+    let log = env.path("installs.log");
+    env.fake_bin(
+        "brew",
+        &format!(
+            "echo \"$@\" >> {log}\necho installed\nprintf '#!/bin/sh\\nexit 0\\n' > {tmux}\nchmod +x {tmux}",
+            log = log.display(),
+            tmux = bin.join("tmux").display()
+        ),
+    );
+    let only_bin = |args: &[&str]| env.tms().env("PATH", &bin).args(args).output().unwrap();
+    // Agent commands do not need tmux.
+    assert!(only_bin(&["task", "list"]).status.success());
+    assert!(!log.exists());
+    // `resume` needs it: it is installed first, then the command runs (nothing to resume).
+    let out = only_bin(&["--json", "resume", "T-1"]);
+    assert_eq!(out.status.code(), Some(4), "{}", String::from_utf8_lossy(&out.stderr));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("Installing it: brew install tmux") && err.contains("installed"), "{err}");
+    assert!(out.stdout.is_empty(), "installer output stays off stdout");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "install tmux\n");
+    assert!(bin.join("tmux").is_file());
+    // Installed now: not installed again.
+    assert_eq!(only_bin(&["resume", "T-1"]).status.code(), Some(4));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "install tmux\n");
+
+    // A package manager that fails: the command stops with exit 6 and manual steps.
+    std::fs::remove_file(bin.join("tmux")).unwrap();
+    env.fake_bin("brew", "exit 1");
+    let out = only_bin(&["resume", "T-1"]);
+    assert_eq!(out.status.code(), Some(6));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("tmux is not installed") && err.contains("apt-get install tmux"), "{err}");
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
@@ -745,7 +786,6 @@ if [ -f "{hold}" ]; then sleep 600; fi
 
     wait_for("both agents to submit", || env.json(&["task", "show", "T-2"])["task"]["stage"] == "review");
     let shown = env.json(&["task", "show", "T-2"]);
-    assert_eq!(shown["task"]["host"], "tmux", "the chosen host is saved on the task");
     assert_eq!(shown["task"]["runner"], "script");
     assert_eq!(shown["task"]["progress"], 100);
     assert_eq!(shown["agents"].as_array().unwrap().len(), 2);
@@ -761,7 +801,7 @@ if [ -f "{hold}" ]; then sleep 600; fi
         assert_eq!(git(repo, &["branch", "--show-current"]).trim(), "main");
     }
     let text = env.ok(&["agents", "--task", "T-2"]);
-    assert!(text.contains("submitted") && text.contains("claude-opus-5-5") && text.contains("tmux"), "{text}");
+    assert!(text.contains("submitted") && text.contains("claude-opus-5-5"), "{text}");
 
     // Send it back, then resume: the same sessions come back under the same names.
     env.ok(&["reject", "T-2", "-m", "Add a loading state"]);
@@ -790,6 +830,7 @@ if [ -f "{hold}" ]; then sleep 600; fi
     let tmux_has = |name: &str| {
         let target = format!("={}", name.replace(['.', ':'], "_"));
         StdCommand::new("tmux")
+            .env_remove("TMUX")
             .env("TMUX_TMPDIR", env.path("tmux"))
             .args(["has-session", "-t", &target])
             .output()
@@ -801,7 +842,12 @@ if [ -f "{hold}" ]; then sleep 600; fi
     assert!(tmux_has(f));
 
     // A session that dies on its own is noticed by the next listing.
-    StdCommand::new("tmux").env("TMUX_TMPDIR", env.path("tmux")).args(["kill-server"]).output().unwrap();
+    StdCommand::new("tmux")
+        .env_remove("TMUX")
+        .env("TMUX_TMPDIR", env.path("tmux"))
+        .args(["kill-server"])
+        .output()
+        .unwrap();
     assert_eq!(status(f), "stopped");
     let audit = env.ok(&["audit", "T-2"]);
     for kind in ["agent.started", "agent.resumed", "agent.stopped"] {
@@ -810,29 +856,23 @@ if [ -f "{hold}" ]; then sleep 600; fi
 }
 
 #[test]
-fn attach_hands_the_terminal_to_the_host_command() {
+fn attach_hands_the_terminal_to_tmux() {
     let env = Env::new();
     env.seeded();
     let marker = env.path("attached.txt");
+    env.fake_bin("tmux", &format!("[ \"$1\" = attach-session ] && echo \"$3\" > {}\nexit 0", marker.display()));
     std::fs::write(
         env.path("config.toml"),
-        format!(
-            "[agent]\ndefault_host = \"fake\"\ndefault_runner = \"idle\"\n\n[hosts.fake]\nbin = \"sh\"\nstart = \"true {{command}}\"\nattach = \"echo {{session}} > {m}\"\n\n[runners.idle]\nbin = \"sh\"\nstart = \"true\"\n",
-            m = marker.display()
-        ),
+        "[agent]\ndefault_runner = \"idle\"\n\n[runners.idle]\nbin = \"sh\"\nstart = \"true\"\n",
     )
     .unwrap();
     assert!(env.ok(&["run", "T-1"]).contains(&format!("Started {BE}")));
     env.ok(&["attach", BE]);
-    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), BE);
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), format!("={BE}"));
 
     // A failing attach command is an error, not a silent success.
-    std::fs::write(
-        env.path("config.toml"),
-        "[agent]\ndefault_host = \"fake\"\n[hosts.fake]\nbin = \"sh\"\nstart = \"true {command}\"\nattach = \"exit 9\"\n",
-    )
-    .unwrap();
-    assert!(env.fails(&["attach", BE], 1).contains("exit 9"));
+    env.fake_bin("tmux", "[ \"$1\" = attach-session ] && exit 9\nexit 0");
+    assert!(env.fails(&["attach", BE], 1).contains("exit status: 9"));
 }
 
 #[test]
@@ -970,39 +1010,27 @@ fn a_failed_launch_changes_nothing_and_paths_keep_their_spaces() {
     let log = env.path("started.log");
     std::fs::write(
         env.path("config.toml"),
-        format!(
-            r#"
-[hosts.plain]
-bin = "sh"
-start = "cd {{dir}}   &&   pwd > {log}   && : {{command}}"
-attach = "true {{session}}"
-
-[hosts.broken]
-bin = "sh"
-start = "exit 3 # {{dir}} {{command}}"
-attach = "true {{session}}"
-
+        r#"
 [runners.echo]
 bin = "sh"
-start = "true {{prompt}}"
+start = "true {prompt}"
 
 [pricing."odd"]
 input = 1.0
 output = 1.0
 cache_write_1h = -5.0
 "#,
-            log = log.display()
-        ),
     )
     .unwrap();
-    let err = env.fails(&["hosts"], 2);
+    let err = env.fails(&["project", "list"], 2);
     assert!(err.contains("pricing.\"odd\""), "{err}");
     let config = std::fs::read_to_string(env.path("config.toml")).unwrap().replace("-5.0", "5.0");
     std::fs::write(env.path("config.toml"), config).unwrap();
 
-    // A host that fails to start anything: the task is Ready again and the name is free.
+    // tmux that fails to start anything: the task is Ready again and the name is free.
+    env.fake_bin("tmux", "[ \"$1\" = new-session ] && exit 3\nexit 1");
     for _ in 0..2 {
-        env.fails(&["run", "T-1", "--host", "broken", "--runner", "echo", "-a", "dev:be"], 1);
+        env.fails(&["run", "T-1", "--runner", "echo", "-a", "dev:be"], 1);
         assert_eq!(env.json(&["task", "show", "T-1"])["task"]["stage"], "ready");
         let agents = env.json(&["agents", "--task", "T-1"]);
         let names: Vec<&str> =
@@ -1010,8 +1038,9 @@ cache_write_1h = -5.0
         assert_eq!(names, vec![BE]);
     }
 
-    // The directory reaches the shell with both of its spaces.
-    env.ok(&["run", "T-2", "--host", "plain", "--runner", "echo", "-a", "dev:be"]);
+    // The directory reaches tmux with both of its spaces: new-session -d -s NAME -c DIR COMMAND.
+    env.fake_bin("tmux", &format!("[ \"$1\" = new-session ] && cd \"$6\" && pwd > {}\nexit 0", log.display()));
+    env.ok(&["run", "T-2", "--runner", "echo", "-a", "dev:be"]);
     let tree = format!("{}.feat-t-2-spaces", odd.canonicalize().unwrap().display());
     assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), tree);
 }

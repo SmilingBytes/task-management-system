@@ -126,8 +126,8 @@ fn perform(terminal: &mut DefaultTerminal, ui: &mut Ui, effect: Effect) -> Resul
             let status = outside(terminal, || Command::new("sh").arg("-c").arg(&command).status())?;
             match status {
                 Ok(s) if s.success() => {}
-                Ok(s) => ui.say(format!("The session host ended with {s}")),
-                Err(e) => ui.say(format!("Could not run the session host: {e}")),
+                Ok(s) => ui.say(format!("tmux ended with {s}")),
+                Err(e) => ui.say(format!("Could not run tmux: {e}")),
             }
             ui.reload();
         }

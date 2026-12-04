@@ -202,8 +202,6 @@ pub struct Task {
     pub branch: String,
     /// Set once the first agent starts; the branch can no longer be renamed.
     pub branch_locked: bool,
-    /// Session host chosen when agents were last started.
-    pub host: Option<String>,
     /// Agent runner chosen when agents were last started.
     pub runner: Option<String>,
     pub description: String,
@@ -371,7 +369,6 @@ mod tests {
             link: None,
             branch: "feat/t-1-x".into(),
             branch_locked: false,
-            host: None,
             runner: None,
             description: String::new(),
             goal: String::new(),

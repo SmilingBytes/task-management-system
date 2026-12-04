@@ -1,4 +1,4 @@
-//! Command-line templates for session hosts and agent runners.
+//! Command-line templates for tmux and agent runners.
 //!
 //! `{name}` is replaced by the shell-quoted value. Text in `[square
 //! brackets]` is an optional group: it is dropped when any placeholder
@@ -152,11 +152,6 @@ fn agent_tag(tag: &str, branch: &str) -> Result<String> {
     SessionName::new(role, branch, stack, seq).map(|n| n.to_string()).map_err(|_| bad())
 }
 
-/// Rewrites characters a host does not accept in session names.
-pub fn sanitize(name: &str, replace: &BTreeMap<String, String>) -> String {
-    replace.iter().fold(name.to_string(), |acc, (from, to)| acc.replace(from.as_str(), to))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,12 +236,5 @@ mod tests {
             assert_eq!(e.exit_code(), 2);
             assert!(e.to_string().contains("not an agent tag"), "{bad}: {e}");
         }
-    }
-
-    #[test]
-    fn session_names_are_sanitised_per_host() {
-        let map = BTreeMap::from([("/".to_string(), "_".to_string()), ("@".to_string(), "-".to_string())]);
-        assert_eq!(sanitize("dev@feat/t-1-x-be", &map), "dev-feat_t-1-x-be");
-        assert_eq!(sanitize("dev@feat/t-1-x-be", &BTreeMap::new()), "dev@feat/t-1-x-be");
     }
 }

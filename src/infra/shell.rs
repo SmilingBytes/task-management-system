@@ -25,6 +25,60 @@ pub fn on_path(bin: &str, path_var: &str) -> bool {
     std::env::split_paths(path_var).any(|dir| is_exec(&dir.join(bin)))
 }
 
+/// How to install tmux by hand, for when the automatic install fails.
+pub const TMUX_INSTALL_HINT: &str =
+    "macOS: brew install tmux · Debian/Ubuntu: sudo apt-get install tmux · Fedora: sudo dnf install tmux · Arch: sudo pacman -S tmux";
+
+/// Package managers tried in order, with the command that installs tmux.
+const TMUX_INSTALLERS: &[(&str, &str)] = &[
+    ("brew", "brew install tmux"),
+    ("apt-get", "apt-get install -y tmux"),
+    ("dnf", "dnf install -y tmux"),
+    ("yum", "yum install -y tmux"),
+    ("pacman", "pacman -S --noconfirm tmux"),
+    ("zypper", "zypper --non-interactive install tmux"),
+    ("apk", "apk add tmux"),
+];
+
+/// The command line that installs tmux with the first package manager
+/// found; system package managers go through sudo unless already root.
+pub fn tmux_install_line(shell: &dyn Shell) -> Option<String> {
+    let (bin, cmd) = TMUX_INSTALLERS.iter().find(|(bin, _)| shell.has(bin))?;
+    Some(if *bin == "brew" {
+        cmd.to_string()
+    } else {
+        format!("if [ \"$(id -u)\" -ne 0 ] && command -v sudo >/dev/null; then sudo {cmd}; else {cmd}; fi")
+    })
+}
+
+/// Installs tmux when it is missing. The package manager talks to the
+/// terminal (sudo may ask for a password); its output goes to stderr so
+/// `--json` output stays clean.
+pub fn ensure_tmux(shell: &dyn Shell) -> Result<()> {
+    if shell.has("tmux") {
+        return Ok(());
+    }
+    let missing = |why: String| {
+        Err(Error::MissingTool(format!(
+            "tmux is not installed and {why}.\n  To install it: {TMUX_INSTALL_HINT}\n  Nothing was started."
+        )))
+    };
+    let Some(line) = tmux_install_line(shell) else {
+        return missing("no known package manager was found to install it".into());
+    };
+    eprintln!("tms runs agents in tmux, which is not installed. Installing it: {line}");
+    let status = Command::new("sh")
+        .arg("-c")
+        .arg(&line)
+        .stdout(Stdio::from(std::io::stderr()))
+        .status()
+        .map_err(|e| Error::Io(std::io::Error::new(e.kind(), format!("could not run `{line}`: {e}"))))?;
+    if !status.success() || !shell.has("tmux") {
+        return missing(format!("installing it failed ({status})"));
+    }
+    Ok(())
+}
+
 impl Shell for SystemShell {
     fn has(&self, bin: &str) -> bool {
         on_path(bin, &std::env::var("PATH").unwrap_or_default())
@@ -63,6 +117,30 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("tool"), "x").unwrap();
         assert!(!on_path("tool", dir.path().to_str().unwrap()));
+    }
+
+    /// Has exactly the listed programs.
+    struct Bins(&'static [&'static str]);
+    impl Shell for Bins {
+        fn has(&self, bin: &str) -> bool {
+            self.0.contains(&bin)
+        }
+        fn run(&self, _: &str, _: Option<&Path>, _: &BTreeMap<String, String>) -> Result<CmdOutput> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn tmux_is_installed_with_the_first_package_manager_found() {
+        assert_eq!(tmux_install_line(&Bins(&["apt-get", "brew"])).unwrap(), "brew install tmux");
+        let apt = tmux_install_line(&Bins(&["pacman", "apt-get"])).unwrap();
+        assert!(apt.contains("then sudo apt-get install -y tmux; else apt-get install -y tmux; fi"), "{apt}");
+        assert_eq!(tmux_install_line(&Bins(&["npm"])), None);
+        // Present already: nothing is run.
+        ensure_tmux(&Bins(&["tmux"])).unwrap();
+        let err = ensure_tmux(&Bins(&[])).unwrap_err();
+        assert_eq!(err.exit_code(), 6);
+        assert!(err.to_string().contains("no known package manager"), "{err}");
     }
 
     #[test]

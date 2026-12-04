@@ -7,13 +7,13 @@ use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 use unicode_width::UnicodeWidthStr;
 
-use crate::config::{icons, Config, TimeConfig};
+use crate::config::{icons, TimeConfig};
 use crate::domain::agent::combined_progress;
 use crate::domain::task::format_id;
 use crate::domain::usage::{format_cost, format_tokens};
 use crate::domain::{Dispatch, Event, Project, Session, Task, TaskId, UsageSummary};
 use crate::services::agents::Candidate;
-use crate::services::launch::{HostStatus, Launched};
+use crate::services::launch::Launched;
 use crate::services::review::{BranchReport, RepoDiff};
 use crate::services::tasks::TaskDetail;
 use crate::tui::action::Action;
@@ -163,7 +163,6 @@ fn agent_rows(sessions: &[Session], now: DateTime<Utc>, lease: Duration, with_ta
                 s.status(now, lease).as_str().to_string(),
                 format!("{}%", s.progress),
                 dash(s.model.as_deref().unwrap_or("")),
-                dash(s.host.as_deref().unwrap_or("")),
                 ago(now, s.last_seen()),
                 s.note.clone().unwrap_or_default(),
             ]);
@@ -176,10 +175,7 @@ pub fn agents(sessions: &[Session], now: DateTime<Utc>, lease: Duration) -> Stri
     if sessions.is_empty() {
         return "No agent sessions. Start some with: tms run <task>".to_string();
     }
-    table(
-        &["SESSION", "TASK", "STATUS", "DONE", "MODEL", "HOST", "SEEN", "NOTE"],
-        &agent_rows(sessions, now, lease, true),
-    )
+    table(&["SESSION", "TASK", "STATUS", "DONE", "MODEL", "SEEN", "NOTE"], &agent_rows(sessions, now, lease, true))
 }
 
 pub fn launched(list: &[Launched], verb: &str) -> String {
@@ -190,28 +186,6 @@ pub fn launched(list: &[Launched], verb: &str) -> String {
         out.push(format!("  brief   {}", l.brief));
     }
     out.join("\n")
-}
-
-pub fn hosts(list: &[HostStatus], cfg: &Config) -> String {
-    let rows: Vec<Vec<String>> = list
-        .iter()
-        .map(|h| {
-            let mut notes = Vec::new();
-            if h.name == cfg.agent.default_host {
-                notes.push("default".to_string());
-            }
-            if h.untested {
-                notes.push("untested preset".to_string());
-            }
-            if !h.installed {
-                if let Some(hint) = cfg.hosts.get(&h.name).map(|c| c.install_hint.trim()).filter(|s| !s.is_empty()) {
-                    notes.push(hint.to_string());
-                }
-            }
-            vec![h.name.clone(), if h.installed { "installed" } else { "not installed" }.to_string(), notes.join("; ")]
-        })
-        .collect();
-    table(&["HOST", "STATUS", "NOTES"], &rows)
 }
 
 /// A starting prompt, for `tms prompts`.
@@ -459,7 +433,6 @@ pub fn detail(d: &TaskDetail, u: &UsageSummary, now: DateTime<Utc>, lease: Durat
     out.push(format!("  branch    {}", t.branch));
     out.push(format!("  model     {}", dash(t.model.as_deref().unwrap_or(""))));
     out.push(format!("  link      {}", dash(t.link.as_deref().unwrap_or(""))));
-    out.push(format!("  host      {}", dash(t.host.as_deref().unwrap_or(""))));
     out.push(format!("  runner    {}", dash(t.runner.as_deref().unwrap_or(""))));
     out.push(format!("  usage     {} tokens · {}", format_tokens(u.tokens.total()), format_cost(u.cost)));
     out.push(format!(
@@ -479,7 +452,7 @@ pub fn detail(d: &TaskDetail, u: &UsageSummary, now: DateTime<Utc>, lease: Durat
 
     if !d.agents.is_empty() {
         let rows = agent_rows(&d.agents, now, lease, false);
-        section(&mut out, "Agents", &table(&["SESSION", "STATUS", "DONE", "MODEL", "HOST", "SEEN", "NOTE"], &rows));
+        section(&mut out, "Agents", &table(&["SESSION", "STATUS", "DONE", "MODEL", "SEEN", "NOTE"], &rows));
     }
     let evidence: Vec<String> = d
         .evidence

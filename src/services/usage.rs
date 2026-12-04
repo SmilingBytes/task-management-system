@@ -105,12 +105,7 @@ mod tests {
 
     fn launch(w: &World, id: TaskId, stack: AgentStack, runner: &str, conversation: &str) -> String {
         let req = ClaimRequest { role: "dev".into(), stack: Some(stack), ..Default::default() };
-        let info = LaunchInfo {
-            host: Some("tmux".into()),
-            runner: Some(runner.into()),
-            conversation: Some(conversation.into()),
-            workdir: None,
-        };
+        let info = LaunchInfo { runner: Some(runner.into()), conversation: Some(conversation.into()), workdir: None };
         agents::register_launch(&w.ctx(), ME, id, req, info).unwrap().name
     }
 

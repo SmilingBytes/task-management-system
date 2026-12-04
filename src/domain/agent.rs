@@ -77,7 +77,7 @@ pub struct Session {
     pub stack: AgentStack,
     pub seq: u32,
     pub model: Option<String>,
-    pub host: Option<String>,
+    /// Agent program tms started it with; `None` when claimed by hand.
     pub runner: Option<String>,
     /// The runner's own conversation id, used to resume and to read usage.
     pub conversation: Option<String>,
@@ -93,6 +93,11 @@ pub struct Session {
 }
 
 impl Session {
+    /// Whether tms started it in tmux (a hand-claimed agent has no terminal there).
+    pub fn launched(&self) -> bool {
+        self.runner.is_some()
+    }
+
     /// Last sign of life: the heartbeat, else the claim, else creation.
     pub fn last_seen(&self) -> DateTime<Utc> {
         self.heartbeat_at.or(self.claimed_at).unwrap_or(self.created_at)
@@ -199,7 +204,6 @@ pub(crate) mod tests {
             stack: AgentStack::Be,
             seq: 1,
             model: None,
-            host: None,
             runner: None,
             conversation: None,
             workdir: None,
