@@ -1,0 +1,159 @@
+# Command line reference
+
+Every action in TMS is scriptable. Run `tms` with no command to open the
+[terminal UI](tui.md); run `tms <command> --help` for the options of any command.
+
+```text
+tms [tui]
+tms project  add | edit | list | show
+tms task     add | edit | list | show | move | block | unblock | progress
+             | archive | restore | criterion | note | branch
+tms run | resume | attach | reopen | stop | agents | prompts
+tms diff | approve | reject | feedback | audit | usage | brief
+tms agent    next | claim | heartbeat | progress | log | decide | evidence
+             | criterion | usage | submit | release
+tms config [--default | --keys | --icons] | get <key> | set <key> <value>
+tms completions <bash | elvish | fish | powershell | zsh>
+```
+
+## Global options
+
+Every command accepts these:
+
+| Option | Meaning |
+|---|---|
+| `--json` | Print machine-readable JSON instead of text |
+| `--db <FILE>` | Database file (default: `$XDG_DATA_HOME/tms/tms.db`) |
+| `--config <FILE>` | Configuration file (default: `$XDG_CONFIG_HOME/tms/config.toml`, or `$TMS_CONFIG`). A file given here must exist. |
+
+## Exit status
+
+| Exit status | Meaning |
+|---|---|
+| `0` | OK |
+| `1` | Failure |
+| `2` | Bad input |
+| `3` | Not found |
+| `4` | Not allowed in the current state |
+| `5` | Claim conflict, or claim lost |
+| `6` | tmux or agent runner not installed |
+
+## Projects
+
+| Command | What it does |
+|---|---|
+| `tms project add <name>` | Create a project |
+| `tms project edit <project>` | Change a project (`--name`, `--archive`, `--restore`, `--unset-meta <key>` and the options below) |
+| `tms project list [--all]` | List projects; `--all` includes archived ones |
+| `tms project show <project>` | Show one project, including what Worktrunk `auto` resolves to here |
+
+Options of `add` and `edit`:
+
+| Option | Meaning |
+|---|---|
+| `-d, --description <text>` | Description |
+| `--stack <stack>` | `backend`, `frontend`, `fullstack` or `standalone`. On `add` it is inferred from the paths given. Only full-stack projects let a task pick its stack. |
+| `--path <path>` | Repository of a standalone project (one repository or monorepo) |
+| `--backend <path>`, `--frontend <path>` | Backend and frontend repositories. On `edit`, `""` clears a path. |
+| `--base <branch>` | Branch that task branches start from and merge into |
+| `--meta <key=value>` | Extra metadata, repeatable |
+| `--worktrunk <auto\|on\|off>` | Make task worktrees with Worktrunk; see [Worktrees](agents.md#worktrees) |
+
+## Tasks
+
+| Command | What it does |
+|---|---|
+| `tms task add <title> -p <project>` | Create a task in Backlog (`--ready` for Ready) |
+| `tms task edit <task>` | Change a task (`--title`, `-p` and the options below) |
+| `tms task list` | List tasks: `-p <project>`, `--stage`, `--stack`, `--search <text>` (title, branch or id), `--all` (include archived) |
+| `tms task show <task>` | Show a task with criteria, agents, evidence and notes |
+| `tms task move <task> <stage>` | Move to `backlog`, `ready`, `in-progress` or `review` |
+| `tms task block <task> -m <why>` | Mark as blocked |
+| `tms task unblock <task>` | Clear the blocked flag |
+| `tms task progress <task> <0-100>` | Set progress by hand |
+| `tms task archive <task>` | Archive (cancel) a task |
+| `tms task restore <task>` | Restore an archived task |
+| `tms task criterion add\|rm\|check\|uncheck <task> ...` | Manage acceptance criteria by number |
+| `tms task note <task> <text>` | Add a note |
+| `tms task branch <task>` | Create the task branch in its repositories: `--checkout` also checks it out in the repository itself, `--worktree` gives it its own worktree as `tms run` does |
+
+Options of `add` and `edit`:
+
+| Option | Meaning |
+|---|---|
+| `-t, --type <type>` | `feature`, `fix`, `hotfix`, `refactor`, `chore`, `docs`, `test` or `perf` |
+| `-s, --stack <stack>` | `backend`, `frontend` or `full-stack` |
+| `--priority <p>` | `low`, `normal`, `high` or `urgent` |
+| `--model <model>` | Preferred AI model (`""` clears it) |
+| `--link <url>` | External link (`""` clears it) |
+| `--branch <branch>` | Git branch (default: `<type>/t-<id>-<slug>`) |
+| `-d, --description`, `--goal`, `--constraints`, `--dod` | The task sections; `--dod` is the definition of done |
+| `-c, --criterion <text>` | Acceptance criterion, repeatable (`add` only) |
+
+## Agents
+
+Agents are given as `role:stack[:model][@runner][#prompt]`, for example
+`dev:be:opus@claude#tests-first`. See [Working with agents](agents.md).
+
+| Command | What it does |
+|---|---|
+| `tms run <task> -a <agent>...` | Start agents inside tmux. `--runner` and `--prompt` apply to agents that name none. |
+| `tms resume <task> [session]... [-p <text>]` | Resume stopped or stale agents (default: every resumable or running one). The text is added to a restarted agent's prompt or typed into a running one, which is then attached to. |
+| `tms attach [session]...` | Attach to a running agent; two or more open side by side. `--task <task>` attaches every running agent of the task. |
+| `tms reopen <session>` | Open any past agent in its own conversation to prompt it. `--watch` prints the conversation read-only instead. |
+| `tms stop <session> [-m <why>]` | Stop a running agent; it stays resumable |
+| `tms agents [--task <task>]` | List every agent session ever started |
+| `tms prompts` | List the starting prompts |
+
+## Review
+
+| Command | What it does |
+|---|---|
+| `tms diff <task> [--patch]` | Show what the task branch changes; `--patch` prints the full patch |
+| `tms approve <task> [--merge] [-m <text>]` | Approve a task in Review (Done). `--merge` also merges into the base branch locally; TMS never pushes. |
+| `tms reject <task> -m <what to change>` | Send a task in Review back with feedback (see below) |
+| `tms feedback <task> [--run]` | Show the feedback dispatches of a task; `--run` delivers the saved one |
+| `tms audit <task>` | Show the audit trail |
+| `tms usage [task] [--no-collect]` | Token usage and estimated cost; `--no-collect` skips reading the runners' transcripts first |
+| `tms brief <task> [--as <session>]` | Print the brief an agent works from |
+
+Options of `reject`:
+
+| Option | Meaning |
+|---|---|
+| `--stage <stage>` | `in-progress` (default) runs the chosen agents now; `ready` and `backlog` save the choice for `tms feedback <task> --run` |
+| `--resume <session>` | Hand the feedback to an earlier agent, keeping its conversation; repeatable |
+| `--restart <session>` | Restart an earlier agent with a fresh conversation; repeatable |
+| `--new <agent>` | Start a new agent with the feedback; repeatable |
+
+## Agent commands
+
+Used by agents to report on their task. `--as` defaults to `$TMS_AGENT` and the
+task to `$TMS_TASK`; both are set when TMS starts the agent.
+
+| Command | What it does |
+|---|---|
+| `tms agent next [-p <project>] [--stack be\|fe]` | Tasks you could pick up, most urgent first |
+| `tms agent claim <task>` | Take a task (`--as`, or `--role` and `--stack`; `--model`) |
+| `tms agent heartbeat [-m <text>]` | Say you are still working |
+| `tms agent progress <0-100> [-m <text>]` | Report progress |
+| `tms agent log <message> [--level info\|warn\|error]` | Append to the execution log |
+| `tms agent decide <text>` | Record a decision and why |
+| `tms agent evidence --title <title>` | Attach proof: `--kind test\|command\|file\|link\|note`, `--run <command>` (TMS runs it and records the real output and exit status), or `--body` with `--passed`/`--failed` |
+| `tms agent criterion <n> [--undo]` | Tick (or untick) an acceptance criterion |
+| `tms agent usage --model <model>` | Report token usage, for runners TMS cannot read: `--input`, `--output`, `--cache-write`, `--cache-write-1h`, `--cache-read`, `--id` (the same id again replaces it) |
+| `tms agent submit -m <summary>` | Hand over for review |
+| `tms agent release [-m <why>]` | Give the task back unfinished |
+
+## Configuration
+
+| Command | What it does |
+|---|---|
+| `tms config` | Print the merged configuration TMS uses |
+| `tms config --default` | Print the built-in defaults, with comments |
+| `tms config --keys` | List every action with its keys |
+| `tms config --icons` | List every icon in its three tiers |
+| `tms config get <key>` | Print one setting, such as `time.timezone` or `prompts.default` |
+| `tms config set <key> <value>` | Change one setting; it is checked before it is saved |
+
+See [Configuration](configuration.md) for the settings.

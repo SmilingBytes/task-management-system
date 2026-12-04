@@ -1,0 +1,83 @@
+# Terminal UI
+
+Run `tms` to open the board.
+
+- **Colour marks state, not decoration:** only the stage dot, progress bar and agent state are coloured.
+- **One accent border:** the selected card is the only highlighted one.
+- **Cards say what is going on:** running agents, `ready to start`, `paused`, criteria met, or why a task is blocked.
+
+## Views
+
+| Key | View |
+|---|---|
+| `1` | Board: Backlog, Ready, In progress, Review and Done columns |
+| `2` | List: every task in a table (`v` switches between board and list) |
+| `3` | Review queue |
+| `4` | Agents: filter, sort and group every agent session |
+| `5` | Projects |
+| `6` | Configuration; see [Configuration](configuration.md#in-the-tui) |
+
+![The board: tasks in every stage, with running, paused and blocked work](screenshots/board.png)
+
+| Task detail | Start agents |
+|---|---|
+| ![Task detail](screenshots/detail.png) | ![Start agents dialog](screenshots/start.png) |
+
+| Review | Agents |
+|---|---|
+| ![Review queue](screenshots/review.png) | ![Agents view](screenshots/agents.png) |
+
+| List | Project settings |
+|---|---|
+| ![Task list](screenshots/list.png) | ![Project settings](screenshots/project.png) |
+
+## Keys
+
+| Keys | Action |
+|---|---|
+| `1`–`6`, `v` | Views; switch board and list |
+| `h j k l`, `g g`, `G`, `ctrl-d`, `ctrl-u` | Move, first, last, half page |
+| `enter`, `esc` | Open, back |
+| `n`, `e`, `d d` | New, edit, archive |
+| `N`, `C` | Follow-up task, duplicate task |
+| `>`, `<`, `m`, `b` | Next stage, previous stage, move to a stage, block or unblock |
+| `c`, `space` | Add a criterion, tick a criterion |
+| `s`, `R`, `W`, `X`, `A`, `F` | Start agent, resume conversation, watch conversation (read-only), stop agent, attach, follow the log |
+| `a`, `r`, `D` | Approve, request changes, diff |
+| `y y`, `y b`, `o`, `t` | Copy task id, copy branch, open link, shell in the worktree |
+| `/`, `f`, `S`, `p` | Search, filter, sort, project |
+| `space` | Agents view: mark an agent |
+| `ctrl-e`, `ctrl-s` | In forms: open `$EDITOR`, save |
+| `:`, `?` | Command palette, help |
+| `ctrl-t`, `ctrl-r`, `ctrl-c` | Next theme, reload, quit |
+
+Press `?` in any view for the full list, or run `tms config --keys`. Every key
+can be [rebound](configuration.md#keys).
+
+## Writing tasks with AI
+
+![The new-task form with Rewrite task details on: one free-text field instead of the title and five sections](screenshots/rewrite.png)
+
+The new-task form opens with **Rewrite task details** on. Instead of the title
+and the five section fields, it shows a single field for the task in your own
+words.
+
+1. Write the task naturally, or press `ctrl-e` to write it in `$EDITOR`.
+2. Press `enter`. TMS runs the configured agent once and creates the task from its answer:
+   - a **title** of at most 24 characters, short like a branch name, so it fits a board card;
+   - **Goal**, **Description**, **Constraints**, **Definition of Done** and **Acceptance Criteria**, written concisely for a coding agent.
+3. If the agent fails or leaves out a section, nothing is created and your text stays in the form with the reason. Repeated key presses while the agent runs never create a second task.
+
+Switch it off to fill the fields yourself, then save with `ctrl-s`. Duplicates
+and follow-ups open with it off, since their fields are already filled.
+
+The agent, model and prompt are [settings](configuration.md#task-writing-agent).
+By default it runs `claude -p --model sonnet`.
+
+## Mouse and layout
+
+- **Mouse:** click to select, click again to open. Tabs, footer hints and dialog buttons are clickable; the wheel scrolls.
+- **Copy:** drag to select text and it is copied to the clipboard (OSC 52). Hold shift for your terminal's own selection.
+- **Markdown:** descriptions, goals, notes and agent summaries render headings, lists, task lists, code blocks, tables, quotes and links.
+- **Small terminals:** below about 110 columns the board shows three stages and follows the focus; below about 70, one stage with a strip of all five.
+- **Date and time** follow your [date format, clock and timezone](configuration.md#date-and-time) on every screen.

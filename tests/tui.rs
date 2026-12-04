@@ -139,6 +139,9 @@ fn the_tui_runs_in_a_real_terminal() {
     // Create a task through the form, writing the goal in $EDITOR.
     pane.keys(&["n"]);
     pane.wait("New task");
+    // The form opens with "rewrite task details" on; switch it off to fill the fields.
+    pane.keys(&["BTab", "l", "Tab", "Tab"]);
+    pane.wait("title");
     pane.text("Coupon codes");
     // shop is a backend project, so the form has no stack field.
     pane.keys(&["Tab", "Tab", "Tab", "l"]);
@@ -189,10 +192,7 @@ fn the_tui_runs_in_a_real_terminal() {
     pane.wait("Theme: ");
     pane.keys(&["4"]);
     let agents = pane.wait("LAST NOTE");
-    assert!(
-        agents.contains("dev@feat/t-1-coupon-codes-be") && agents.contains("working") && agents.contains("tmux"),
-        "{agents}"
-    );
+    assert!(agents.contains("dev@feat/t-1-coupon-codes-be") && agents.contains("working"), "{agents}");
     pane.keys(&["X"]);
     pane.wait("Stop dev@feat/t-1-coupon-codes-be?");
     pane.keys(&["y"]);

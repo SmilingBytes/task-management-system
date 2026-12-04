@@ -1,0 +1,144 @@
+# Configuration
+
+TMS works with no configuration. Write only what you want to change.
+
+- **File:** `~/.config/tms/config.toml` (`$XDG_CONFIG_HOME/tms/config.toml`, or `$TMS_CONFIG`), merged over the built-in defaults table by table.
+- **Inspect:** `tms config --default` prints every setting with comments; `tms config` prints what TMS actually uses. See also [`config.example.toml`](../config.example.toml).
+- **Safe edits:** your comments and layout are kept, and a value that does not validate is refused without writing anything. Changes apply at once.
+- **A broken file:** commands stop with the reason (exit status `2`); the TUI opens on the defaults and says why, so you can fix it there.
+
+## In the TUI
+
+![The configuration view, grouped by category](screenshots/config.png)
+
+Press `6` for the configuration view. Settings are grouped as ui, agent,
+rewrite, runners, prompts, keys, time, icons, pricing and file.
+
+| Keys | Action |
+|---|---|
+| `/` | Search, fuzzy: `tmzn` finds `time.timezone` |
+| `f` | Show one category, or only the settings you changed |
+| `esc` | Clear search and filter |
+| `h`, `l` | Previous, next category |
+| `enter` | Edit a setting, a template or the whole file (`ctrl-e` opens `$EDITOR`) |
+| `n` | Add a template, runner or pricing model |
+| `d d` | Remove a runner or pricing model |
+
+- **Runners:** one row per runner. `enter` edits it, `n` adds one and `d d` removes one; a built-in runner goes back to its defaults instead.
+- **Icons:** a grid of every icon.
+- **Pricing:** a table, one row per model, with a bar comparing input + output prices. Faint prices are unset and follow their fallback. `enter` edits all of a model's prices in one form, `n` adds a model and `d d` removes one; a built-in model goes back to its default prices.
+
+## From the shell
+
+```sh
+tms config set time.timezone Europe/Berlin
+tms config get keys.quit
+tms config set pricing."my-model".input 3
+tms config set keys.quit "ctrl-c, Z Z"          # lists are comma separated
+tms config set prompts.hotfix "$(cat hotfix.md)" # a starting prompt template
+tms config set keys.quit ""                      # back to the default
+```
+
+## Settings
+
+| Table | Key | Default | Meaning |
+|---|---|---|---|
+| `[ui]` | `theme` | `tokyo-night` | `tokyo-night`, `tokyo-night-storm`, `tokyo-night-day`, `catppuccin-mocha`, `gruvbox-dark`, or your own |
+| | `icons` | `auto` | `auto`, `nerd`, `unicode` or `ascii`. `auto` asks once whether Nerd Font glyphs render and remembers the answer. |
+| | `refresh_ms` | `1000` | How often the TUI checks for changes made by agents, in ms (at least 100) |
+| `[agent]` | `lease_secs` | `900` | An agent without a heartbeat this long is stale and may be resumed or taken over |
+| | `require_evidence` | `true` | Agents must attach evidence before they submit |
+| | `default_role` | `dev` | Role of a newly started agent |
+| | `default_runner` | `claude` | Runner of a newly started agent |
+| | `default_prompt` | `default` | Starting prompt of a newly started agent |
+| `[rewrite]` | `runner`, `model`, `prompt` | `claude`, `sonnet`, built in | The [task writing agent](#task-writing-agent) |
+| `[time]` | `date_format`, `time_format`, `timezone` | `%Y-%m-%d`, `24h`, `UTC` | [Date and time](#date-and-time) |
+| `[keys]` | `<action>` | | [Key bindings](#keys) |
+| `[icons]` | `<name>` | | Icon overrides; `tms config --icons` lists the names |
+| `[runners.<name>]` | | claude, codex, pi, omp, opencode | Agent programs; see [Agent runners](runners.md) |
+| `[prompts]` | `<name>` | | Inline [starting prompts](agents.md#starting-prompts) |
+| `[pricing."<model>"]` | | Anthropic models | [Pricing](#pricing) |
+| `[themes.<name>]` | | five built-in themes | [Themes](#themes) |
+
+### Task writing agent
+
+The agent behind **Rewrite task details** in the new-task form (see
+[Writing tasks with AI](tui.md#writing-tasks-with-ai)). It runs the runner's
+`print` command once and reads the task from its output.
+
+```toml
+[rewrite]
+runner = "claude"   # any entry of [runners] with a `print` command (all built-ins have one)
+model = "haiku"     # empty: the runner's own default (built-in default: sonnet)
+# prompt = """..."""  # {request} is what you wrote; `tms config --default` shows the built-in one
+```
+
+### Date and time
+
+Times are stored in UTC. `[time]` only changes how they are shown, on every
+screen and in briefs, audit output and errors.
+
+```toml
+[time]
+date_format = "%d/%m/%Y"     # strftime: %Y-%m-%d (default), %m/%d/%Y, %d %b %Y
+time_format = "12h"          # 24h (default) | 12h
+timezone = "Europe/Berlin"   # any IANA zone; daylight saving is followed. Default UTC
+```
+
+### Keys
+
+Every action can be rebound, key sequences included. Keys look like `j`, `G`,
+`ctrl-d`, `enter`, `space` or `g g` (a sequence); an empty list unbinds.
+`tms config --keys` lists every action with its current keys.
+
+```toml
+[keys]
+quit = ["ctrl-c", "Z Z"]
+start-agents = ["s", "f5"]
+```
+
+### Pricing
+
+US dollars per million tokens, used to estimate cost from token counts. Costs
+are estimates, not your invoice.
+
+- A key ending in `*` matches every model id that starts with it. A model without an entry shows tokens but no cost.
+- `cache_write` is the 5-minute cache write price, `cache_write_1h` the 1-hour one, `cache_read` the cache read price.
+- `context_window` (tokens, default 200000) is what the agents' context percentage is measured against. Match the window the runner uses.
+
+```toml
+[pricing."my-local-model*"]
+input = 0.0
+output = 0.0
+cache_read = 0.0
+```
+
+### Themes
+
+Colours are `"#rrggbb"`. A theme may name a `base` and override a few colours.
+Files in `~/.config/tms/themes/<name>.toml` are loaded as themes too. `ctrl-t`
+cycles themes in the TUI.
+
+```toml
+[themes.mine]
+base = "tokyo-night"
+accent = "#ff9e64"
+```
+
+## Example
+
+```toml
+[ui]
+theme = "catppuccin-mocha"
+icons = "nerd"
+
+[agent]
+default_runner = "claude"
+default_role = "dev"
+default_prompt = "tests-first"
+require_evidence = true     # agents must attach passing evidence before submit
+lease_secs = 900            # silent this long = stale
+
+[prompts]                   # an inline starting prompt
+review-ready = "You are {session} on {task}. Read {brief}, run `tms agent claim {task}`, and submit only with passing tests."
+```

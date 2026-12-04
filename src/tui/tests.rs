@@ -1848,39 +1848,160 @@ fn descriptions_and_notes_render_as_markdown() {
 
 /// Writes the screens used in the README as JSON cell dumps into `$TMS_SHOTS`.
 /// `docs/render_shots.py` turns them into PNGs.
+/// Positions of a task's criteria.
+fn self_criteria(fx: &Fx, task: i64) -> Vec<u32> {
+    fx.app.store.criteria(task).unwrap().iter().map(|c| c.position).collect()
+}
+
 #[test]
 #[ignore = "regenerates the README screenshots"]
 fn shots() {
     use ratatui::style::{Color, Modifier};
     let Ok(dir) = std::env::var("TMS_SHOTS") else { return };
-    let fx = Fx::seeded();
+    use crate::domain::{Priority, TaskType};
+    use chrono::Duration;
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
     let ctx = fx.app.ctx();
-    // A full board: at least three cards per stage, in different states.
-    for (title, stack) in [("Wishlist sharing", Stack::Frontend), ("Rate-limit login", Stack::Backend)] {
-        fx.task(title, stack, Stage::Backlog);
-    }
-    let blocked = fx.task("Webhook retries", Stack::Backend, Stage::Ready);
-    tasks::set_blocked(&ctx, ME, blocked.id, Some("waiting for API keys")).unwrap();
-    for (title, stack, pct, note) in [
-        ("Extract price formatter", Stack::Frontend, 40, "wiring the coupon field into the cart"),
-        ("Payment webhooks", Stack::Backend, 70, "writing the idempotency test"),
+    // A weekday morning, so times and "ago" labels read like real work.
+    fx.clock.advance(Duration::days(336) + Duration::hours(8) + Duration::minutes(41));
+    let tick = |m: i64| fx.clock.advance(Duration::minutes(m));
+    #[allow(clippy::too_many_arguments)]
+    let mk = |title: &str,
+              kind: TaskType,
+              stack: Stack,
+              priority: Priority,
+              goal: &str,
+              desc: &str,
+              criteria: &[&str],
+              stage: Stage| {
+        tick(7);
+        let input = TaskInput {
+            project: "shop".into(),
+            title: title.into(),
+            kind,
+            stack,
+            priority,
+            goal: goal.into(),
+            description: desc.into(),
+            criteria: criteria.iter().map(|c| c.to_string()).collect(),
+            ..Default::default()
+        };
+        let t = tasks::create(&ctx, ME, input).unwrap();
+        if stage == Stage::Backlog {
+            t
+        } else {
+            tasks::move_to(&ctx, ME, t.id, stage).unwrap()
+        }
+    };
+    let tokens = |k: u64| TokenCounts {
+        input: 50 * k,
+        output: 120 * k,
+        cache_write: 400 * k,
+        cache_write_1h: 0,
+        cache_read: 2_500 * k,
+    };
+    // An agent claims the task, works on its branch and reports as it goes.
+    let work = |t: &Task, stack: AgentStack, steps: &[(i64, &str)], decision: &str, ticked: usize, k: u64| {
+        let name = fx.claim(t.id, stack);
+        crate::services::review::ensure_branches(
+            &ctx,
+            &GitCli,
+            ME,
+            t.id,
+            &[stack],
+            crate::services::review::Checkout::InPlace,
+        )
+        .unwrap();
+        let repo = if stack == AgentStack::Fe { fx.fe.path() } else { fx.be.path() };
+        // Code and a test per task, under the paths a real repository would use.
+        let slug = t.title.to_lowercase().replace([' ', '-'], "_");
+        let (code, test) = if stack == AgentStack::Fe {
+            (format!("src/pages/{slug}.tsx"), format!("src/pages/{slug}.test.tsx"))
+        } else {
+            (format!("src/{slug}.rs"), format!("tests/{slug}.rs"))
+        };
+        for (file, body, msg) in [
+            (&code, "// implementation\n".repeat(40), format!("feat: {}", t.title.to_lowercase())),
+            (&test, "// test case\n".repeat(25), format!("test: cover {}", t.title.to_lowercase())),
+        ] {
+            std::fs::create_dir_all(repo.join(file).parent().unwrap()).unwrap();
+            commit(repo, file, &body, &msg);
+        }
+        for (pct, note) in steps {
+            tick(9);
+            agents::progress(&ctx, &name, *pct, Some(note)).unwrap();
+            agents::log(&ctx, &name, LogLevel::Info, note).unwrap();
+        }
+        agents::decide(&ctx, &name, decision).unwrap();
+        for c in self_criteria(&fx, t.id).into_iter().take(ticked) {
+            agents::check_criterion(&ctx, &name, c, true).unwrap();
+        }
+        agents::report_usage(&ctx, &name, "claude-sonnet-5-5", tokens(k), Some(&format!("m{}", t.id))).unwrap();
+        name
+    };
+    let finish = |t: &Task, stack: AgentStack, steps: &[(i64, &str)], decision: &str, k: u64, summary: &str| {
+        let name = work(t, stack, steps, decision, usize::MAX, k);
+        let ev = EvidenceInput {
+            kind: EvidenceKind::Test,
+            title: "unit tests".into(),
+            command: Some(if stack == AgentStack::Fe { "npm test" } else { "cargo test" }.into()),
+            exit_code: Some(0),
+            body: "test result: ok. 48 passed; 0 failed".into(),
+            passed: Some(true),
+            verified: true,
+        };
+        agents::add_evidence(&ctx, &name, ev).unwrap();
+        agents::submit(&ctx, &name, summary).unwrap();
+    };
+    use AgentStack::{Be, Fe};
+    use Priority::{High, Low, Normal, Urgent};
+    use Stack::{Backend, Frontend, FullStack};
+    use TaskType::{Feature, Fix, Refactor};
+
+    // Done.
+    for (title, kind, stack, side, goal) in [
+        ("Product search", Feature, Backend, Be, "Customers find products by name, brand or SKU"),
+        ("Dark mode", Feature, Frontend, Fe, "The storefront follows the system colour scheme"),
+        ("Guest checkout", Feature, Backend, Be, "Customers can buy without creating an account"),
     ] {
-        let t = fx.task(title, stack, Stage::Ready);
-        let name = fx.claim(t.id, if stack == Stack::Frontend { AgentStack::Fe } else { AgentStack::Be });
-        agents::progress(&ctx, &name, pct, Some(note)).unwrap();
+        let t = mk(
+            title,
+            kind,
+            stack,
+            Normal,
+            goal,
+            "",
+            &["Covered by tests", "Documented in the changelog"],
+            Stage::Ready,
+        );
+        finish(
+            &t,
+            side,
+            &[(50, "implemented the happy path"), (90, "edge cases covered")],
+            "Reused the existing session store",
+            40,
+            "Done; tests and changelog updated",
+        );
+        crate::services::review::approve(&ctx, &GitCli, ME, t.id, None, false).unwrap();
     }
-    // Paused: in progress with nobody working on it.
-    let paused = fx.task("Address autocomplete", Stack::Frontend, Stage::InProgress);
-    tasks::set_progress(&ctx, ME, paused.id, 20).unwrap();
-    // Review cards with different numbers of criteria, so they do not all read 2/2.
-    for (title, criteria) in [
+    // Review.
+    for (title, side, criteria, summary) in [
         (
-            "Order history page",
+            "Order history",
+            Fe,
             &["Orders are listed newest first", "Each order links to its receipt", "Paging works", "Empty state"][..],
+            "Order history page with paging and an empty state",
         ),
-        ("Invoice PDFs", &["A PDF per order", "Totals match the order", "VAT is shown"][..]),
+        (
+            "Invoice PDFs",
+            Be,
+            &["A PDF per order", "Totals match the order", "VAT is shown"][..],
+            "Invoices render as PDF from the order totals",
+        ),
         (
             "Stock alerts",
+            Be,
             &[
                 "Alert below the threshold",
                 "One alert per product a day",
@@ -1888,26 +2009,138 @@ fn shots() {
                 "Muted products stay quiet",
                 "Alerts are logged",
             ][..],
+            "Daily low-stock alerts per product",
         ),
     ] {
-        let input = TaskInput {
-            project: "shop".into(),
-            title: title.into(),
-            goal: "Customers can do it".into(),
-            criteria: criteria.iter().map(|c| c.to_string()).collect(),
-            ..Default::default()
-        };
-        let t = tasks::create(&ctx, ME, input).unwrap();
-        let t = tasks::move_to(&ctx, ME, t.id, Stage::Ready).unwrap();
-        fx.submit(&t);
+        let stack = if side == Fe { Frontend } else { Backend };
+        let t = mk(
+            title,
+            Feature,
+            stack,
+            Normal,
+            "Shop staff and customers get what the title says",
+            "",
+            criteria,
+            Stage::Ready,
+        );
+        finish(
+            &t,
+            side,
+            &[(30, "read the order model"), (70, "endpoint and tests in place"), (95, "polished the copy")],
+            "Kept the v1 API because the mobile app depends on it",
+            55,
+            summary,
+        );
     }
-    for (title, stack) in
-        [("Product search", Stack::Backend), ("Dark mode", Stack::Frontend), ("Guest checkout", Stack::Backend)]
-    {
-        let t = fx.task(title, stack, Stage::Ready);
-        fx.submit(&t);
-        crate::services::review::approve(&ctx, &GitCli, ME, t.id, None, false).unwrap();
+    // Ready and backlog.
+    let blocked = mk(
+        "Webhook retries",
+        Feature,
+        Backend,
+        High,
+        "Failed outgoing webhooks are retried with backoff",
+        "",
+        &["Five retries with backoff", "Gives up and alerts"],
+        Stage::Ready,
+    );
+    tasks::set_blocked(&ctx, ME, blocked.id, Some("waiting for Stripe test keys")).unwrap();
+    mk(
+        "Coupon codes",
+        Feature,
+        FullStack,
+        High,
+        "Customers can redeem a coupon at checkout",
+        "- Coupon field on the cart page\n- Validate and apply the code on the API",
+        &["A valid code reduces the total", "An expired code shows why"],
+        Stage::Ready,
+    );
+    mk(
+        "Saved addresses",
+        Feature,
+        Frontend,
+        Normal,
+        "Customers reuse addresses from earlier orders",
+        "",
+        &["Pick a saved address at checkout"],
+        Stage::Ready,
+    );
+    mk(
+        "Wishlist sharing",
+        Feature,
+        Frontend,
+        Low,
+        "Customers share their wishlist with a link",
+        "",
+        &["Read-only shared link"],
+        Stage::Backlog,
+    );
+    mk(
+        "Rate-limit login",
+        Fix,
+        Backend,
+        High,
+        "Brute-force login attempts are slowed down",
+        "",
+        &["Ten tries a minute per IP"],
+        Stage::Backlog,
+    );
+    mk(
+        "Gift cards",
+        Feature,
+        FullStack,
+        Normal,
+        "Customers buy and redeem gift cards",
+        "",
+        &["Balance shown at checkout"],
+        Stage::Backlog,
+    );
+    // In progress: two agents at work, one task paused.
+    let t = mk("Price formatter", Refactor, Frontend, Normal,
+        "One function formats every price in the storefront",
+        "- Move the four copies of price formatting into `formatPrice`\n- Keep currency rounding as it is\n- Use `Intl.NumberFormat` with the shop locale",
+        &["Every price uses formatPrice", "Rounding matches the old output", "Snapshot tests pass"], Stage::Ready);
+    let fmt = work(
+        &t,
+        Fe,
+        &[(20, "found four copies of the formatter"), (40, "moving currency rounding into formatPrice")],
+        "Used Intl.NumberFormat instead of a library",
+        1,
+        18,
+    );
+    let t = mk(
+        "Payment webhooks",
+        Feature,
+        Backend,
+        Urgent,
+        "Stripe payment events update the order exactly once",
+        "- Verify the Stripe signature\n- Store each event id and ignore repeats\n- Mark the order paid or failed",
+        &["Bad signatures get 400", "A repeated event changes nothing", "Paid and failed orders are updated"],
+        Stage::Ready,
+    );
+    let hook = work(
+        &t,
+        Be,
+        &[(35, "signature check done"), (70, "writing the idempotency test")],
+        "Event ids go in their own table with a unique index",
+        2,
+        31,
+    );
+    let paused = mk(
+        "Address autocomplete",
+        Feature,
+        Frontend,
+        Normal,
+        "Checkout suggests addresses as the customer types",
+        "",
+        &["Suggestions after three letters", "Keyboard selectable"],
+        Stage::InProgress,
+    );
+    tasks::set_progress(&ctx, ME, paused.id, 20).unwrap();
+    tick(3);
+    for name in [&fmt, &hook] {
+        agents::heartbeat(&ctx, name, None).unwrap();
     }
+    tick(2);
     // Readable paths instead of temp dirs: the repositories are copied to a
     // directory literally named `~` in a stage dir that becomes the working
     // directory, so `~/src/plexor-api` still resolves for git. Only this
@@ -1928,7 +2161,7 @@ fn shots() {
         ..Default::default()
     };
     crate::services::projects::edit(&ctx, ME, "shop", paths).unwrap();
-    let mut ui = fx.ui();
+    let mut ui = Ui::new(&fx.app, IconSet::Nerd, false).unwrap();
     // The header names the project instead of "all projects".
     ui.project = Some(fx.app.store.find_project("plexor").unwrap().id);
     ui.reload();
@@ -1963,7 +2196,7 @@ fn shots() {
     press(&mut ui, "esc 4 S j enter G k space space");
     dump(&ui, "agents");
     press(&mut ui, "esc S enter");
-    press(&mut ui, "1 h h h h l s tab tab tab tab tab l tab");
+    press(&mut ui, "1 h h h h l j s tab tab tab tab tab");
     type_text(&mut ui, "Agree the API with {@dev-fe} first");
     ui.toast = None;
     dump(&ui, "start");

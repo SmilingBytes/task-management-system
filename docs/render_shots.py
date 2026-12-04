@@ -59,7 +59,7 @@ def render(src: Path, dst: Path) -> None:
         cx, cy = pad + i * 20 * SCALE, pad // 2 + bar // 2
         d.ellipse((cx - 6 * SCALE, cy - 6 * SCALE, cx + 6 * SCALE, cy + 6 * SCALE), fill=c)
     title = ImageFont.truetype(FONT, 12 * SCALE)
-    d.text((img.width // 2, pad // 2 + bar // 2), "tms", font=title, fill=(86, 95, 137), anchor="mm")
+    d.text((img.width // 2, pad // 2 + bar // 2), "tms — ~/src/plexor", font=title, fill=(86, 95, 137), anchor="mm")
     ox, oy = pad, pad + bar
     for y in range(h):
         for x in range(w):
