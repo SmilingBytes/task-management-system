@@ -48,8 +48,23 @@ Run `tms` to open the board.
 | `/`, `f`, `S`, `p` | Search, filter, sort, project |
 | `space` | Agents view: mark an agent |
 | `ctrl-e`, `ctrl-s` | In forms: open `$EDITOR`, save |
-| `:`, `?` | Command palette, help |
+| `,`, `:`, `?` | Leader menu, command palette, help |
 | `ctrl-t`, `ctrl-r`, `ctrl-c` | Next theme, reload, quit |
+| `U` | Time range of the footer's token and cost total |
+
+Press `,` (the leader key) in any view for a menu of the commands that work
+there, each with its key and a description of what it does in that view. The
+view's own commands come first; search, filter and sort next; going to
+another view and the general keys last. Press a listed key, or move with
+`j`/`k` or the arrows and press `enter`; `h`/`l` jump to the previous or next
+group. `esc`, `q` or `,` again closes it. Rebind it with `leader = ["\\"]`
+under [`[keys]`](configuration.md#keys).
+
+The footer's right end shows tokens used and their estimated cost. Press `U`
+(or click the total) to pick the time range it covers: all time, last hour,
+12 hours, 24 hours, today, 30 days, or a custom length such as `90m`, `3d` or
+`2w`. The choice is saved as [`ui.usage_range`](configuration.md) and shown
+before the total, e.g. `24h · 1.2M tokens`.
 
 Press `?` in any view for the full list, or run `tms config --keys`. Every key
 can be [rebound](configuration.md#keys).

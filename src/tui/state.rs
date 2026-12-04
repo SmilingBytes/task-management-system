@@ -191,6 +191,10 @@ pub enum PickPurpose {
     Project,
     MoveTo(TaskId),
     Palette,
+    /// The leader menu: actions by key, run by their own key or enter.
+    Leader,
+    /// The time range of the footer's usage total.
+    UsageRange,
     Resume(TaskId),
     Attach,
     Terminal(TaskId),
@@ -385,6 +389,8 @@ pub struct Data {
     pub counts: BTreeMap<i64, (usize, usize)>,
     pub sessions: Vec<Session>,
     pub usage: BTreeMap<TaskId, UsageSummary>,
+    /// Every task's usage within `ui.usage_range`, for the footer.
+    pub usage_total: UsageSummary,
     /// Criteria and evidence counts of the tasks in review.
     pub checks: BTreeMap<TaskId, Checks>,
     pub detail: Option<TaskDetail>,
@@ -585,6 +591,8 @@ impl<'a> Ui<'a> {
             );
         }
         self.data.usage = usage::by_task(&ctx, &app.cfg.pricing)?;
+        let since = app.cfg.time.range_start(&app.cfg.ui.usage_range, ctx.now()).map_err(Error::Config)?;
+        self.data.usage_total = usage::total_since(&ctx, &app.cfg.pricing, since)?;
         self.data.detail = match &self.detail {
             Some(d) => match tasks::detail(&ctx, d.task) {
                 Ok(detail) => Some(detail),
@@ -1133,6 +1141,129 @@ impl<'a> Ui<'a> {
         }
     }
 
+    /// Whether an action does something where the user is now. The leader
+    /// menu lists only these; the keys themselves stay bound everywhere.
+    pub fn available(&self, action: Action) -> bool {
+        use Action::*;
+        let (view, detail) = (self.view, self.detail.as_ref());
+        let lists = detail.is_none();
+        let agents = self.in_agents();
+        let in_config = lists && view == View::Config;
+        let in_projects = lists && view == View::Projects;
+        // A task is selected in a task view or opened in its detail.
+        let task =
+            self.selected_task_id().filter(|_| !lists || matches!(view, View::Board | View::List | View::Review));
+        let task_or_agent = task.is_some() || (agents && !self.agent_rows().is_empty());
+        match action {
+            Leader => false,
+            PickProject => lists && matches!(view, View::Board | View::List | View::Review),
+            Search | Filter => lists && view != View::Projects,
+            Sort => lists && matches!(view, View::Board | View::List | View::Review | View::Agents),
+            New => detail.map_or(view != View::Review && view != View::Agents, |d| d.tab == Tab::Notes),
+            Edit => in_config || (in_projects && self.selected_project().is_some()) || task.is_some(),
+            Archive => {
+                (in_config && (self.config_runner().is_some() || self.config_price().is_some()))
+                    || (in_projects && self.selected_project().is_some())
+                    || task.is_some()
+            }
+            OpenLink => task.and_then(|id| self.task(id)).is_some_and(|t| t.link.is_some()),
+            ToggleCriterion => agents || detail.is_some_and(|d| d.tab == Tab::Overview),
+            Resume | Attach | StopAgent | WatchAgent => task_or_agent,
+            Approve | RequestChanges => task.and_then(|id| self.task(id)).is_some_and(|t| t.stage == Stage::Review),
+            FollowUp | Duplicate | StageNext | StagePrev | MoveTo | ToggleBlock | AddCriterion | CopyId
+            | CopyBranch | Terminal | StartAgents | FollowLog | Diff => task.is_some(),
+            _ => true,
+        }
+    }
+
+    /// The leader menu section of an action where the user is now, with its
+    /// rank: this view's own commands first, then finding, then the global ones.
+    pub fn menu_group(&self, action: Action) -> (u8, &'static str) {
+        use Action::*;
+        let view = if self.detail.is_none() { Some(self.view) } else { None };
+        match action {
+            ViewBoard | ViewList | ViewReview | ViewAgents | ViewProjects | ViewConfig | ToggleView | PickProject => {
+                (4, "Go to")
+            }
+            Palette | Help | UsageRange | CycleTheme | Refresh | Quit => (5, "General"),
+            Search | Filter | Sort => (3, "Find"),
+            _ => match action.group() {
+                "Task" if view == Some(View::Projects) => (0, "Project"),
+                "Task" if view == Some(View::Config) => (0, "Settings"),
+                "Task" | "Agents" if view == Some(View::Agents) => (1, "Agent"),
+                "Agents" => (1, "Agents"),
+                "Review" => (2, "Review"),
+                _ => (0, "Task"),
+            },
+        }
+    }
+
+    /// An action's short name in the leader menu: `copy-branch` reads
+    /// "Copy branch", `view-board` "Board"; a few read as what they do here.
+    pub fn menu_label(&self, action: Action) -> String {
+        let here = match action {
+            Action::ToggleCriterion if self.in_agents() => "Mark",
+            Action::ToggleCriterion => "Tick criterion",
+            Action::Archive if self.detail.is_none() && self.view == View::Config => "Remove",
+            Action::New if self.detail.is_some() => "Note",
+            _ => "",
+        };
+        if !here.is_empty() {
+            return here.to_string();
+        }
+        let words = action.name().strip_prefix("view-").unwrap_or(action.name()).replace('-', " ");
+        let mut chars = words.chars();
+        chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+    }
+
+    /// What an action does where the user is now, for the leader menu.
+    pub fn describe(&self, action: Action) -> String {
+        use Action::*;
+        let view = if self.detail.is_none() { Some(self.view) } else { None };
+        let (runner, price) = if view == Some(View::Config) {
+            (self.config_runner().is_some(), self.config_price().is_some())
+        } else {
+            (false, false)
+        };
+        let text = match (action, view) {
+            (New, None) => "Add a note to the task",
+            (New, Some(View::Projects)) => "New project",
+            (New, Some(View::Config)) if runner => "New agent runner",
+            (New, Some(View::Config)) if price => "Prices for another model",
+            (New, Some(View::Config)) => "New starting prompt template",
+            (New, _) => "New task",
+            (Edit, Some(View::Projects)) => "Edit the selected project",
+            (Edit, Some(View::Config)) if runner => "Edit the selected runner",
+            (Edit, Some(View::Config)) if price => "Edit the selected model's prices",
+            (Edit, Some(View::Config)) => "Change the selected setting",
+            (Edit, _) => "Edit the task",
+            (Archive, Some(View::Projects)) => "Archive the selected project and hide its tasks",
+            (Archive, Some(View::Config)) if runner => "Remove the selected runner",
+            (Archive, Some(View::Config)) => "Remove the selected model's prices",
+            (ToggleCriterion, Some(View::Agents)) => "Mark or unmark the agent",
+            (ToggleCriterion, _) => "Tick or untick the selected criterion",
+            (Search, Some(View::Agents)) => "Search agents by session, task, role or model",
+            (Search, Some(View::Config)) => "Search settings",
+            (Search, _) => "Search tasks by title, branch or id",
+            (Filter, Some(View::Agents)) => "Show agents by status or task",
+            (Filter, Some(View::Config)) => "Show one category, or only changed settings",
+            (Filter, _) => "Filter tasks by stack; show archived ones",
+            (Sort, Some(View::Agents)) => "Sort and group agents",
+            (Sort, _) => "Change the order of tasks",
+            (Resume, Some(View::Agents)) => "Resume the selected agent, or continue its conversation",
+            (Attach, Some(View::Agents)) => "Attach to the agent's terminal (marked agents side by side)",
+            (StopAgent, Some(View::Agents)) => "Stop the selected agent",
+            (WatchAgent, Some(View::Agents)) => "Watch the agent's conversation read-only",
+            (Resume, _) => "Resume the task's agents, or continue their conversations",
+            (Attach, _) => "Attach to an agent's terminal",
+            (StopAgent, _) => "Stop one of the task's agents, or all of them",
+            (WatchAgent, _) => "Watch an agent's conversation read-only",
+            (Help, _) => "Every key, in a window",
+            _ => action.description(),
+        };
+        text.to_string()
+    }
+
     pub fn act(&mut self, action: Action) -> Option<Effect> {
         use Action::*;
         match action {
@@ -1611,6 +1742,31 @@ impl<'a> Ui<'a> {
                     .map(|a| PickItem::new(a.description(), self.keymap.keys_for(*a).join(", "), a.name()))
                     .collect();
                 self.pick("Run a command", PickPurpose::Palette, items, 0, true);
+            }
+            Leader => {
+                // Move keys are left out: they move through the menu itself.
+                let mut actions: Vec<Action> =
+                    Action::ALL.iter().copied().filter(|a| a.group() != "Move" && self.available(*a)).collect();
+                actions.sort_by_key(|a| self.menu_group(*a).0);
+                let items = actions
+                    .into_iter()
+                    .map(|a| PickItem::new(self.keymap.keys_for(a).join(", "), self.describe(a), a.name()))
+                    .collect();
+                let here = match &self.detail {
+                    Some(d) => format!("{} · {}", format_id(d.task), d.tab.label()),
+                    None => self.view.label().to_string(),
+                };
+                self.pick(&format!("Leader · {here}"), PickPurpose::Leader, items, 0, false);
+            }
+            UsageRange => {
+                let current = self.app.cfg.ui.usage_range.clone();
+                let mut items: Vec<PickItem> = USAGE_RANGES.iter().map(|(v, l)| PickItem::new(*l, "", *v)).collect();
+                let at = items.iter().position(|i| i.value == current).unwrap_or_else(|| {
+                    items.push(PickItem::new(range_label(&current), "custom", current.clone()));
+                    items.len() - 1
+                });
+                items.push(PickItem::new("Custom…", "90m, 3d, 2w …", "custom"));
+                self.pick("Token and cost total over", PickPurpose::UsageRange, items, at, false);
             }
             Help => self.show_help(),
             CycleTheme => {
@@ -2384,8 +2540,11 @@ impl<'a> Ui<'a> {
             Dialog::Picker(mut p) => {
                 let count = p.visible().len();
                 let typing = p.filter.is_some();
+                let leader = p.purpose == PickPurpose::Leader;
                 match (key.code, key.ctrl) {
-                    (KeyCode::Esc, _) | (KeyCode::Char('c'), true) => return None,
+                    (KeyCode::Esc, _) => return None,
+                    // In the leader menu ctrl-c is the listed quit key.
+                    (KeyCode::Char('c'), true) if !leader => return None,
                     (KeyCode::Enter, _) => {
                         let value = p.visible().get(p.selected).map(|i| i.value.clone())?;
                         return self.picked(p.purpose, &value);
@@ -2399,6 +2558,23 @@ impl<'a> Ui<'a> {
                     }
                     _ => match self.nav(key) {
                         Some(Action::Back) => return None,
+                        Some(Action::Leader) if leader => return None,
+                        // h and l jump to the first command of the next or previous group.
+                        Some(a @ (Action::Left | Action::Right)) if leader && count > 0 => {
+                            let group =
+                                |i: usize| Action::from_name(&p.items[i].value).map_or("", |a| self.menu_group(a).1);
+                            let start =
+                                |at: usize| (0..=at).rev().take_while(|&i| group(i) == group(at)).last().unwrap_or(at);
+                            let here = start(p.selected);
+                            p.selected = if a == Action::Right {
+                                (here..count).find(|&i| group(i) != group(here)).unwrap_or(here)
+                            } else if here > 0 {
+                                start(here - 1)
+                            } else {
+                                0
+                            };
+                        }
+                        Some(a) if leader && p.items.iter().any(|i| i.value == a.name()) => return self.act(a),
                         Some(a) => {
                             if let Some(by) = self.scroll_amount(a) {
                                 move_by(&mut p.selected, count, by);
@@ -2976,7 +3152,21 @@ impl<'a> Ui<'a> {
                     self.move_task(id, stage);
                 }
             }
-            PickPurpose::Palette => {
+            PickPurpose::UsageRange if value == "custom" => {
+                let field = Field::text("value", "Range", &app.cfg.ui.usage_range)
+                    .hint("A length back from now: 90m, 6h, 3d, 2w; or all, today");
+                self.form(FormPurpose::Setting("ui.usage_range".into()), Form::new("Custom time range", vec![field]));
+            }
+            PickPurpose::UsageRange => {
+                return match config_edit::set(&app.paths, "ui.usage_range", value) {
+                    Ok(_) => Some(Effect::Reload(format!("Usage total: {}", range_label(value)))),
+                    Err(e) => {
+                        self.fail(e);
+                        None
+                    }
+                };
+            }
+            PickPurpose::Palette | PickPurpose::Leader => {
                 if let Some(action) = Action::from_name(value) {
                     return self.act(action);
                 }
@@ -3218,4 +3408,19 @@ fn parse_meta_list(text: &str) -> Result<Vec<(String, String)>> {
 fn fuzzy(text: &str, query: &str) -> bool {
     let mut chars = text.chars().flat_map(char::to_lowercase);
     query.chars().flat_map(char::to_lowercase).filter(|c| !c.is_whitespace()).all(|q| chars.any(|c| c == q))
+}
+
+/// The ranges the usage picker offers, as `(ui.usage_range, label)`.
+pub const USAGE_RANGES: &[(&str, &str)] = &[
+    ("all", "All time"),
+    ("1h", "Last hour"),
+    ("12h", "Last 12 hours"),
+    ("24h", "Last 24 hours"),
+    ("today", "Today"),
+    ("30d", "Last 30 days"),
+];
+
+/// How a `ui.usage_range` reads: `Last 24 hours`, or `Last 90m` for a custom one.
+pub fn range_label(range: &str) -> String {
+    USAGE_RANGES.iter().find(|(v, _)| *v == range).map_or_else(|| format!("Last {range}"), |(_, l)| l.to_string())
 }

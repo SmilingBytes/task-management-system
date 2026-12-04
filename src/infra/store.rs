@@ -988,14 +988,19 @@ impl Store {
         Ok(())
     }
 
-    /// Token totals per `(task, session, model)`, for one task or for all.
-    pub fn usage_totals(&self, task_id: Option<TaskId>) -> Result<Vec<(TaskId, String, String, TokenCounts)>> {
+    /// Token totals per `(task, session, model)`, for one task or for all,
+    /// of responses at or after `since` (all of them when `None`).
+    pub fn usage_totals(
+        &self,
+        task_id: Option<TaskId>,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<Vec<(TaskId, String, String, TokenCounts)>> {
         let mut stmt = self.conn.prepare(
             "SELECT task_id, session, model, sum(input), sum(output), sum(cache_write), sum(cache_read), sum(cache_write_1h)
-             FROM usage WHERE (?1 IS NULL OR task_id=?1)
+             FROM usage WHERE (?1 IS NULL OR task_id=?1) AND (?2 IS NULL OR at >= ?2)
              GROUP BY task_id, session, model ORDER BY task_id, min(id)",
         )?;
-        let rows = stmt.query_map([task_id], usage_row)?;
+        let rows = stmt.query_map(params![task_id, opt_ts(since)], usage_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1311,7 +1316,7 @@ pub(crate) mod tests {
         let other = s.insert_task(&task(pid, "Other")).unwrap();
         s.upsert_usage(other, "c", "m1", "x", &t(9, 9, 9, 9), t0()).unwrap();
 
-        let rows = s.usage_totals(Some(tid)).unwrap();
+        let rows = s.usage_totals(Some(tid), None).unwrap();
         assert_eq!(
             rows,
             vec![
@@ -1320,7 +1325,7 @@ pub(crate) mod tests {
                 (tid, "b".to_string(), "m1".to_string(), t(100, 0, 0, 0)),
             ]
         );
-        assert_eq!(s.usage_totals(None).unwrap().len(), 4);
+        assert_eq!(s.usage_totals(None, None).unwrap().len(), 4);
 
         // Latest per session: the newest time wins, then the later insert; a re-recorded message keeps its place.
         s.upsert_usage(tid, "b", "m1", "old", &t(5, 0, 0, 0), t0() - chrono::Duration::seconds(1)).unwrap();

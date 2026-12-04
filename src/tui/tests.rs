@@ -1102,6 +1102,60 @@ fn attach_works_from_every_task_view_in_every_stage() {
     assert_eq!(toast(&ui), "No running agent here");
 }
 
+fn footer_line(ui: &Ui) -> String {
+    screen(ui).lines().rfind(|l| l.contains(" tokens · ")).unwrap_or_default().to_string()
+}
+
+#[test]
+fn footer_usage_total_follows_the_saved_time_range() {
+    let mut fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let dev =
+        agents::claim(&fx.app.ctx(), t.id, ClaimRequest { role: "dev".into(), ..Default::default() }).unwrap().name;
+    let old = TokenCounts { input: 700_000, ..Default::default() };
+    agents::report_usage(&fx.app.ctx(), &dev, "claude-sonnet-5-5", old, Some("m1")).unwrap();
+    fx.clock.advance(chrono::Duration::days(2));
+    let new = TokenCounts { input: 5_000, ..Default::default() };
+    agents::report_usage(&fx.app.ctx(), &dev, "claude-sonnet-5-5", new, Some("m2")).unwrap();
+    {
+        let ui = fx.ui();
+        let footer = footer_line(&ui);
+        assert!(footer.contains("705.0k tokens") && !footer.contains("24h"), "{footer}");
+        // Every view's footer offers the leader menu.
+        assert!(footer.contains(", ") && footer.contains("menu"), "{footer}");
+    }
+    {
+        let mut ui = fx.ui();
+        press(&mut ui, "U");
+        assert!(screen(&ui).contains("Token and cost total over"));
+        assert_eq!(press(&mut ui, "j j j enter"), Some(Effect::Reload("Usage total: Last 24 hours".into())));
+    }
+    fx.app.cfg = Config::load(&fx.app.paths).unwrap();
+    assert_eq!(fx.app.cfg.ui.usage_range, "24h");
+    assert!(std::fs::read_to_string(&fx.app.paths.config_file).unwrap().contains("usage_range = \"24h\""));
+    {
+        let ui = fx.ui();
+        let footer = footer_line(&ui);
+        assert!(footer.contains("24h · 5.0k tokens"), "{footer}");
+        // Custom: a bad length is explained, a good one saved.
+        let mut ui = ui;
+        press(&mut ui, "U G enter ctrl-u");
+        type_text(&mut ui, "3y");
+        assert_eq!(press(&mut ui, "enter"), None);
+        assert!(form_error(&ui).contains("must be all, today"), "{}", form_error(&ui));
+        press(&mut ui, "ctrl-u");
+        type_text(&mut ui, "3d");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved ui.usage_range".into())));
+    }
+    fx.app.cfg = Config::load(&fx.app.paths).unwrap();
+    let mut ui = fx.ui();
+    assert!(footer_line(&ui).contains("3d · 705.0k tokens"), "{}", footer_line(&ui));
+    // The custom range is offered as the current choice next time.
+    press(&mut ui, "U");
+    assert!(matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.items[p.selected].value == "3d"));
+}
+
 #[test]
 fn agents_show_how_full_their_context_is() {
     let fx = Fx::empty(&["tmux", "claude"]);
@@ -1356,6 +1410,117 @@ fn diff_of_a_task_without_a_branch_says_so() {
     );
     assert!(screen(&ui).contains("does not exist here yet"));
     assert_eq!(press(&mut ui, "ctrl-c"), Some(Effect::Quit));
+}
+
+#[test]
+fn leader_menu_lists_actions_and_runs_them() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    press(&mut ui, ",");
+    let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("leader opens no menu") };
+    assert_eq!(p.purpose, PickPurpose::Leader);
+    assert!(p.items.iter().all(|i| i.value != "down" && i.value != "leader"), "move keys and itself are not listed");
+    let s = screen_sized(&ui, 130, 80);
+    assert!(s.contains("Leader · Board") && s.contains("TASK") && s.contains("GENERAL"), "{s}");
+    // Key, label and help text on one row.
+    assert!(s.lines().any(|l| l.contains(" : ") && l.contains("Palette") && l.contains("Command palette")), "{s}");
+    assert!(s.lines().any(|l| l.contains("y b") && l.contains("Copy branch") && l.contains("Copy the branch name")));
+    assert!(s.contains("Go to the list view") && !s.contains("quit view"), "{s}");
+
+    // This view's own commands come first, the global ones last.
+    let order: Vec<&str> = ["TASK", "AGENTS", "REVIEW", "FIND", "GO TO", "GENERAL"]
+        .iter()
+        .map(|h| s.find(&format!(" {h} ─")).map(|_| *h).unwrap_or("missing"))
+        .collect();
+    assert!(!order.contains(&"missing"), "{order:?}");
+    let at = |h: &str| s.find(&format!(" {h} ─")).unwrap();
+    assert!(at("TASK") < at("AGENTS") && at("REVIEW") < at("FIND") && at("FIND") < at("GO TO"));
+    assert!(at("GO TO") < at("GENERAL"));
+    let selected = |ui: &Ui| match &ui.dialog {
+        Some(Dialog::Picker(p)) => p.items[p.selected].value.clone(),
+        _ => panic!("no menu"),
+    };
+    assert_eq!(selected(&ui), "new");
+    // l and h jump a group, j/k and the arrows move one row.
+    press(&mut ui, "l");
+    assert_eq!(selected(&ui), "start-agents");
+    press(&mut ui, "j h");
+    assert_eq!(selected(&ui), "new", "h from inside a group goes to the previous group's start");
+    press(&mut ui, "h");
+    assert_eq!(selected(&ui), "new", "stays put at the first group");
+    press(&mut ui, "l l l l");
+    assert_eq!(selected(&ui), "view-board");
+    press(&mut ui, "l l");
+    assert_eq!(selected(&ui), "palette", "stays at the last group");
+    press(&mut ui, "h left");
+    assert_eq!(selected(&ui), "search");
+    press(&mut ui, "l j k j down enter");
+    assert_eq!(ui.view, View::Review);
+    assert!(ui.dialog.is_none());
+    // A listed key runs its action, sequences included.
+    press(&mut ui, ", 2");
+    assert_eq!(ui.view, View::List);
+    assert!(ui.dialog.is_none());
+    press(&mut ui, ", ?");
+    assert!(screen(&ui).contains("Keys"));
+    press(&mut ui, "esc , d");
+    assert!(ui.dialog.is_some(), "waits for the rest of 'd d'");
+    // Esc, q and the leader again close it; ctrl-c is the listed quit.
+    for close in [", esc", ", q", ", ,"] {
+        press(&mut ui, close);
+        assert!(ui.dialog.is_none(), "{close}");
+    }
+    assert_eq!(press(&mut ui, ", ctrl-c"), Some(Effect::Quit));
+
+    // Every view's footer, and a task's, offers the menu right after back.
+    for keys in ["1", "2", "3", "4", "5", "6", "1 enter"] {
+        press(&mut ui, &format!("esc esc {keys}"));
+        let s = screen(&ui);
+        let footer = s.lines().rfind(|l| l.contains("esc")).unwrap_or_default();
+        assert!(footer.contains(",  menu"), "{keys}: {footer}");
+    }
+    press(&mut ui, "esc");
+
+    // Only what works in the current view is listed.
+    let listed = |ui: &Ui| match &ui.dialog {
+        Some(Dialog::Picker(p)) => p.items.iter().map(|i| i.value.clone()).collect::<Vec<_>>(),
+        _ => panic!("no menu"),
+    };
+    press(&mut ui, "1 ,");
+    let board = listed(&ui);
+    assert!(board.iter().any(|a| a == "copy-branch") && board.iter().any(|a| a == "start-agents"));
+    assert!(!board.iter().any(|a| a == "approve" || a == "open-link" || a == "toggle-criterion"), "{board:?}");
+    press(&mut ui, "esc 5 ,");
+    let projects = listed(&ui);
+    assert!(projects.iter().any(|a| a == "edit") && projects.iter().any(|a| a == "archive"));
+    assert!(!projects.iter().any(|a| a == "copy-branch" || a == "search" || a == "sort"), "{projects:?}");
+    let s = screen(&ui);
+    assert!(s.contains("Leader · Projects") && s.contains(" PROJECT ─"), "{s}");
+    // Descriptions say what the key does here: the project, not a task.
+    assert!(s.contains("Archive the selected project") && s.contains("Edit the selected project"), "{s}");
+    assert!(!s.contains("Archive the task") && !s.contains(" TASK ─"), "{s}");
+    press(&mut ui, "esc 4 ,");
+    let s = screen(&ui);
+    assert!(s.contains("Mark or unmark the agent") && s.contains("Search agents"), "{s}");
+    let agents = listed(&ui);
+    assert!(agents.iter().any(|a| a == "search") && !agents.iter().any(|a| a == "attach" || a == "new"), "{agents:?}");
+    press(&mut ui, "esc 1 enter ,");
+    let detail = listed(&ui);
+    assert!(detail.iter().any(|a| a == "toggle-criterion") && !detail.iter().any(|a| a == "search"), "{detail:?}");
+    assert!(screen(&ui).contains("Leader · T-"));
+    // A key whose action is not listed here does nothing in the menu.
+    press(&mut ui, "esc esc 5 , y b");
+    assert!(ui.dialog.is_some());
+    press(&mut ui, "esc");
+
+    // The leader key comes from the [keys] table.
+    let mut fx = Fx::seeded();
+    fx.app.cfg.keys.insert("leader".into(), vec!["\\".into()]);
+    let mut ui = fx.ui();
+    press(&mut ui, ",");
+    assert!(ui.dialog.is_none());
+    press(&mut ui, "\\");
+    assert!(matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.purpose == PickPurpose::Leader));
 }
 
 #[test]

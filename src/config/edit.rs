@@ -21,6 +21,7 @@ pub const PRICE_FIELDS: &[&str] = &["input", "output", "cache_write", "cache_wri
 const ABOUT: &[(&str, &str)] = &[
     ("ui.theme", "Colour theme"),
     ("ui.icons", "auto, nerd, unicode or ascii"),
+    ("ui.usage_range", "Footer token and cost total: all, today, or a length such as 1h, 24h, 30d, 90m, 2w"),
     ("ui.refresh_ms", "How often the TUI looks for changes, in ms (at least 100)"),
     ("agent.lease_secs", "Seconds without a heartbeat before an agent is stale (at least 10)"),
     ("agent.require_evidence", "Agents must attach evidence before they submit"),

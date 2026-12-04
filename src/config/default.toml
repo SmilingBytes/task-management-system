@@ -11,6 +11,10 @@ theme = "tokyo-night"
 icons = "auto"
 # How often the TUI checks the database for changes made by agents.
 refresh_ms = 1000
+# Time range of the token and cost total in the footer: "all", "today", or a
+# length back from now such as "1h", "12h", "24h", "30d", "90m", "2w".
+# `U` in the TUI picks one and saves it here.
+usage_range = "all"
 
 [agent]
 # A claim without a heartbeat for this long is shown as stale and may be
@@ -71,6 +75,7 @@ timezone = "UTC"
 # Key bindings: action = ["key", "other key"]. Keys look like "j", "G",
 # "ctrl-d", "enter", "space", "g g" (a sequence). An empty list unbinds.
 # `tms config --keys` lists every action with its current keys.
+# `leader` (default ",") opens a menu of the actions that work in the current view.
 [keys]
 
 # Icon overrides: name = "glyph". `tms config --icons` lists the names.

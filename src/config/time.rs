@@ -73,6 +73,34 @@ impl TimeConfig {
         }
     }
 
+    /// Start of a usage time range: `all` (no start), `today` (local
+    /// midnight) or a length back from `now` such as `90m`, `24h`, `30d`, `2w`.
+    pub fn range_start(&self, range: &str, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, String> {
+        let bad =
+            || format!("ui.usage_range = \"{range}\" must be all, today or a length such as 1h, 24h, 30d, 90m or 2w");
+        match range.trim() {
+            "all" => return Ok(None),
+            "today" => {
+                let midnight = now.with_timezone(&self.tz()).date_naive().and_hms_opt(0, 0, 0).ok_or_else(bad)?;
+                // A midnight skipped by daylight saving starts the day at its first real minute.
+                let local = midnight.and_local_timezone(self.tz()).earliest().unwrap_or(now.with_timezone(&self.tz()));
+                return Ok(Some(local.with_timezone(&Utc)));
+            }
+            _ => {}
+        }
+        let r = range.trim();
+        let (n, unit) = r.split_at(r.len().saturating_sub(1));
+        let n: i64 = n.parse().ok().filter(|n| *n > 0).ok_or_else(bad)?;
+        let span = match unit {
+            "m" => chrono::Duration::try_minutes(n),
+            "h" => chrono::Duration::try_hours(n),
+            "d" => chrono::Duration::try_days(n),
+            "w" => chrono::Duration::try_weeks(n),
+            _ => None,
+        };
+        span.and_then(|s| now.checked_sub_signed(s)).map(Some).ok_or_else(bad)
+    }
+
     /// The zone's abbreviation at `at`: `UTC`, `CET`, `EDT`.
     pub fn zone(&self, at: DateTime<Utc>) -> String {
         at.with_timezone(&self.tz()).format("%Z").to_string()
@@ -119,6 +147,23 @@ mod tests {
         let now = Utc.with_ymd_and_hms(2026, 3, 1, 22, 30, 0).unwrap(); // 23:30 in Berlin
         assert_eq!(berlin.when(now - chrono::Duration::hours(2), now), "21:30");
         assert_eq!(berlin.when(now + chrono::Duration::hours(1), now), "02.03.2026 00:30");
+    }
+
+    #[test]
+    fn usage_ranges() {
+        let now = Utc.with_ymd_and_hms(2026, 3, 1, 22, 30, 0).unwrap(); // 23:30 in Berlin
+        let utc = tc("%Y", "24h", "UTC");
+        assert_eq!(utc.range_start("all", now), Ok(None));
+        for (r, back) in [("1h", 60), ("12h", 720), ("24h", 1440), ("30d", 43200), ("90m", 90), ("2w", 20160)] {
+            assert_eq!(utc.range_start(r, now), Ok(Some(now - chrono::Duration::minutes(back))), "{r}");
+        }
+        assert_eq!(utc.range_start("today", now), Ok(Some(Utc.with_ymd_and_hms(2026, 3, 1, 0, 0, 0).unwrap())));
+        // Berlin's midnight is 23:00 UTC the day before.
+        let berlin = tc("%Y", "24h", "Europe/Berlin");
+        assert_eq!(berlin.range_start("today", now), Ok(Some(Utc.with_ymd_and_hms(2026, 2, 28, 23, 0, 0).unwrap())));
+        for bad in ["", "h", "0h", "-1h", "1y", "week", "1.5h", "99999999999w"] {
+            assert!(utc.range_start(bad, now).unwrap_err().contains("must be all, today"), "{bad}");
+        }
     }
 
     #[test]

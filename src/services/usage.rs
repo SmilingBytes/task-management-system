@@ -72,14 +72,25 @@ pub fn summary(ctx: &Ctx, pricing: &BTreeMap<String, Price>, id: TaskId) -> Resu
     ctx.store.task(id)?;
     let rows =
         |all: Vec<(TaskId, String, String, TokenCounts)>| all.into_iter().map(|(_, s, m, t)| (s, m, t)).collect();
-    let summary = UsageSummary::build(rows(ctx.store.usage_totals(Some(id))?), pricing);
+    let summary = UsageSummary::build(rows(ctx.store.usage_totals(Some(id), None)?), pricing);
     Ok(summary.with_context(rows(ctx.store.usage_latest(Some(id))?), pricing))
+}
+
+/// Tokens and estimated cost of every task together, of responses at or
+/// after `since` (all of them when `None`).
+pub fn total_since(
+    ctx: &Ctx,
+    pricing: &BTreeMap<String, Price>,
+    since: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<UsageSummary> {
+    let rows = ctx.store.usage_totals(None, since)?.into_iter().map(|(_, s, m, t)| (s, m, t)).collect();
+    Ok(UsageSummary::build(rows, pricing))
 }
 
 /// Tokens and estimated cost of every task that has usage.
 pub fn by_task(ctx: &Ctx, pricing: &BTreeMap<String, Price>) -> Result<BTreeMap<TaskId, UsageSummary>> {
     let mut grouped: BTreeMap<TaskId, Vec<(String, String, TokenCounts)>> = BTreeMap::new();
-    for (task, session, model, tokens) in ctx.store.usage_totals(None)? {
+    for (task, session, model, tokens) in ctx.store.usage_totals(None, None)? {
         grouped.entry(task).or_default().push((session, model, tokens));
     }
     let mut latest: BTreeMap<TaskId, Vec<(String, String, TokenCounts)>> = BTreeMap::new();

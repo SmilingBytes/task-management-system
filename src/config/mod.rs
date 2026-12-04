@@ -35,6 +35,8 @@ pub struct UiConfig {
     /// `auto`, `nerd`, `unicode` or `ascii`.
     pub icons: String,
     pub refresh_ms: u64,
+    /// Time range of the footer's token and cost total: `all`, `today`, `24h`, `30d` …
+    pub usage_range: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -272,6 +274,7 @@ impl Config {
             return bad("ui.refresh_ms must be at least 100".to_string());
         }
         self.time.validate().map_err(Error::Config)?;
+        self.time.range_start(&self.ui.usage_range, chrono::Utc::now()).map_err(Error::Config)?;
         crate::domain::naming::check_role(&self.agent.default_role).map_err(|e| Error::Config(e.to_string()))?;
         for (name, r) in &self.runners {
             if r.bin.trim().is_empty() || r.start.trim().is_empty() {

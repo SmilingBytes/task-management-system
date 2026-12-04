@@ -91,7 +91,9 @@ actions! {
     Diff => ("diff", "Review", ["D"], "Show what the branch changes"),
 
     Palette => ("palette", "General", [":"], "Command palette"),
+    Leader => ("leader", "General", [","], "Leader menu: every command with its key"),
     Help => ("help", "General", ["?"], "Show this help"),
+    UsageRange => ("usage-range", "General", ["U"], "Time range of the footer's token and cost total"),
     CycleTheme => ("cycle-theme", "General", ["ctrl-t"], "Next colour theme"),
     Refresh => ("refresh", "General", ["ctrl-r"], "Reload and check agent sessions"),
     Quit => ("quit", "General", ["ctrl-c"], "Quit"),
