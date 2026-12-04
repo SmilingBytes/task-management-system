@@ -10,6 +10,10 @@ theme = "tokyo-night"
 # render in your terminal and remembers the answer.
 icons = "auto"
 mouse = "auto"
+# The screen behind popups, menus and boxed views shows through this colour:
+# opacity 0 leaves it as it is, 100 hides it.
+backdrop_color = "#000000"
+backdrop_opacity = 60
 # How often the TUI checks the database for changes made by agents.
 refresh_ms = 1000
 # Time range of the token and cost total in the footer: "all", "today", or a

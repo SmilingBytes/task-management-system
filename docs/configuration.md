@@ -140,6 +140,19 @@ accent = "#ff9e64"
 | `on` | All of `auto`, and in agent terminals, shells and the watch view a click focuses a pane, the wheel scrolls the pane under it (up on a live terminal opens watch mode there to scroll back) |
 | `off` | No mouse: the terminal's own selection works, and real tmux terminals leave the mouse alone too |
 
+## Backdrop
+
+Popups, menus, help, forms and boxed agent, watch and shell views sit over
+the screen behind them, which shows through `ui.backdrop_color` (`#rrggbb`,
+default `#000000`) at `ui.backdrop_opacity` (0 see-through to 100 solid,
+default 60): its text and colours are faded and darkened toward that colour.
+
+```toml
+[ui]
+backdrop_color = "#1a1b26"
+backdrop_opacity = 75
+```
+
 ## Example
 
 ```toml

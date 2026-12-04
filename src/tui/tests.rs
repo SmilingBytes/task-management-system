@@ -3617,3 +3617,22 @@ fn live_terminals_without_control_mode_are_polled_in_one_tmux_call() {
     ui.poll_live();
     assert!(screen(&ui).contains("ended"));
 }
+
+#[test]
+fn popups_sit_over_the_configured_backdrop() {
+    let mut fx = Fx::empty(&[]);
+    fx.app.cfg.ui.backdrop_color = "#102030".into();
+    fx.app.cfg.ui.backdrop_opacity = 100;
+    let mut ui = fx.ui();
+    press(&mut ui, "?");
+    let mut terminal = Terminal::new(TestBackend::new(130, 36)).unwrap();
+    terminal.draw(|f| draw(f, &ui)).unwrap();
+    assert_eq!(terminal.backend().buffer()[(0, 0)].bg, ratatui::style::Color::Rgb(0x10, 0x20, 0x30), "solid hides it");
+    fx.app.cfg.ui.backdrop_opacity = 0;
+    let mut ui = fx.ui();
+    let plain = screen(&ui);
+    press(&mut ui, "?");
+    terminal.draw(|f| draw(f, &ui)).unwrap();
+    assert_eq!(terminal.backend().buffer()[(0, 0)].bg, ui.theme.bg, "see-through leaves it");
+    assert!(plain.lines().next() == screen(&ui).lines().next());
+}

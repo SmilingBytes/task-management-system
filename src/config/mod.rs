@@ -37,6 +37,10 @@ pub struct UiConfig {
     /// `auto`: clicks, the wheel and key caps; `on`: also focusing and
     /// scrolling the panes of agent terminals and shells; `off`: no mouse.
     pub mouse: String,
+    /// Colour laid over the screen behind a popup, as `#rrggbb`.
+    pub backdrop_color: String,
+    /// How much of that colour covers it, 0 (see-through) to 100 (solid).
+    pub backdrop_opacity: u8,
     pub refresh_ms: u64,
     /// Time range of the footer's token and cost total: `all`, `today`, `24h`, `30d` …
     pub usage_range: String,
@@ -273,6 +277,12 @@ impl Config {
         if !["auto", "on", "off"].contains(&self.ui.mouse.as_str()) {
             return bad(format!("ui.mouse = \"{}\" must be auto, on or off", self.ui.mouse));
         }
+        if theme::parse_color(&self.ui.backdrop_color).is_none() {
+            return bad(format!("ui.backdrop_color = \"{}\" must be a colour such as #000000", self.ui.backdrop_color));
+        }
+        if self.ui.backdrop_opacity > 100 {
+            return bad("ui.backdrop_opacity must be 0 to 100".to_string());
+        }
         if self.agent.lease_secs < 10 {
             return bad("agent.lease_secs must be at least 10".to_string());
         }
@@ -456,6 +466,8 @@ mod tests {
             ("not toml at all [", "expected"),
             ("[ui]\nicons = \"emoji\"", "auto, nerd, unicode or ascii"),
             ("[ui]\nmouse = \"yes\"", "auto, on or off"),
+            ("[ui]\nbackdrop_color = \"dark\"", "a colour such as"),
+            ("[ui]\nbackdrop_opacity = 101", "0 to 100"),
             ("[ui]\ntheme = \"missing\"", "theme 'missing'"),
             ("[ui]\nrefresh_ms = 5", "at least 100"),
             ("[agent]\nlease_secs = 1", "at least 10"),

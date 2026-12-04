@@ -173,9 +173,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
     }
     p.footer(f, foot);
     if ui.transcript.is_some() || ui.live.is_some() {
-        for cell in f.buffer_mut().content.iter_mut() {
-            cell.set_fg(t.faint);
-        }
+        backdrop(f.buffer_mut(), ui);
     }
     if let Some(live) = &ui.live {
         p.live(f, area, live);
@@ -184,9 +182,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
     }
     if let Some(dialog) = &ui.dialog {
         // Push the screen behind the dialog back so the dialog reads first.
-        for cell in f.buffer_mut().content.iter_mut() {
-            cell.set_fg(t.faint);
-        }
+        backdrop(f.buffer_mut(), ui);
         match dialog {
             Dialog::Form { form, .. } => p.form(f, area, form),
             Dialog::Picker(picker) => p.picker(f, area, picker),
@@ -2676,9 +2672,6 @@ impl Painter<'_, '_> {
             centered(area, area.width.saturating_sub(4).clamp(20, most), area.height.saturating_sub(2))
         };
         ui.hit(outer, Hit::Dialog);
-        if !ui.watch_full {
-            frost(f.buffer_mut(), outer, &ui.theme);
-        }
         f.render_widget(Clear, outer);
         f.render_widget(Block::new().style(Style::new().bg(ui.theme.panel).fg(ui.theme.text)), outer);
         let [body, keys] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(outer);
@@ -3002,23 +2995,18 @@ fn table_row(rows: &[Said], n: usize, room: usize, t: &crate::config::theme::The
     spans
 }
 
-/// Frosted glass over everything but `keep`: the screen behind a boxed view
-/// shows through faded and tinted, its text soft shapes rather than words.
-fn frost(buf: &mut ratatui::buffer::Buffer, keep: Rect, t: &crate::config::theme::Theme) {
-    let area = buf.area;
-    for y in area.top()..area.bottom() {
-        for x in area.left()..area.right() {
-            if keep.contains(ratatui::layout::Position { x, y }) {
-                continue;
-            }
-            let cell = &mut buf[(x, y)];
-            // Terminal default colours cannot be mixed; the theme's stand in for them.
-            let rgb = |c: Color, or: Color| if matches!(c, Color::Rgb(..)) { c } else { or };
-            let bg = blend(rgb(cell.bg, t.bg), t.panel, 0.6);
-            cell.fg = blend(rgb(cell.fg, t.text), bg, 0.22);
-            cell.bg = bg;
-            cell.modifier = Modifier::empty();
-        }
+/// The screen behind a popup seen through `ui.backdrop_color` at
+/// `ui.backdrop_opacity`: colours and text faded and darkened toward it.
+fn backdrop(buf: &mut ratatui::buffer::Buffer, ui: &Ui) {
+    let (t, cfg) = (&ui.theme, &ui.app.cfg.ui);
+    let tint = crate::config::theme::parse_color(&cfg.backdrop_color).unwrap_or(Color::Rgb(0, 0, 0));
+    let cover = f32::from(cfg.backdrop_opacity.min(100)) / 100.0;
+    // Terminal default colours cannot be mixed; the theme's stand in for them.
+    let rgb = |c: Color, or: Color| if matches!(c, Color::Rgb(..)) { c } else { or };
+    for cell in buf.content.iter_mut() {
+        cell.bg = blend(tint, rgb(cell.bg, t.bg), cover);
+        cell.fg = blend(tint, rgb(cell.fg, t.text), cover);
+        cell.modifier = Modifier::empty();
     }
 }
 
