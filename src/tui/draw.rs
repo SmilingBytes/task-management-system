@@ -2676,6 +2676,9 @@ impl Painter<'_, '_> {
             centered(area, area.width.saturating_sub(4).clamp(20, most), area.height.saturating_sub(2))
         };
         ui.hit(outer, Hit::Dialog);
+        if !ui.watch_full {
+            frost(f.buffer_mut(), outer, &ui.theme);
+        }
         f.render_widget(Clear, outer);
         f.render_widget(Block::new().style(Style::new().bg(ui.theme.panel).fg(ui.theme.text)), outer);
         let [body, keys] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(outer);
@@ -2997,6 +3000,26 @@ fn table_row(rows: &[Said], n: usize, room: usize, t: &crate::config::theme::The
         spans.push(Span::styled(cell, style));
     }
     spans
+}
+
+/// Frosted glass over everything but `keep`: the screen behind a boxed view
+/// shows through faded and tinted, its text soft shapes rather than words.
+fn frost(buf: &mut ratatui::buffer::Buffer, keep: Rect, t: &crate::config::theme::Theme) {
+    let area = buf.area;
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            if keep.contains(ratatui::layout::Position { x, y }) {
+                continue;
+            }
+            let cell = &mut buf[(x, y)];
+            // Terminal default colours cannot be mixed; the theme's stand in for them.
+            let rgb = |c: Color, or: Color| if matches!(c, Color::Rgb(..)) { c } else { or };
+            let bg = blend(rgb(cell.bg, t.bg), t.panel, 0.6);
+            cell.fg = blend(rgb(cell.fg, t.text), bg, 0.22);
+            cell.bg = bg;
+            cell.modifier = Modifier::empty();
+        }
+    }
 }
 
 /// `a` faded into `b`: `amount` of `a`, the rest `b`. Colours that are not

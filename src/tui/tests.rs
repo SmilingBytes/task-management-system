@@ -3299,6 +3299,11 @@ fn a_tasks_agents_are_watched_side_by_side_with_zoom_and_fullscreen() {
     assert!(!screen(&ui).contains("TMS"), "the header is covered");
     press(&mut ui, "M");
     assert_eq!(screen(&ui), boxed);
+    // Boxed, the screen behind shows through frosted: its text faded toward its background.
+    let mut terminal = Terminal::new(TestBackend::new(130, 36)).unwrap();
+    terminal.draw(|f| draw(f, &ui)).unwrap();
+    let corner = terminal.backend().buffer()[(0, 0)].clone();
+    assert!(corner.bg != ui.theme.bg && corner.fg != ui.theme.text, "{corner:?}");
 
     // The menu lists them; esc closes every pane.
     press(&mut ui, ",");
