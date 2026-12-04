@@ -4,8 +4,9 @@
 
 **A task board for people and AI coding agents, in your terminal.**
 
-Plan the work, hand it to coding agents, watch them run and review the result,
-from one keyboard-driven TUI or a scriptable CLI.
+Say what you need in plain words. An agent turns it into a task, other agents
+build it and test it, and the work waits for your approval. All from one
+keyboard-driven TUI or a scriptable CLI.
 
 [![CI](https://github.com/SmilingBytes/task-management-system/actions/workflows/ci.yml/badge.svg)](https://github.com/SmilingBytes/task-management-system/actions/workflows/ci.yml)
 ![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange)
@@ -17,9 +18,9 @@ from one keyboard-driven TUI or a scriptable CLI.
 
 ## 💡 Why TMS
 
-- **One place for the work.** Goal, constraints, acceptance criteria and definition of done live on the task, where people and agents read them.
+- **Plain words in, finished work out.** Describe the task; an agent writes the goal, constraints, criteria and definition of done.
 - **Isolated agents.** Each agent works in its own git worktree of the task branch.
-- **Agents report as they go.** Progress, decisions, logs and test evidence arrive through the CLI.
+- **Agents prove their work.** Progress, decisions, logs and test results arrive as they go; failing tests block the hand-over.
 - **People stay in charge.** Only a person approves a task, and TMS never pushes.
 - **Local and simple.** One Rust binary and one SQLite file. No server, no account.
 
@@ -30,10 +31,7 @@ from one keyboard-driven TUI or a scriptable CLI.
 | Rust 1.89 or newer | Building TMS. SQLite is bundled. |
 | git | Branches and worktrees for agents. |
 | [tmux](https://github.com/tmux/tmux) | Where agents run. Installed automatically when missing. |
-| [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | The default agent runner, and the default agent for writing tasks. [Other runners](docs/runners.md) work too. |
-
-The board and the CLI work without tmux and an agent runner; you need them only
-to start agents and to write tasks with AI.
+| [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | The default agent. [Codex, pi, omp, opencode or your own](docs/runners.md) work too. |
 
 ```sh
 git clone https://github.com/SmilingBytes/task-management-system.git
@@ -41,48 +39,134 @@ cd task-management-system
 cargo install --path .
 ```
 
-## 🚀 Quick start
+The board and the CLI work without tmux and an agent; you need them only to
+start agents and to write tasks with AI.
 
-### In the TUI
+## 🚀 Quick start
 
 1. **Open the board:** run `tms`.
 2. **Add a project:** press `5` for Projects, then `n`. Enter the name and the repository paths.
-3. **Create a task:** press `1` for the board, then `n`. Describe the task in your own words and press `enter`; an agent writes the title and all sections. Press `>` to move it to **Ready**.
-4. **Start agents:** select the task and press `s`. Pick side, model and prompt per agent, then **Start**.
-5. **Watch them work:** press `4` for Agents. Mark agents with `space` and press `A` to attach side by side. `ctrl-q` brings you back.
-6. **Review:** press `3`, open the task, check the diff with `D`, then press `a` to approve or `r` to request changes.
+3. **Describe a task:** press `1` for the board, then `n`. Write what you need and press `enter`; an agent writes the task. Press `>` to move it to **Ready**.
+4. **Start agents:** select the task and press `s`, then **Start**.
+5. **Watch them work:** press `4` for Agents, then `A` to attach. `ctrl-q` brings you back.
+6. **Review:** press `3`, check the diff with `D`, then `a` to approve or `r` to request changes.
 
-### On the command line
+## 🔄 How it works
+
+```text
+ Backlog ──▶ Ready ──▶ In progress ──▶ Review ──▶ Done
+                        agents build,   you
+                        test, report    approve
+```
+
+1. You describe the task (or write it yourself) and move it to **Ready**.
+2. TMS creates the branch and a worktree per repository, then starts each agent with a brief.
+3. Agents claim the task, implement it, run the tests and report progress and evidence.
+4. The task reaches **Review** only when the tests passed and every acceptance criterion is met.
+5. You approve it (**Done**, optionally merged locally) or send it back with feedback.
+
+More: [Working with agents](docs/agents.md).
+
+## 🪄 Writing tasks with AI
+
+![The new-task form with Rewrite task details on: one free-text field instead of the title and five sections](docs/screenshots/rewrite.png)
+
+The new-task form opens with **Rewrite task details** on: one field for the
+task in your own words (`ctrl-e` opens `$EDITOR`).
+
+1. Write what you need, the way you would tell a colleague.
+2. Press `enter`. An agent writes a short **title** plus **Goal**, **Description**, **Constraints**, **Definition of Done** and **Acceptance Criteria**, and the task is created.
+3. If the agent fails, nothing is created and your text stays in the form with the reason.
+
+Switch it off to fill the fields yourself. By default it runs `claude -p --model sonnet`;
+the agent, model and prompt are [settings](docs/configuration.md#task-writing-agent).
+
+## 🖥️ Terminal UI
+
+Run `tms`. Six views, one key each: `1` board, `2` list, `3` review, `4` agents,
+`5` projects, `6` configuration.
+
+| Task detail | Start agents |
+|---|---|
+| ![Task detail: goal, description, criteria, agents and token usage](docs/screenshots/detail.png) | ![Start agents dialog: role, side, runner, model and prompt per agent](docs/screenshots/start.png) |
+
+| Review | Agents |
+|---|---|
+| ![Review queue: summary, criteria, test results and changes](docs/screenshots/review.png) | ![Agents view: every session with state, progress, heartbeat and cost](docs/screenshots/agents.png) |
+
+| List | Project settings |
+|---|---|
+| ![Task list with stage, progress, priority, agents and cost](docs/screenshots/list.png) | ![Project form with repositories and base branch](docs/screenshots/project.png) |
+
+| Keys | Action |
+|---|---|
+| `h j k l`, `enter`, `esc` | Move, open, back |
+| `n`, `e`, `>`, `<` | New, edit, next stage, previous stage |
+| `s`, `A`, `X` | Start agents, attach, stop |
+| `a`, `r`, `D` | Approve, request changes, diff |
+| `/`, `:`, `?` | Search, commands, help |
+
+Mouse works too: click to select, drag to copy. Every key can be rebound.
+More: [Terminal UI](docs/tui.md).
+
+## 🤖 Working with agents
+
+- **Pick per agent:** role, side (backend or frontend), runner, model and starting prompt, in the start dialog or as `-a dev:be:opus@claude#tests-first`.
+- **Full-stack tasks** use the same branch in both repositories, with agents on each side.
+- **Watch side by side:** mark agents with `space` in the Agents view and press `A`.
+- **Reopen any past agent:** `R` resumes its conversation, `W` reads it without using tokens.
+- **Starting prompts:** `default`, `plan-first`, `tests-first`, `bugfix` and `small-steps` ship with TMS; add your own.
+
+More: [Working with agents](docs/agents.md) and [Agent runners](docs/runners.md).
+
+## ⚙️ Configuration
+
+![The configuration view, grouped by category](docs/screenshots/config.png)
+
+Everything can be configured from the TUI: press `6`, find a setting with `/`,
+press `enter` to change it. Changes are checked before they are saved and apply
+at once.
+
+Or edit `~/.config/tms/config.toml`; write only what you change:
+
+```toml
+[ui]
+theme = "catppuccin-mocha"   # tokyo-night (default), tokyo-night-storm, tokyo-night-day, gruvbox-dark
+icons = "nerd"               # auto | nerd | unicode | ascii
+
+[agent]
+default_runner = "claude"
+default_prompt = "tests-first"
+
+[time]
+timezone = "Europe/Berlin"
+```
+
+Or from the shell: `tms config set time.timezone Europe/Berlin`.
+More: [Configuration](docs/configuration.md).
+
+## ⌨️ Command line
+
+Everything in the TUI is scriptable, with `--json` output and stable exit codes:
 
 ```sh
-# 1. Add a project (one repository: --path; or --backend and --frontend)
 tms project add plexor --backend ~/src/plexor-api --frontend ~/src/plexor-web
-
-# 2. Create a ready task
 tms task add "Coupon codes" -p plexor --stack full-stack --ready \
     --goal "Customers can redeem a coupon at checkout" \
     -c "A valid code reduces the total"
-
-# 3. Start agents: one worktree per repository, same branch
-tms run T-1 -a dev:be:opus -a ui:fe:sonnet
-
-# 4. Watch them work
-tms attach --task T-1
-
-# 5. Approve once the agents submit
-tms approve T-1 --merge
+tms run T-1 -a dev:be:opus -a ui:fe:sonnet   # start agents
+tms attach --task T-1                         # watch them
+tms approve T-1 --merge                       # approve and merge locally
 ```
 
-A task moves **Backlog → Ready → In progress → Review → Done**. Agents claim it,
-report and submit; it reaches Review only when its evidence passed and every
-criterion is met, and only a person moves it to Done.
+More: [Command line reference](docs/cli.md).
 
 ## 📚 Documentation
 
 | Guide | What is in it |
 |---|---|
-| [Terminal UI](docs/tui.md) | Views, keys, mouse, and writing tasks with AI |
-| [Working with agents](docs/agents.md) | How a task moves, sessions, review, worktrees, starting prompts, tmux |
+| [Terminal UI](docs/tui.md) | Views, every key, mouse, writing tasks with AI |
+| [Working with agents](docs/agents.md) | Task flow, sessions, review, worktrees, starting prompts, tmux |
 | [Agent runners](docs/runners.md) | Claude Code, Codex, pi, omp, opencode and your own |
 | [Command line reference](docs/cli.md) | Every command and option, `--json`, exit status |
 | [Configuration](docs/configuration.md) | Every setting, themes, keys, date and time, pricing |
