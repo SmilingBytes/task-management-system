@@ -25,8 +25,8 @@ use crate::domain::project::{parse_meta, parse_worktrunk, worktrunk_label};
 use crate::domain::task::format_id;
 use crate::domain::AgentStatus;
 use crate::domain::{
-    AgentSpec, AgentStack, Dispatch, FeedbackAction, FeedbackTarget, NoteKind, Priority, Project, ProjectStack,
-    Session, Stack, Stage, Task, TaskId, TaskType, UsageSummary,
+    AgentSpec, Dispatch, FeedbackAction, FeedbackTarget, NoteKind, Priority, Project, ProjectStack, Session, Stack,
+    Stage, Task, TaskId, TaskType, UsageSummary,
 };
 use crate::error::{Error, Result};
 use crate::infra::store::TaskFilter;
@@ -126,8 +126,6 @@ pub enum Effect {
     Attach(String),
     OpenLink(String),
     Copy(String),
-    /// Leave the UI for an interactive shell in this folder, come back when it exits.
-    Shell(String),
     /// Edit this text in `$EDITOR`; the result goes to [`Ui::editor_done`].
     Editor(String),
     /// The configuration file changed: load it again and say this.
@@ -202,7 +200,6 @@ pub enum PickPurpose {
     UsageRange,
     Resume(TaskId),
     Attach,
-    Terminal(TaskId),
     Stop,
     Sort,
     Filter,
@@ -1301,7 +1298,7 @@ impl<'a> Ui<'a> {
         };
         let watching = self.transcript.is_some();
         let text = match (action, view) {
-            (Attach, _) if self.live.is_some() => "Open the focused agent in a real tmux terminal",
+            (Attach, _) if self.live.is_some() => "Open the focused terminal in real tmux",
             (Search, _) if watching => "Search the conversation; n and N move between matches",
             (Filter, _) if watching => "Show only some kinds of entries, or only matches",
             (New, None) => "Add a note to the task",
@@ -1594,25 +1591,7 @@ impl<'a> Ui<'a> {
             }
             Terminal => {
                 let t = self.selected_task()?;
-                match t.stack.agent_stacks() {
-                    [one] => return self.terminal(t.id, *one),
-                    sides => {
-                        let items = sides
-                            .iter()
-                            .map(|s| {
-                                let label = if *s == AgentStack::Be { "Backend" } else { "Frontend" };
-                                PickItem::new(label, "", s.to_string())
-                            })
-                            .collect();
-                        self.pick(
-                            &format!("Open a terminal in {}", t.key()),
-                            PickPurpose::Terminal(t.id),
-                            items,
-                            0,
-                            false,
-                        );
-                    }
-                }
+                self.terminals(&t);
             }
             OpenLink => {
                 if let Some(t) = self.selected_task() {
@@ -2444,14 +2423,29 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// A shell in the folder where the task's branch is checked out for `stack`.
-    fn terminal(&mut self, id: TaskId, stack: AgentStack) -> Option<Effect> {
+    /// A shell per side of the task, in the folder where its branch is
+    /// checked out, side by side in the live view. A side without a work
+    /// tree is reported and left out.
+    fn terminals(&mut self, task: &Task) {
         let app = self.app;
-        match review::workdir(&app.ctx(), app.git, id, stack) {
-            Ok(dir) => return Some(Effect::Shell(dir)),
-            Err(e) => self.fail(e),
+        let ctx = app.ctx();
+        let launcher = app.launcher(&ctx);
+        let mut names = Vec::new();
+        let mut failed = None;
+        for stack in task.stack.agent_stacks() {
+            match review::workdir(&ctx, app.git, task.id, *stack)
+                .and_then(|dir| launcher.shell_session(task, *stack, &dir))
+            {
+                Ok(name) => names.push(name),
+                Err(e) => failed = Some(e),
+            }
         }
-        None
+        if let Some(e) = failed {
+            self.fail(e);
+        }
+        if !names.is_empty() {
+            self.open_live(names);
+        }
     }
 
     fn in_agents(&self) -> bool {
@@ -2824,7 +2818,7 @@ impl<'a> Ui<'a> {
                 let name = live.terms.get(live.focus)?.name.clone();
                 self.close_live();
                 let app = self.app;
-                match app.launcher(&app.ctx()).attach_command(&name) {
+                match app.launcher(&app.ctx()).attach_tmux(&name) {
                     Ok(command) => return Some(Effect::Attach(command)),
                     Err(e) => self.fail(e),
                 }
@@ -3660,11 +3654,6 @@ impl<'a> Ui<'a> {
                 Some((_, name)) => return self.reopen(name),
                 None => {}
             },
-            PickPurpose::Terminal(id) => {
-                if let Ok(stack) = value.parse() {
-                    return self.terminal(id, stack);
-                }
-            }
             PickPurpose::Sort => {
                 if let Some((label, dir)) = value.rsplit_once(':') {
                     self.sort = Sort::ALL.iter().copied().find(|s| s.label() == label).unwrap_or(self.sort);

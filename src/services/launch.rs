@@ -778,6 +778,43 @@ impl<'a> Launcher<'a> {
         Ok(())
     }
 
+    /// A shell in `dir`, the task's work tree for one side, in its own tmux
+    /// session (`shell-T-1-be`). It keeps running when you leave it, so
+    /// opening it again later finds it as it was. Returns the session name.
+    pub fn shell_session(&self, task: &Task, stack: AgentStack, dir: &str) -> Result<String> {
+        self.require_tmux()?;
+        let name = format!("shell-{}-{stack}", task.key());
+        if !self.alive(&name)? {
+            let mut vars = self.tmux_vars(&name);
+            vars.insert("dir", dir.to_string());
+            vars.insert(
+                "command",
+                std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "sh".into()),
+            );
+            let line = render(tmux::START, &vars)?;
+            let out = self.shell.run(&line, None, &BTreeMap::new())?;
+            if !out.ok() {
+                return Err(Error::Io(std::io::Error::other(format!(
+                    "tmux could not open a shell in {dir} (exit {}): {}\n  command: {line}",
+                    out.code,
+                    out.stderr.trim()
+                ))));
+            }
+            self.setup(&name);
+        }
+        Ok(name)
+    }
+
+    /// The command that attaches a real terminal to any running tms tmux
+    /// session, an agent's or a shell's.
+    pub fn attach_tmux(&self, name: &str) -> Result<String> {
+        self.require_tmux()?;
+        if !self.alive(name)? {
+            return Err(Error::NotAllowed(format!("'{name}' is not running in tmux")));
+        }
+        render(tmux::ATTACH, &self.tmux_vars(name))
+    }
+
     /// The command that attaches a terminal to a running agent.
     pub fn attach_command(&self, name: &str) -> Result<String> {
         let session = self.ctx.store.session(name)?;

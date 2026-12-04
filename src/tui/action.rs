@@ -76,7 +76,7 @@ actions! {
     CopyId => ("copy-id", "Task", ["y y"], "Copy the task id"),
     CopyBranch => ("copy-branch", "Task", ["y b"], "Copy the branch name"),
     OpenLink => ("open-link", "Task", ["o"], "Open the external link"),
-    Terminal => ("terminal", "Task", ["t"], "Open a shell in the task's worktree (pick a side when full-stack)"),
+    Terminal => ("terminal", "Task", ["t"], "Shells in the task's worktrees, one per side, side by side; they keep running when you leave"),
     Archive => ("archive", "Task", ["d d"], "Archive the task"),
 
     StartAgents => ("start-agents", "Agents", ["s"], "Start agents on the task"),

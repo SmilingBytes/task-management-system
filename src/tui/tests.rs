@@ -1982,19 +1982,49 @@ fn t_opens_a_shell_in_the_task_worktree() {
         crate::services::review::Checkout::InPlace,
     )
     .unwrap();
-    let Some(Effect::Shell(dir)) = press(&mut ui, "t") else { panic!("no shell: {}", toast(&ui)) };
-    assert_eq!(std::fs::canonicalize(dir).unwrap(), std::fs::canonicalize(fx.be.path()).unwrap());
+    // A shell in its own tmux session in the work tree, drawn like the agents' terminals.
+    assert_eq!(press(&mut ui, "t"), None);
+    assert_eq!(live(&ui), ["shell-T-2-be"]);
+    let start = fx.shell.lines().into_iter().find(|l| l.contains("new-session") && l.contains("shell-T-2-be")).unwrap();
+    assert!(start.contains(&fx.be.path().display().to_string()), "{start}");
+    assert!(screen(&ui).contains("screen of shell-T-2-be"));
+    // Detached and opened again: the same shell, not a new one.
+    press(&mut ui, "ctrl-q t ctrl-q");
+    let starts = fx.shell.lines().iter().filter(|l| l.contains("new-session") && l.contains("shell-T-2-be")).count();
+    assert_eq!(starts, 1);
 
-    // A full-stack task asks for the side first.
+    // A full-stack task opens a shell per side, side by side; a side without a work tree is reported.
     while ui.selected_task_id() != Some(1) {
         press(&mut ui, "l");
     }
+    crate::services::review::ensure_branches(
+        &fx.app.ctx(),
+        &GitCli,
+        ME,
+        1,
+        &[AgentStack::Be],
+        crate::services::review::Checkout::InPlace,
+    )
+    .unwrap();
     assert_eq!(press(&mut ui, "t"), None);
-    let s = screen(&ui);
-    assert!(s.contains("Open a terminal in T-1") && s.contains("Backend") && s.contains("Frontend"), "{s}");
-    press(&mut ui, "j enter");
-    let s = screen(&ui);
-    assert!(s.contains("no frontend worktree"), "{s}");
+    assert_eq!(live(&ui), ["shell-T-1-be"]);
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Text(t)) if t.lines.join(" ").contains("no frontend worktree")),
+        "{:?}",
+        ui.dialog
+    );
+    press(&mut ui, "esc ctrl-q");
+    crate::services::review::ensure_branches(
+        &fx.app.ctx(),
+        &GitCli,
+        ME,
+        1,
+        &[AgentStack::Fe],
+        crate::services::review::Checkout::InPlace,
+    )
+    .unwrap();
+    press(&mut ui, "t");
+    assert_eq!(live(&ui), ["shell-T-1-be", "shell-T-1-fe"]);
 }
 
 #[test]

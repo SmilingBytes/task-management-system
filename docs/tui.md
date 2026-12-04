@@ -87,10 +87,14 @@ each have their own mark and colour.
 | `,` | Leader menu, also from the outline, the matches and the filter |
 | `esc` | Close |
 
-### Agent terminals
+### Agent terminals and shells
 
 Attach (`A`), resume (`R`) and *Resume conversation* open running agents'
-terminals inside TMS, in the same frame as the watch view: boxed by default,
+terminals inside TMS, and `t` opens a shell per side of the task (backend and
+frontend side by side on a full-stack task) in the folders where its branch is
+checked out. Each shell runs in its own tmux session (`shell-T-1-be`):
+`ctrl-q` detaches from it, and `t` later, even hours later, finds the same
+shell as you left it. All of them open, in the same frame as the watch view: boxed by default,
 two to a row. Everything you type goes to the focused agent, `esc` included.
 The view's own keys are `alt` with the watch view's key:
 
@@ -101,7 +105,7 @@ The view's own keys are `alt` with the watch view's key:
 | `alt-M` | Fill the whole screen, or back to the window |
 | `alt-,` | Leader menu |
 | `alt-A` | Open the focused agent in a real tmux terminal (`ctrl-q` there comes back) |
-| `ctrl-q` | Back to TMS; the agents keep running |
+| `ctrl-q` | Detach, back to TMS; the agents and shells keep running |
 
 TMS reads each terminal from tmux ten times a second and sizes its tmux window
 to the pane; the window gets its own size back when you leave.

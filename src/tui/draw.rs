@@ -2703,7 +2703,7 @@ impl Painter<'_, '_> {
         }
         let full = if ui.watch_full { "boxed" } else { "fullscreen" };
         line.push_str(&format!(
-            "{} {full} · {} menu · {} real tmux · ctrl-q back",
+            "{} {full} · {} menu · {} real tmux · ctrl-q detach",
             k(Action::Fullscreen),
             k(Action::Leader),
             k(Action::Attach)
