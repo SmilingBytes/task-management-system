@@ -26,6 +26,8 @@ pub struct Row {
     pub kind: Kind,
     pub part: Part,
     pub text: String,
+    /// Inside a fenced code block (fences included): drawn as code, not Markdown.
+    pub code: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,7 +118,7 @@ impl Transcript {
     fn build_rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         for (i, e) in self.entries.iter().enumerate().filter(|(i, _)| self.shown(*i)) {
-            let row = |part, text: &str| Row { entry: i, kind: e.kind, part, text: text.to_string() };
+            let row = |part, text: &str| Row { entry: i, kind: e.kind, part, text: text.to_string(), code: false };
             match e.kind {
                 Kind::Prompt => {
                     if !rows.is_empty() {
@@ -134,8 +136,11 @@ impl Transcript {
             }
             let lines: Vec<&str> = e.text.lines().collect();
             let cut = if e.kind == Kind::Output && lines.len() > OUTPUT_LINES { OUTPUT_LINES - 1 } else { lines.len() };
+            let mut fenced = false;
             for (n, l) in lines[..cut].iter().enumerate() {
-                rows.push(row(Part::Body(n == 0), l));
+                let fence = l.trim_start().starts_with("```");
+                rows.push(Row { code: fenced || fence, ..row(Part::Body(n == 0), l) });
+                fenced ^= fence;
             }
             if cut < lines.len() {
                 rows.push(row(Part::Body(false), &format!("… {} more lines", lines.len() - cut)));
@@ -320,6 +325,14 @@ mod tests {
         let output: Vec<&Row> = rows.iter().filter(|r| r.kind == Output).collect();
         assert_eq!(output.len(), OUTPUT_LINES);
         assert_eq!(output.last().unwrap().text, "… 9 more lines");
+    }
+
+    #[test]
+    fn fenced_code_is_marked_with_its_fences() {
+        let e = Entry { kind: Text, text: "Run:\n```sh\ncargo test\n```\nDone.".into() };
+        let t = Transcript::new("t".into(), vec![e]);
+        let code: Vec<bool> = t.rows().iter().map(|r| r.code).collect();
+        assert_eq!(code, [false, true, true, true, false]);
     }
 
     #[test]

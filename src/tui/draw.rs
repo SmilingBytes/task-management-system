@@ -2757,32 +2757,84 @@ impl Painter<'_, '_> {
             self.ui.page.set(h);
         }
         // Only the rows on screen are wrapped and styled, however long the conversation.
+        let ascii = self.ui.icons.set == IconSet::Ascii;
+        let hit = Style::new().bg(t.yellow).fg(t.bg);
+        // A prompt sits in a faded box of the accent colour, padded, its corners rounded by half blocks.
+        let tint = blend(t.accent, t.panel, 0.16);
+        let code_bg = Style::new().bg(t.bg);
         let render = |n: usize| -> Vec<Line<'static>> {
             let r = &rows[n];
             let (lead, more, style) = self.said_style(r);
+            let prompt = r.kind == Kind::Prompt && r.part != Part::Gap;
+            let pad = if prompt { 2 } else { 0 };
             let lead_w: usize = lead.iter().map(|s| s.content.width()).sum();
+            let room = w.saturating_sub(lead_w + 2 * pad).max(8);
             let text = if r.kind == Kind::Tool { r.text.split_once(' ').map_or("", |(_, rest)| rest) } else { &r.text };
-            let pieces = word_wrap(text, w.saturating_sub(lead_w).max(8));
-            pieces
-                .into_iter()
-                .enumerate()
-                .map(|(k, piece)| {
-                    let mut spans = if k == 0 { lead.clone() } else { vec![Span::styled(more.clone(), lead[0].style)] };
-                    spans.extend(mark(&piece, style, &tr.query, Style::new().bg(t.yellow).fg(t.bg)));
-                    if n == tr.cursor && focused {
-                        let used: usize = spans.iter().map(|s| s.content.width()).sum();
-                        spans.push(Span::raw(" ".repeat(w.saturating_sub(used))));
-                        spans = spans
-                            .into_iter()
-                            .map(|s| {
-                                let st = s.style.bg(t.selection);
-                                s.style(st)
-                            })
-                            .collect();
-                    }
-                    Line::from(spans)
-                })
-                .collect()
+            let markdown =
+                matches!(r.kind, Kind::Prompt | Kind::Text | Kind::Summary) && matches!(r.part, Part::Body(_));
+            let pieces: Vec<Vec<Span<'static>>> = if r.code {
+                // A fence shows its language; the code keeps its spaces on a darker ground.
+                let line = match text.trim_start().strip_prefix("```") {
+                    Some(lang) => vec![Span::styled(format!(" {}", lang.trim()), code_bg.fg(t.faint))],
+                    None => vec![Span::styled(format!(" {}", text.replace('\t', "    ")), code_bg.fg(t.text))],
+                };
+                markdown::wrap(line, room, true)
+                    .into_iter()
+                    .map(|mut l| {
+                        let used: usize = l.iter().map(|s| s.content.width()).sum();
+                        l.push(Span::styled(" ".repeat(room.saturating_sub(used)), code_bg));
+                        l
+                    })
+                    .collect()
+            } else if markdown && text.trim_start().starts_with('|') {
+                vec![table_row(&rows, n, room, t, ascii)]
+            } else if markdown && !text.trim().is_empty() {
+                markdown::render(text, t, room, ascii).into_iter().map(|l| l.spans).collect()
+            } else {
+                word_wrap(text, room).into_iter().map(|p| vec![Span::styled(p, style)]).collect()
+            };
+            let cursor = n == tr.cursor && focused;
+            let ground = if cursor {
+                Some(t.selection)
+            } else if prompt {
+                Some(tint)
+            } else {
+                None
+            };
+            let edge = |l: char, mid: char, r: char| {
+                let line = if ascii {
+                    " ".repeat(w)
+                } else {
+                    format!("{l}{}{r}", mid.to_string().repeat(w.saturating_sub(2)))
+                };
+                Line::from(Span::styled(line, if ascii { Style::new().bg(tint) } else { Style::new().fg(tint) }))
+            };
+            let mut out = Vec::new();
+            if prompt && r.part == Part::Head {
+                out.push(edge('▗', '▄', '▖'));
+            }
+            for (k, piece) in pieces.into_iter().enumerate() {
+                let mut spans = vec![Span::raw(" ".repeat(pad))];
+                spans.extend(if k == 0 { lead.clone() } else { vec![Span::styled(more.clone(), lead[0].style)] });
+                spans.extend(mark_spans(piece, &tr.query, hit));
+                if let Some(bg) = ground {
+                    let used: usize = spans.iter().map(|s| s.content.width()).sum();
+                    spans.push(Span::raw(" ".repeat(w.saturating_sub(used))));
+                    // Code and inline code keep their own ground; the rest takes the row's.
+                    spans = spans
+                        .into_iter()
+                        .map(|s| {
+                            let st = if cursor || s.style.bg.is_none() { s.style.bg(bg) } else { s.style };
+                            s.style(st)
+                        })
+                        .collect();
+                }
+                out.push(Line::from(spans));
+            }
+            if prompt && rows.get(n + 1).is_none_or(|x| x.entry != r.entry) {
+                out.push(edge('▝', '▀', '▘'));
+            }
+            out
         };
         let height = |n: usize| render(n).len();
         // `top` is the first row drawn: scroll only as far as it takes to keep the cursor in view.
@@ -2830,8 +2882,10 @@ impl Painter<'_, '_> {
         let bar = |c: Color| vec![Span::styled("▍ ", fg(c))];
         match (r.kind, r.part) {
             (_, Part::Gap) => (vec![Span::raw("")], String::new(), Style::new()),
-            (Kind::Prompt, Part::Head) => (bar(t.accent), "▍ ".into(), fg(t.accent).add_modifier(Modifier::BOLD)),
-            (Kind::Prompt, _) => (bar(t.accent), "▍ ".into(), fg(t.text)),
+            (Kind::Prompt, Part::Head) => {
+                (vec![Span::styled("❯ ", fg(t.accent))], "  ".into(), fg(t.accent).add_modifier(Modifier::BOLD))
+            }
+            (Kind::Prompt, _) => (vec![Span::raw("")], String::new(), fg(t.text)),
             (Kind::Summary, Part::Head) => (bar(t.green), "▍ ".into(), fg(t.green).add_modifier(Modifier::BOLD)),
             (Kind::Summary, _) => (bar(t.green), "▍ ".into(), fg(t.text)),
             (Kind::Text, Part::Body(true)) => (vec![Span::styled("● ", fg(t.blue))], "  ".into(), fg(t.text)),
@@ -2898,6 +2952,71 @@ fn word_wrap(text: &str, width: usize) -> Vec<String> {
         }
     }
     out
+}
+
+/// One row of a Markdown table in a conversation, its columns as wide as
+/// the widest cell of the table around it; the header is bold and the
+/// `|---|` line a rule.
+fn table_row(rows: &[Said], n: usize, room: usize, t: &crate::config::theme::Theme, ascii: bool) -> Vec<Span<'static>> {
+    let is_table = |r: &Said| !r.code && r.entry == rows[n].entry && r.text.trim_start().starts_with('|');
+    let cells = |r: &Said| -> Vec<String> {
+        let inner = r.text.trim().trim_start_matches('|').trim_end_matches('|');
+        inner.split('|').map(|c| c.trim().to_string()).collect()
+    };
+    let rule = |r: &Said| cells(r).iter().all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':')));
+    let start = (0..=n).rev().take_while(|&i| is_table(&rows[i])).last().unwrap_or(n);
+    let end = (n..rows.len()).take_while(|&i| is_table(&rows[i])).last().unwrap_or(n);
+    let mut widths: Vec<usize> = Vec::new();
+    for r in rows[start..=end].iter().filter(|r| !rule(r)) {
+        for (i, c) in cells(r).iter().enumerate() {
+            if widths.len() <= i {
+                widths.push(0);
+            }
+            widths[i] = widths[i].max(c.width());
+        }
+    }
+    let faint = Style::new().fg(t.faint);
+    let (bar, cross, dash) = if ascii { (" | ", "-+-", "-") } else { (" │ ", "─┼─", "─") };
+    let mut spans = Vec::new();
+    if rule(&rows[n]) {
+        let line = widths.iter().map(|w| dash.repeat(*w)).collect::<Vec<_>>().join(cross);
+        spans.push(Span::styled(fit(&line, room), faint));
+        return spans;
+    }
+    let header = rows.get(n + 1).is_some_and(|r| is_table(r) && rule(r));
+    let style = if header { Style::new().fg(t.text).add_modifier(Modifier::BOLD) } else { Style::new().fg(t.text) };
+    let mut used = 0;
+    for (i, c) in cells(&rows[n]).iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled(bar, faint));
+            used += 3;
+        }
+        let w = widths.get(i).copied().unwrap_or(0);
+        let cell = fit(&format!("{c:<w$}"), room.saturating_sub(used));
+        used += cell.width();
+        spans.push(Span::styled(cell, style));
+    }
+    spans
+}
+
+/// `a` faded into `b`: `amount` of `a`, the rest `b`. Colours that are not
+/// RGB cannot be mixed and give `b`.
+fn blend(a: Color, b: Color, amount: f32) -> Color {
+    match (a, b) {
+        (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) => {
+            let mix = |x: u8, y: u8| (x as f32 * amount + y as f32 * (1.0 - amount)).round() as u8;
+            Color::Rgb(mix(r1, r2), mix(g1, g2), mix(b1, b2))
+        }
+        _ => b,
+    }
+}
+
+/// Styled spans with every match of `query` marked in `hit`, each span keeping its own style elsewhere.
+fn mark_spans(spans: Vec<Span<'static>>, query: &str, hit: Style) -> Vec<Span<'static>> {
+    if query.is_empty() {
+        return spans;
+    }
+    spans.into_iter().flat_map(|s| mark(&s.content, s.style, query, hit)).collect()
 }
 
 /// Text as spans with every case-insensitive match of `query` in `hit`.

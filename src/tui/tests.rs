@@ -3071,7 +3071,7 @@ fn watched_conversation_moves_jumps_toggles_outlines_searches_and_filters() {
     // Each kind has its own mark; thinking and tool output start hidden.
     let s = screen(&ui);
     assert!(
-        s.contains("▍ You") && s.contains("● On it.") && s.contains("▸ Bash cargo test") && s.contains("▍ Summary"),
+        s.contains("❯ You") && s.contains("● On it.") && s.contains("▸ Bash cargo test") && s.contains("▍ Summary"),
         "{s}"
     );
     assert!(!s.contains("pondering"), "{s}");
@@ -3442,4 +3442,32 @@ fn the_mouse_detaches_everywhere_and_when_fully_on_focuses_and_scrolls_panes() {
     let before = fx.shell.lines().len();
     fx.app.launcher(&fx.app.ctx()).attach_command(&names[0]).unwrap();
     assert!(fx.shell.lines()[before..].iter().all(|l| !l.ends_with("mouse on")));
+}
+
+#[test]
+fn watched_markdown_renders_and_prompts_sit_in_a_tinted_box() {
+    use crate::tui::transcript::{Entry, Kind::*, Transcript};
+    use ratatui::backend::TestBackend;
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    let e = |kind, text: &str| Entry { kind, text: text.to_string() };
+    let summary =
+        "## Done\n- Fixed **auth**\n```rust\nfn main() {}\n```\n| name | result |\n|---|---|\n| login flow | ok |";
+    ui.transcript = Some(Transcript::new("dev".into(), vec![e(Prompt, "Please **fix** it"), e(Summary, summary)]));
+    ui.transcript.as_mut().unwrap().cursor = 0;
+    let s = screen_sized(&ui, 100, 40);
+    assert!(s.contains("Please fix it") && !s.contains("**"), "emphasis is rendered, not shown: {s}");
+    assert!(s.contains("• Fixed auth") && s.contains(" rust") && s.contains(" fn main() {}"), "{s}");
+    assert!(s.contains("login flow │ ok") && s.contains("───────────┼"), "a table, aligned: {s}");
+    assert!(s.contains("▗▄") && s.contains("▝▀"), "the prompt box has rounded edges: {s}");
+
+    // The prompt's rows have a faded accent background; agent rows do not.
+    let mut terminal = ratatui::Terminal::new(TestBackend::new(100, 40)).unwrap();
+    ui.transcript.as_mut().unwrap().cursor = 3;
+    terminal.draw(|f| crate::tui::draw::draw(f, &ui)).unwrap();
+    let buf = terminal.backend().buffer().clone();
+    let row_of = |needle: &str| s.lines().position(|l| l.contains(needle)).unwrap() as u16;
+    let cell_bg = |y: u16| buf[(50, y)].bg;
+    assert_ne!(cell_bg(row_of("Please fix it")), cell_bg(row_of("Fixed auth")));
+    assert_eq!(cell_bg(row_of("Please fix it")), cell_bg(row_of("❯ You")));
 }
