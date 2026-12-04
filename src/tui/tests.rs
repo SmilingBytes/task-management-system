@@ -2431,10 +2431,62 @@ fn config_view_icons_are_a_grid_and_prices_a_table() {
     let first = ui.config_rows().iter().position(|r| r.group == "pricing").unwrap();
     ui.config_row = first;
     let s = screen(&ui);
-    assert!(s.contains("input $") && s.contains("context"), "a header names the columns:\n{s}");
+    assert!(s.contains("input + output") && s.contains("context"), "a header names the columns:\n{s}");
     let line = s.lines().find(|l| l.contains("claude-fable-5-1*")).unwrap_or_else(|| panic!("{s}"));
-    for v in ["10.0", "50.0", "0.25", "1.00M"] {
-        assert!(line.contains(v), "one line holds the model's prices ({v}):\n{line}");
+    for v in ["10.00", "50.00", "0.25", "1.00M", "█"] {
+        assert!(line.contains(v), "one line holds the model's prices and its cost bar ({v}):\n{line}");
     }
-    assert!(ui.config_rows()[first].key.ends_with(".input"), "prices run in column order");
+    let models = ui.config_rows().iter().filter(|r| r.group == "pricing").count();
+    assert_eq!(models, fx.app.cfg.pricing.len(), "one row per model");
+}
+
+#[test]
+fn config_view_edits_adds_and_removes_model_prices() {
+    let mut fx = Fx::seeded();
+    let file = fx.app.paths.config_file.clone();
+    {
+        let mut ui = fx.ui();
+        press(&mut ui, "6");
+        config_row(&mut ui, "pricing.\"claude-fable-5-1*\"");
+        // Enter opens every price of the model in one form.
+        press(&mut ui, "enter");
+        let s = screen(&ui);
+        assert!(s.contains("Price of claude-fable-5-1*") && s.contains("cache read $"), "{s}");
+        press(&mut ui, "tab ctrl-u");
+        type_text(&mut ui, "55");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved the price of claude-fable-5-1*".into())));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("output = 55.0") && !text.contains("input"), "only the change is written:\n{text}");
+
+        // n adds a model; input and output are required.
+        press(&mut ui, "n");
+        assert!(screen(&ui).contains("New model price"));
+        type_text(&mut ui, "local-llm*");
+        assert_eq!(press(&mut ui, "enter"), None);
+        assert!(form_error(&ui).contains("input price is required"), "{}", form_error(&ui));
+        press(&mut ui, "tab");
+        type_text(&mut ui, "0.5");
+        press(&mut ui, "tab");
+        type_text(&mut ui, "1.5");
+        press(&mut ui, "tab tab tab tab");
+        type_text(&mut ui, "32000");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Added the price of local-llm*".into())));
+    }
+    fx.app.cfg = Config::load(&fx.app.paths).unwrap();
+    let p = fx.app.cfg.pricing["local-llm*"];
+    assert_eq!((p.input, p.output, p.context_window), (0.5, 1.5, Some(32000)));
+    let mut ui = fx.ui();
+    press(&mut ui, "6");
+    // d d removes an added model; a built-in one goes back to its defaults.
+    config_row(&mut ui, "pricing.\"local-llm*\"");
+    press(&mut ui, "d d");
+    assert!(screen(&ui).contains("Remove the price of local-llm*?"));
+    assert_eq!(press(&mut ui, "y"), Some(Effect::Reload("Removed the price of local-llm*".into())));
+    config_row(&mut ui, "pricing.\"claude-fable-5-1*\"");
+    press(&mut ui, "d d");
+    assert_eq!(
+        press(&mut ui, "y"),
+        Some(Effect::Reload("claude-fable-5-1* is built in; its prices are back to the defaults".into()))
+    );
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("pricing"));
 }

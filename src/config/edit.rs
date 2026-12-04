@@ -204,6 +204,7 @@ fn default_type(path: &[String]) -> Option<toml::Value> {
     let field = path.last()?;
     match path[0].as_str() {
         "keys" => Some(toml::Value::Array(vec![])),
+        "pricing" if field == "context_window" => Some(toml::Value::Integer(0)),
         "pricing" => Some(toml::Value::Float(0.0)),
         "runners" => all.get(&path[0])?.as_table()?.values().find_map(|t| t.get(field)).cloned(),
         _ => None,
@@ -255,6 +256,17 @@ pub fn set_all(paths: &Paths, values: &[(String, String)]) -> Result<Config> {
 pub fn runner_name(key: &str) -> Option<String> {
     let path = parse_path(key).ok()?;
     (path.len() >= 2 && path[0] == "runners").then(|| path[1].clone())
+}
+
+/// The key of a model's price table: `pricing."claude-opus-5*"`.
+pub fn price_key(model: &str) -> String {
+    dotted(&["pricing", model])
+}
+
+/// The model a `pricing.<model>.…` key belongs to.
+pub fn price_model(key: &str) -> Option<String> {
+    let path = parse_path(key).ok()?;
+    (path.len() >= 2 && path[0] == "pricing").then(|| path[1].clone())
 }
 
 /// A setting's path, refused when it is outside [`GROUPS`].

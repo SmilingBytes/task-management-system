@@ -151,6 +151,8 @@ pub enum FormPurpose {
     Template(Option<String>),
     /// An agent runner: a new one, or the named one.
     Runner(Option<String>),
+    /// A model's prices: a new model, or the named one.
+    Price(Option<String>),
     /// The whole configuration file.
     ConfigFile,
     /// Resume these sessions, each with an optional extra prompt.
@@ -242,6 +244,7 @@ pub enum ConfirmPurpose {
     StopAll(Vec<String>),
     ArchiveProject(String),
     RemoveRunner(String),
+    RemovePrice(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1373,7 +1376,13 @@ impl<'a> Ui<'a> {
                 }
             }
             Archive => {
-                if self.view == View::Config && self.detail.is_none() {
+                if let Some(model) = self.config_price() {
+                    let lines = vec![
+                        "Its prices are taken out of the config file.".to_string(),
+                        "A built-in model goes back to its default prices instead.".to_string(),
+                    ];
+                    self.confirm(&format!("Remove the price of {model}?"), lines, ConfirmPurpose::RemovePrice(model));
+                } else if self.view == View::Config && self.detail.is_none() {
                     if let Some(name) = self.config_runner() {
                         let lines = vec![
                             "It is taken out of the config file; agents it runs keep running.".to_string(),
@@ -1809,6 +1818,8 @@ impl<'a> Ui<'a> {
             self.form(FormPurpose::NewProject, project_form("New project", None, self.app.shell.has("wt")));
         } else if self.view == View::Config && self.detail.is_none() && self.config_runner().is_some() {
             self.form(FormPurpose::Runner(None), self.runner_form(None));
+        } else if self.config_price().is_some() {
+            self.form(FormPurpose::Price(None), self.price_form(None));
         } else if self.view == View::Config && self.detail.is_none() {
             let cfg = &self.app.cfg;
             let start = cfg.prompt(&cfg.agent.default_prompt).unwrap_or_default();
@@ -2272,6 +2283,7 @@ impl<'a> Ui<'a> {
                         FormPurpose::Setting(_)
                             | FormPurpose::Template(_)
                             | FormPurpose::Runner(_)
+                            | FormPurpose::Price(_)
                             | FormPurpose::ConfigFile
                     ) =>
                 {
@@ -2458,16 +2470,62 @@ impl<'a> Ui<'a> {
             value: self.app.paths.config_file.display().to_string(),
             about: "The whole file, theme colours included".to_string(),
         });
+        // One row per priced model: its form edits every price at once.
+        let mut rows = rows.into_iter().fold(Vec::<Setting>::new(), |mut out, r| {
+            let Some(model) = config_edit::price_model(&r.key) else {
+                out.push(r);
+                return out;
+            };
+            let key = config_edit::price_key(&model);
+            let field = r.key.rsplit('.').next().unwrap_or_default().to_string();
+            match out.last_mut() {
+                Some(last) if last.key == key => last.value.push_str(&format!(" · {field} {}", r.value)),
+                _ => out.push(Setting {
+                    group: r.group,
+                    key,
+                    value: format!("{field} {}", r.value),
+                    about: "USD per million tokens · enter edits every price of the model".to_string(),
+                }),
+            }
+            out
+        });
         let changed = if self.config_filter.as_deref() == Some("changed") { cfg.changed() } else { Default::default() };
         rows.retain(|r| {
             let kept = match self.config_filter.as_deref() {
                 None => true,
-                Some("changed") => r.group != "file" && changed.contains(&r.key),
+                Some("changed") => row_changed(&changed, r),
                 Some(group) => r.group == group,
             };
             kept && [&r.key, &r.value, &r.about].iter().any(|t| fuzzy(t, &self.config_search))
         });
         rows
+    }
+
+    /// The model the selected row of the configuration view prices.
+    fn config_price(&self) -> Option<String> {
+        let row = self.config_rows().into_iter().nth(self.config_row)?;
+        config_edit::price_model(&row.key).filter(|_| self.view == View::Config && self.detail.is_none())
+    }
+
+    /// The form that adds a model's prices, or edits the named model's.
+    fn price_form(&self, name: Option<&str>) -> Form {
+        let cfg = &self.app.cfg;
+        let mut fields = Vec::new();
+        if name.is_none() {
+            fields.push(
+                Field::text("name", "Model", "")
+                    .hint("Required. The model name the runner reports; * matches any ending: claude-opus-5*"),
+            );
+        }
+        for (f, label, hint) in PRICE_FORM {
+            let value = name.and_then(|n| cfg.get(&format!("{}.{f}", config_edit::price_key(n)))).unwrap_or_default();
+            fields.push(Field::text(f, label, &value).hint(hint));
+        }
+        let title = name.map_or_else(|| "New model price".to_string(), |n| format!("Price of {n}"));
+        let mut form = Form::new(&title, fields);
+        form.button = Some("Save".to_string());
+        form.footer = "enter save · tab next · esc cancel".to_string();
+        form
     }
 
     /// The runner the selected row of the configuration view belongs to.
@@ -2503,6 +2561,9 @@ impl<'a> Ui<'a> {
 
     /// Opens the editor for the selected row of the configuration view.
     fn edit_setting(&mut self) {
+        if let Some(model) = self.config_price() {
+            return self.form(FormPurpose::Price(Some(model.clone())), self.price_form(Some(&model)));
+        }
         let Some(row) = self.config_rows().into_iter().nth(self.config_row) else { return };
         let cfg = &self.app.cfg;
         let (purpose, title, field) = if row.key == CONFIG_FILE_ROW {
@@ -2580,6 +2641,33 @@ impl<'a> Ui<'a> {
                 config_edit::set_all(paths, &changes)?;
                 format!("{} runner {name}", if old.is_some() { "Saved" } else { "Added" })
             }
+            FormPurpose::Price(old) => {
+                let cfg = &self.app.cfg;
+                let name = match old {
+                    Some(name) => name.clone(),
+                    None => {
+                        let name = form.get("name").trim().to_string();
+                        if name.is_empty() || name.contains(['"', '\n']) || cfg.pricing.contains_key(&name) {
+                            return Err(Error::Invalid(format!(
+                                "Give the model a name that has no price yet ('{name}' is taken or empty)"
+                            )));
+                        }
+                        name
+                    }
+                };
+                if let Some((f, ..)) = PRICE_FORM[..2].iter().find(|(f, ..)| form.get(f).trim().is_empty()) {
+                    return Err(Error::Invalid(format!("The {f} price is required")));
+                }
+                // Only what changed is written, so a built-in model keeps following its defaults.
+                let base = config_edit::price_key(&name);
+                let changes: Vec<(String, String)> = PRICE_FORM
+                    .iter()
+                    .map(|(f, ..)| (format!("{base}.{f}"), form.get(f)))
+                    .filter(|(k, v)| cfg.get(k).unwrap_or_default() != v.trim())
+                    .collect();
+                config_edit::set_all(paths, &changes)?;
+                format!("{} the price of {name}", if old.is_some() { "Saved" } else { "Added" })
+            }
             _ => {
                 config_edit::save(paths, &form.get("text"))?;
                 format!("Saved {}", paths.config_file.display())
@@ -2592,9 +2680,11 @@ impl<'a> Ui<'a> {
         let ctx = app.ctx();
         let me = self.me.clone();
         let message = match purpose {
-            FormPurpose::Setting(_) | FormPurpose::Template(_) | FormPurpose::Runner(_) | FormPurpose::ConfigFile => {
-                self.save_config(purpose, form)?
-            }
+            FormPurpose::Setting(_)
+            | FormPurpose::Template(_)
+            | FormPurpose::Runner(_)
+            | FormPurpose::Price(_)
+            | FormPurpose::ConfigFile => self.save_config(purpose, form)?,
             FormPurpose::Search => {
                 self.search = form.get("q").trim().to_string();
                 self.reload();
@@ -2901,6 +2991,17 @@ impl<'a> Ui<'a> {
                     projects::edit(&ctx, &self.me, &name, ProjectPatch { archived: Some(true), ..Default::default() });
                 self.change(r, |p| format!("Archived project {}", p.name));
             }
+            ConfirmPurpose::RemovePrice(model) => {
+                match config_edit::set(&app.paths, &config_edit::price_key(&model), "") {
+                    Ok(cfg) if cfg.pricing.contains_key(&model) => {
+                        return Some(Effect::Reload(format!(
+                            "{model} is built in; its prices are back to the defaults"
+                        )))
+                    }
+                    Ok(_) => return Some(Effect::Reload(format!("Removed the price of {model}"))),
+                    Err(e) => self.fail(e),
+                }
+            }
             ConfirmPurpose::RemoveRunner(name) => match config_edit::set(&app.paths, &format!("runners.{name}"), "") {
                 Ok(cfg) if cfg.runners.contains_key(&name) => {
                     return Some(Effect::Reload(format!("{name} is built in; its settings are back to the defaults")))
@@ -2914,6 +3015,26 @@ impl<'a> Ui<'a> {
 }
 
 /// Fields of a runner the runner form edits; `usage` and `transcripts` stay in the file.
+/// The price form's fields: key, label and hint. Input and output come first: they are required.
+const PRICE_FORM: [(&str, &str, &str); 6] = [
+    ("input", "Input $", "Required. USD per million input tokens"),
+    ("output", "Output $", "Required. USD per million output tokens"),
+    ("cache_write", "Cache write $", "Optional. Per million tokens written to the cache; empty: the input price"),
+    (
+        "cache_write_1h",
+        "Cache write 1h $",
+        "Optional. Per million tokens written to the 1-hour cache; empty: cache write",
+    ),
+    ("cache_read", "Cache read $", "Optional. Per million tokens read from the cache; empty: the input price"),
+    ("context_window", "Context window", "Optional. Tokens the model holds; agents' context % uses it; empty: 200000"),
+];
+
+/// Whether a configuration row, or a setting under it (a model's prices),
+/// differs from the default.
+pub fn row_changed(changed: &BTreeSet<String>, r: &Setting) -> bool {
+    r.group != "file" && (changed.contains(&r.key) || changed.iter().any(|k| k.starts_with(&format!("{}.", r.key))))
+}
+
 const RUNNER_FIELDS: &[&str] = &["bin", "start", "resume", "reopen", "print", "models", "install_hint"];
 
 /// Fields before the agent rows in the start dialog.

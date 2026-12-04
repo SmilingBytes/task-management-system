@@ -17,7 +17,6 @@ use super::keymap::Key;
 use super::markdown;
 use super::state::{Confirm, ConfirmPurpose, Detail, Dialog, Hit, Picker, Tab, TextView, Ui, View};
 use crate::cli::render::ago;
-use crate::config::edit::PRICE_FIELDS;
 use crate::config::icons::IconSet;
 use crate::domain::agent::{combined_progress, is_paused};
 use crate::domain::naming::short_name;
@@ -540,7 +539,7 @@ impl Painter<'_, '_> {
             View::Config if self.ui.config_rows().get(self.ui.config_row).is_some_and(|r| r.group == "runners") => {
                 &[(Edit, "edit runner"), (New, "new runner"), (Archive, "remove runner"), (Help, "help")]
             }
-            View::Config => &[(Edit, "edit"), (New, "new template"), (Help, "help")],
+            View::Config => &[(Edit, "edit"), (New, "new"), (Help, "help")],
         }));
         list
     }
@@ -1437,22 +1436,19 @@ impl Painter<'_, '_> {
         // Icons are a grid of cells; prices a table, one line per model.
         let icon_w = 20;
         let icon_cols = (width / icon_w).max(1);
-        let price_w = 12;
-        let model_w = width.saturating_sub(price_w * PRICE_FIELDS.len()).clamp(8, 36);
+        let model_w = width.saturating_sub(10 * 6 + 3 + 14).clamp(12, 32);
         let mut in_group = 0;
-        let mut model = String::new();
         let cell = |text: &str, w: usize| format!("{:<w$}", fit(text, w));
         for (index, r) in rows.into_iter().enumerate() {
             if list.last().is_none_or(|s| s.title != r.group) {
                 y += if list.is_empty() { 1 } else { 3 };
                 list.push(Section { title: r.group.to_string(), lines: Vec::new(), accent: false, hits: Vec::new() });
                 in_group = 0;
-                model.clear();
             }
             let s = list.last_mut().expect("pushed above");
             let selected = index == ui.config_row;
             // Settings the user changed stand out from the defaults.
-            let changed = r.group != "file" && changed_keys.contains(&r.key);
+            let changed = super::state::row_changed(&changed_keys, &r);
             let mut style = Style::new();
             if selected {
                 style = style.bg(t.selection).add_modifier(Modifier::BOLD);
@@ -1474,36 +1470,58 @@ impl Painter<'_, '_> {
                     line.spans.push(Span::raw(" "));
                 }
                 "pricing" => {
-                    let (m, field) = name.rsplit_once('.').unwrap_or((&name, ""));
-                    let m = m.trim_matches('"');
+                    let money_w = 10;
+                    let bar_w = 14;
                     if s.lines.is_empty() {
+                        let hint = "USD per million tokens · faint: not set, the fallback applies · enter edits a model · n adds one · d d removes it";
+                        s.lines.push(Line::from(Span::styled(hint, Style::new().fg(t.muted))));
                         let mut head = vec![Span::styled(cell("model", model_w), Style::new().fg(t.faint))];
-                        for label in ["input $", "output $", "cache w $", "cache 1h $", "cache r $", "context"] {
-                            head.push(Span::styled(format!("{label:>w$}", w = price_w), Style::new().fg(t.faint)));
+                        for label in ["input", "output", "cache w", "cache 1h", "cache r", "context"] {
+                            head.push(Span::styled(format!("{label:>money_w$}"), Style::new().fg(t.faint)));
                         }
+                        head.push(Span::styled(format!("   {:<bar_w$}", "input + output"), Style::new().fg(t.faint)));
                         s.lines.push(Line::from(head));
-                        y += 1;
+                        y += 2;
                     }
-                    if m != model {
-                        model = m.to_string();
-                        s.hits.push((s.lines.len(), Hit::Row(index)));
-                        s.lines.push(Line::from(Span::styled(cell(m, model_w), Style::new().fg(t.blue))));
-                        y += 1;
-                        in_group = 0;
-                    }
-                    // Fields a model leaves unset keep their column empty.
-                    let col = PRICE_FIELDS.iter().position(|f| *f == field).unwrap_or(in_group);
-                    let line = s.lines.last_mut().expect("pushed above");
-                    for _ in in_group..col {
-                        line.spans.push(Span::raw(" ".repeat(price_w)));
-                    }
-                    in_group = col;
-                    let shown = match (field, r.value.parse::<u64>()) {
-                        ("context_window", Ok(n)) => format_tokens(n),
-                        _ => r.value.clone(),
+                    let m = crate::config::edit::price_model(&r.key).unwrap_or_default();
+                    let p = ui.app.cfg.pricing.get(&m);
+                    // An unset price shows the one it falls back to, faint: (text, set).
+                    let money = |v: Option<f64>, fallback: f64| (format!("{:.2}", v.unwrap_or(fallback)), v.is_some());
+                    let cells = match p {
+                        Some(p) => [
+                            money(Some(p.input), 0.0),
+                            money(Some(p.output), 0.0),
+                            money(p.cache_write, p.input),
+                            money(p.cache_write_1h, p.cache_write.unwrap_or(p.input)),
+                            money(p.cache_read, p.input),
+                            (
+                                format_tokens(p.context_window.unwrap_or(crate::domain::usage::DEFAULT_CONTEXT_WINDOW)),
+                                p.context_window.is_some(),
+                            ),
+                        ],
+                        None => Default::default(),
                     };
-                    let shown = format!("{:>w$}", fit(&shown, price_w - 1), w = price_w);
-                    line.spans.push(Span::styled(shown, style.fg(value_fg)));
+                    // The bar compares what a model costs per token in and out with the dearest one.
+                    let dearest = ui.app.cfg.pricing.values().map(|p| p.input + p.output).fold(0.0, f64::max);
+                    let frac = p.map_or(0.0, |p| p.input + p.output) / dearest.max(f64::EPSILON);
+                    let bar_fg = if frac < 0.34 {
+                        t.green
+                    } else if frac < 0.67 {
+                        t.yellow
+                    } else {
+                        t.red
+                    };
+                    let mut spans =
+                        vec![Span::styled(cell(&m, model_w), style.fg(if changed { t.accent } else { t.blue }))];
+                    for (c, set) in cells {
+                        let fg = if set { t.text } else { t.faint };
+                        spans.push(Span::styled(format!("{:>money_w$}", fit(&c, money_w - 1)), style.fg(fg)));
+                    }
+                    spans.push(Span::styled("   ", style));
+                    spans.push(Span::styled(bar(frac, bar_w), style.fg(bar_fg)));
+                    s.hits.push((s.lines.len(), Hit::Row(index)));
+                    s.lines.push(Line::from(spans));
+                    y += 1;
                 }
                 _ => {
                     if !s.lines.is_empty() {
@@ -2426,6 +2444,16 @@ impl Painter<'_, '_> {
             Line::from(line.to_string())
         }
     }
+}
+
+/// A horizontal bar `frac` of `width` cells long, in eighths of a cell.
+fn bar(frac: f64, width: usize) -> String {
+    let eighths = (frac.clamp(0.0, 1.0) * (width * 8) as f64).round() as usize;
+    let mut s = "█".repeat(eighths / 8);
+    if !eighths.is_multiple_of(8) {
+        s.push(['▏', '▎', '▍', '▌', '▋', '▊', '▉'][eighths % 8 - 1]);
+    }
+    format!("{s:<width$}")
 }
 
 #[cfg(test)]
