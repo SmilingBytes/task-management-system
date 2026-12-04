@@ -1102,6 +1102,60 @@ fn attach_works_from_every_task_view_in_every_stage() {
     assert_eq!(toast(&ui), "No running agent here");
 }
 
+fn footer_line(ui: &Ui) -> String {
+    screen(ui).lines().rfind(|l| l.contains(" tokens · ")).unwrap_or_default().to_string()
+}
+
+#[test]
+fn footer_usage_total_follows_the_saved_time_range() {
+    let mut fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let dev =
+        agents::claim(&fx.app.ctx(), t.id, ClaimRequest { role: "dev".into(), ..Default::default() }).unwrap().name;
+    let old = TokenCounts { input: 700_000, ..Default::default() };
+    agents::report_usage(&fx.app.ctx(), &dev, "claude-sonnet-5-5", old, Some("m1")).unwrap();
+    fx.clock.advance(chrono::Duration::days(2));
+    let new = TokenCounts { input: 5_000, ..Default::default() };
+    agents::report_usage(&fx.app.ctx(), &dev, "claude-sonnet-5-5", new, Some("m2")).unwrap();
+    {
+        let ui = fx.ui();
+        let footer = footer_line(&ui);
+        assert!(footer.contains("705.0k tokens") && !footer.contains("24h"), "{footer}");
+        // Every view's footer offers the leader menu.
+        assert!(footer.contains(", ") && footer.contains("menu"), "{footer}");
+    }
+    {
+        let mut ui = fx.ui();
+        press(&mut ui, "U");
+        assert!(screen(&ui).contains("Token and cost total over"));
+        assert_eq!(press(&mut ui, "j j j enter"), Some(Effect::Reload("Usage total: Last 24 hours".into())));
+    }
+    fx.app.cfg = Config::load(&fx.app.paths).unwrap();
+    assert_eq!(fx.app.cfg.ui.usage_range, "24h");
+    assert!(std::fs::read_to_string(&fx.app.paths.config_file).unwrap().contains("usage_range = \"24h\""));
+    {
+        let ui = fx.ui();
+        let footer = footer_line(&ui);
+        assert!(footer.contains("24h · 5.0k tokens"), "{footer}");
+        // Custom: a bad length is explained, a good one saved.
+        let mut ui = ui;
+        press(&mut ui, "U G enter ctrl-u");
+        type_text(&mut ui, "3y");
+        assert_eq!(press(&mut ui, "enter"), None);
+        assert!(screen(&ui).contains("must be all, today"));
+        press(&mut ui, "ctrl-u");
+        type_text(&mut ui, "3d");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved ui.usage_range".into())));
+    }
+    fx.app.cfg = Config::load(&fx.app.paths).unwrap();
+    let mut ui = fx.ui();
+    assert!(footer_line(&ui).contains("3d · 705.0k tokens"), "{}", footer_line(&ui));
+    // The custom range is offered as the current choice next time.
+    press(&mut ui, "U");
+    assert!(matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.items[p.selected].value == "3d"));
+}
+
 #[test]
 fn agents_show_how_full_their_context_is() {
     let fx = Fx::empty(&["tmux", "claude"]);
@@ -1391,6 +1445,15 @@ fn leader_menu_lists_actions_and_runs_them() {
         assert!(ui.dialog.is_none(), "{close}");
     }
     assert_eq!(press(&mut ui, ", ctrl-c"), Some(Effect::Quit));
+
+    // Every view's footer, and a task's, offers the menu right after back.
+    for keys in ["1", "2", "3", "4", "5", "6", "1 enter"] {
+        press(&mut ui, &format!("esc esc {keys}"));
+        let s = screen(&ui);
+        let footer = s.lines().rfind(|l| l.contains("esc")).unwrap_or_default();
+        assert!(footer.contains(",  menu"), "{keys}: {footer}");
+    }
+    press(&mut ui, "esc");
 
     // Only what works in the current view is listed.
     let listed = |ui: &Ui| match &ui.dialog {

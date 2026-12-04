@@ -526,12 +526,13 @@ impl Painter<'_, '_> {
             list.push((vec![Left, Right], "tabs"));
             list.extend(one(&[(Help, "help")]));
             list.insert(0, (vec![Back], "back"));
+            list.insert(1, (vec![Leader], "menu"));
             return list;
         }
         // Back comes first so it never falls off a narrow footer.
         let ui = self.ui;
         let home = ui.view == View::Board && ui.search.is_empty() && ui.stack.is_none() && !ui.show_archived;
-        let mut list = one(&[(Back, if home { "quit" } else { "back" })]);
+        let mut list = one(&[(Back, if home { "quit" } else { "back" }), (Leader, "menu")]);
         list.extend(one(match self.ui.view {
             View::Board | View::List => &[
                 (Open, "open"),
@@ -542,7 +543,6 @@ impl Painter<'_, '_> {
                 (Attach, "attach"),
                 (New, "new"),
                 (StageNext, "advance"),
-                (Leader, "menu"),
                 (Palette, "commands"),
                 (Help, "help"),
             ],
@@ -645,14 +645,18 @@ impl Painter<'_, '_> {
     fn footer(&self, f: &mut Frame, area: Rect) {
         let ui = self.ui;
         let t = &ui.theme;
-        let total = ui.data.usage.values().filter_map(|u| u.cost).fold(0.0, |a, b| a + b);
-        let tokens: u64 = ui.data.usage.values().map(|u| u.tokens.total()).sum();
+        let usage = &ui.data.usage_total;
+        let range = match ui.app.cfg.ui.usage_range.as_str() {
+            "all" => String::new(),
+            "today" => "today · ".to_string(),
+            r => format!("{r} · "),
+        };
         let cost = Span::styled(
             format!(
-                "{} tokens · {} {} ",
-                format_tokens(tokens),
+                "{range}{} tokens · {} {} ",
+                format_tokens(usage.tokens.total()),
                 self.icon("cost"),
-                format_cost(Some(total)).trim_start_matches('$')
+                format_cost(Some(usage.cost.unwrap_or(0.0))).trim_start_matches('$')
             ),
             Style::new().fg(t.muted),
         );
@@ -691,8 +695,13 @@ impl Painter<'_, '_> {
             Some(s) if status && s.content.width() <= room => vec![s],
             _ => right,
         };
+        let shows_usage = right.first().is_some_and(|s| s.content.contains(" tokens · "));
         let width = (right.iter().map(|s| s.content.width()).sum::<usize>() as u16).min(area.width);
         let slot = Rect { x: area.x + area.width - width, width, ..area };
+        if shows_usage {
+            // A click on the total picks its time range, like U.
+            ui.hit(slot, Hit::Action(Action::UsageRange));
+        }
         f.render_widget(Clear, slot);
         f.render_widget(Line::from(right).style(Style::new().bg(t.bg)), slot);
     }

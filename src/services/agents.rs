@@ -873,7 +873,7 @@ mod tests {
         report_usage(&w.ctx(), &name, "m", tok, None).unwrap();
         report_usage(&w.ctx(), &name, "m", tok, Some("msg-1")).unwrap();
         report_usage(&w.ctx(), &name, "m", tok, Some("msg-1")).unwrap();
-        let rows = w.store.usage_totals(Some(t.id)).unwrap();
+        let rows = w.store.usage_totals(Some(t.id), None).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].3.input, 300);
         assert_eq!(report_usage(&w.ctx(), &name, " ", tok, None).unwrap_err().exit_code(), 2);

@@ -193,6 +193,8 @@ pub enum PickPurpose {
     Palette,
     /// The leader menu: actions by key, run by their own key or enter.
     Leader,
+    /// The time range of the footer's usage total.
+    UsageRange,
     Resume(TaskId),
     Attach,
     Terminal(TaskId),
@@ -387,6 +389,8 @@ pub struct Data {
     pub counts: BTreeMap<i64, (usize, usize)>,
     pub sessions: Vec<Session>,
     pub usage: BTreeMap<TaskId, UsageSummary>,
+    /// Every task's usage within `ui.usage_range`, for the footer.
+    pub usage_total: UsageSummary,
     /// Criteria and evidence counts of the tasks in review.
     pub checks: BTreeMap<TaskId, Checks>,
     pub detail: Option<TaskDetail>,
@@ -587,6 +591,8 @@ impl<'a> Ui<'a> {
             );
         }
         self.data.usage = usage::by_task(&ctx, &app.cfg.pricing)?;
+        let since = app.cfg.time.range_start(&app.cfg.ui.usage_range, ctx.now()).map_err(Error::Config)?;
+        self.data.usage_total = usage::total_since(&ctx, &app.cfg.pricing, since)?;
         self.data.detail = match &self.detail {
             Some(d) => match tasks::detail(&ctx, d.task) {
                 Ok(detail) => Some(detail),
@@ -1661,6 +1667,16 @@ impl<'a> Ui<'a> {
                     None => self.view.label().to_string(),
                 };
                 self.pick(&format!("Leader · {here}"), PickPurpose::Leader, items, 0, false);
+            }
+            UsageRange => {
+                let current = self.app.cfg.ui.usage_range.clone();
+                let mut items: Vec<PickItem> = USAGE_RANGES.iter().map(|(v, l)| PickItem::new(*l, "", *v)).collect();
+                let at = items.iter().position(|i| i.value == current).unwrap_or_else(|| {
+                    items.push(PickItem::new(range_label(&current), "custom", current.clone()));
+                    items.len() - 1
+                });
+                items.push(PickItem::new("Custom…", "90m, 3d, 2w …", "custom"));
+                self.pick("Token and cost total over", PickPurpose::UsageRange, items, at, false);
             }
             Help => self.show_help(),
             CycleTheme => {
@@ -3031,6 +3047,20 @@ impl<'a> Ui<'a> {
                     self.move_task(id, stage);
                 }
             }
+            PickPurpose::UsageRange if value == "custom" => {
+                let field = Field::text("value", "Range", &app.cfg.ui.usage_range)
+                    .hint("A length back from now: 90m, 6h, 3d, 2w; or all, today");
+                self.form(FormPurpose::Setting("ui.usage_range".into()), Form::new("Custom time range", vec![field]));
+            }
+            PickPurpose::UsageRange => {
+                return match config_edit::set(&app.paths, "ui.usage_range", value) {
+                    Ok(_) => Some(Effect::Reload(format!("Usage total: {}", range_label(value)))),
+                    Err(e) => {
+                        self.fail(e);
+                        None
+                    }
+                };
+            }
             PickPurpose::Palette | PickPurpose::Leader => {
                 if let Some(action) = Action::from_name(value) {
                     return self.act(action);
@@ -3273,4 +3303,19 @@ fn parse_meta_list(text: &str) -> Result<Vec<(String, String)>> {
 fn fuzzy(text: &str, query: &str) -> bool {
     let mut chars = text.chars().flat_map(char::to_lowercase);
     query.chars().flat_map(char::to_lowercase).filter(|c| !c.is_whitespace()).all(|q| chars.any(|c| c == q))
+}
+
+/// The ranges the usage picker offers, as `(ui.usage_range, label)`.
+pub const USAGE_RANGES: &[(&str, &str)] = &[
+    ("all", "All time"),
+    ("1h", "Last hour"),
+    ("12h", "Last 12 hours"),
+    ("24h", "Last 24 hours"),
+    ("today", "Today"),
+    ("30d", "Last 30 days"),
+];
+
+/// How a `ui.usage_range` reads: `Last 24 hours`, or `Last 90m` for a custom one.
+pub fn range_label(range: &str) -> String {
+    USAGE_RANGES.iter().find(|(v, _)| *v == range).map_or_else(|| format!("Last {range}"), |(_, l)| l.to_string())
 }

@@ -46,6 +46,7 @@ tms config set keys.quit ""                      # back to the default
 | `[ui]` | `theme` | `tokyo-night` | `tokyo-night`, `tokyo-night-storm`, `tokyo-night-day`, `catppuccin-mocha`, `gruvbox-dark`, or your own |
 | | `icons` | `auto` | `auto`, `nerd`, `unicode` or `ascii`. `auto` asks once whether Nerd Font glyphs render and remembers the answer. |
 | | `refresh_ms` | `1000` | How often the TUI checks for changes made by agents, in ms (at least 100) |
+| | `usage_range` | `all` | Time range of the footer's token and cost total: `all`, `today`, or a length back from now such as `1h`, `12h`, `24h`, `30d`, `90m`, `2w`. `U` in the TUI picks one and saves it here |
 | `[agent]` | `lease_secs` | `900` | An agent without a heartbeat this long is stale and may be resumed or taken over |
 | | `require_evidence` | `true` | Agents must attach evidence before they submit |
 | | `default_role` | `dev` | Role of a newly started agent |
