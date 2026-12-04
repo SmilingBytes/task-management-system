@@ -3127,10 +3127,61 @@ fn a_working_agents_conversation_refreshes_live_by_default() {
     ui.tick();
     ui.tick();
     assert!(screen(&ui).contains("Coupons added."), "{}", screen(&ui));
-    // Paused by the user, it stays as it is.
+    let say = |text: &str| more.replace("Coupons added.", text);
+    let append = |text: &str| {
+        let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        std::io::Write::write_all(&mut f, format!("\n{}", say(text)).as_bytes()).unwrap();
+    };
+
+    // It submits: its last words are read, then live refresh stops by itself.
+    append("Submitted.");
+    let mut s = fx.app.store.session(&dev).unwrap();
+    s.state = crate::domain::SessionState::Submitted;
+    fx.app.store.update_session(&s).unwrap();
+    ui.tick();
+    ui.tick();
+    let t = ui.transcript.as_ref().unwrap();
+    assert!(!t.live && screen(&ui).contains("Submitted."), "{}", screen(&ui));
+    assert!(ui.toast.as_ref().is_some_and(|t| t.text.contains("live refresh off")));
+    append("Late reply.");
+    ui.tick();
+    ui.tick();
+    assert!(!screen(&ui).contains("Late reply."));
+
+    // Turned on by the user, it stays on for the submitted agent, and off once paused again.
     press(&mut ui, "L");
-    std::fs::write(&file, format!("{first}\n{more}\n{}", more.replace("Coupons added.", "Tests pass."))).unwrap();
+    assert!(ui.transcript.as_ref().unwrap().live && screen(&ui).contains("Late reply."));
+    ui.tick();
+    ui.tick();
+    assert!(ui.transcript.as_ref().unwrap().live);
+    press(&mut ui, "L");
+    append("Tests pass.");
     ui.tick();
     ui.tick();
     assert!(!screen(&ui).contains("Tests pass."));
+}
+
+#[test]
+fn a_long_conversation_scrolls_with_the_cursor() {
+    use crate::tui::transcript::{Entry, Kind, Transcript};
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    let entries = (0..500).map(|n| Entry { kind: Kind::Prompt, text: format!("prompt number {n}") }).collect();
+    ui.transcript = Some(Transcript::new("dev".into(), entries));
+    assert!(screen(&ui).contains("prompt number 499"), "opens at the end");
+    assert!(!screen(&ui).contains("prompt number 0\n"));
+    press(&mut ui, "g g");
+    let s = screen(&ui);
+    assert!(s.contains("prompt number 0") && !s.contains("prompt number 499"), "{s}");
+    // Half a page at a time, the cursor stays on screen.
+    for _ in 0..40 {
+        press(&mut ui, "ctrl-d");
+        let t = ui.transcript.as_ref().unwrap();
+        let row = t.rows()[t.cursor].clone();
+        if !row.text.is_empty() && row.text != "You" {
+            assert!(screen(&ui).contains(&row.text), "{} not on screen", row.text);
+        }
+    }
+    press(&mut ui, "G");
+    assert!(screen(&ui).contains("prompt number 499"));
 }

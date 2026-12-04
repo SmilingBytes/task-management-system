@@ -1,10 +1,11 @@
 //! The watch view's model: an agent's conversation as rows with a line
 //! cursor, turn jumps, a details toggle, a kind filter and a text search.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
-pub use crate::infra::transcript::{Entry, Kind};
+pub use crate::infra::transcript::{Entry, Follow, Kind};
 
 /// Tool output longer than this shows its first lines and a count of the rest.
 const OUTPUT_LINES: usize = 12;
@@ -34,6 +35,11 @@ pub struct Transcript {
     pub entries: Vec<Entry>,
     /// The transcript is read again as the agent works.
     pub live: bool,
+    /// Reads what the agent appends to its transcript.
+    pub source: Option<Follow>,
+    /// The agent was starting or working when last looked at; live refresh
+    /// stops when that ends.
+    pub working: bool,
     /// Thinking and tool output are shown.
     pub details: bool,
     /// Kinds the filter hides.
@@ -43,9 +49,15 @@ pub struct Transcript {
     pub query: String,
     /// The selected row.
     pub cursor: usize,
-    /// First screen row drawn, kept by drawing so the cursor stays in view.
+    /// First row drawn, kept by drawing so the cursor stays in view.
     pub top: Cell<usize>,
+    /// Bumped whenever `entries` change, so cached rows are built again.
+    generation: u64,
+    rows_cache: RefCell<Option<(RowsKey, Rc<Vec<Row>>)>>,
 }
+
+/// What the rows depend on: the entries' count and generation, details, the filter and the search.
+type RowsKey = (usize, u64, bool, BTreeSet<Kind>, bool, String);
 
 impl Transcript {
     /// Opens at the last row: the latest turns are what one looks for.
@@ -54,12 +66,16 @@ impl Transcript {
             agent,
             entries,
             live: false,
+            source: None,
+            working: false,
             details: false,
             hidden: BTreeSet::new(),
             only_matches: false,
             query: String::new(),
             cursor: 0,
             top: Cell::new(0),
+            generation: 0,
+            rows_cache: RefCell::new(None),
         };
         t.cursor = t.rows().len().saturating_sub(1);
         t
@@ -76,8 +92,28 @@ impl Transcript {
             && (!self.only_matches || self.query.is_empty() || self.matches(e))
     }
 
-    /// What is on screen, one row per line of text before wrapping.
-    pub fn rows(&self) -> Vec<Row> {
+    /// What is on screen, one row per line of text before wrapping. Built
+    /// once per change: moving and drawing reuse them.
+    pub fn rows(&self) -> Rc<Vec<Row>> {
+        let key = (
+            self.entries.len(),
+            self.generation,
+            self.details,
+            self.hidden.clone(),
+            self.only_matches,
+            self.query.clone(),
+        );
+        if let Some((k, rows)) = &*self.rows_cache.borrow() {
+            if *k == key {
+                return rows.clone();
+            }
+        }
+        let rows = Rc::new(self.build_rows());
+        *self.rows_cache.borrow_mut() = Some((key, rows.clone()));
+        rows
+    }
+
+    fn build_rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         for (i, e) in self.entries.iter().enumerate().filter(|(i, _)| self.shown(*i)) {
             let row = |part, text: &str| Row { entry: i, kind: e.kind, part, text: text.to_string() };
@@ -171,16 +207,24 @@ impl Transcript {
 
     /// Takes the transcript as read again while the agent works. At the
     /// last row the cursor follows new rows; elsewhere it stays on its line.
-    pub fn refresh(&mut self, entries: Vec<Entry>) {
-        if entries == self.entries {
-            return;
-        }
+    pub fn read_more(&mut self) -> crate::error::Result<bool> {
+        let Some(mut source) = self.source.take() else { return Ok(false) };
+        let read = if source.grown() { self.keep_place(|e| source.update(e)) } else { Ok(false) };
+        self.source = Some(source);
+        read
+    }
+
+    /// Changes the entries, keeping the cursor's place as `read_more` says.
+    fn keep_place<E>(&mut self, change: impl FnOnce(&mut Vec<Entry>) -> Result<bool, E>) -> Result<bool, E> {
         let rows = self.rows();
         let follow = self.cursor + 1 >= rows.len();
         let at = rows
             .get(self.cursor)
             .map(|r| (r.entry, self.cursor - rows.iter().position(|x| x.entry == r.entry).unwrap_or(self.cursor)));
-        self.entries = entries;
+        if !change(&mut self.entries)? {
+            return Ok(false);
+        }
+        self.generation += 1;
         let rows = self.rows();
         self.cursor = match at {
             _ if follow => rows.len().saturating_sub(1),
@@ -194,6 +238,7 @@ impl Transcript {
             },
             None => 0,
         };
+        Ok(true)
     }
 
     /// Entries whose text holds the search, in order.
@@ -323,14 +368,14 @@ mod tests {
         let mut t = sample();
         let mut more = t.entries.clone();
         more.push(Entry { kind: Summary, text: "You're welcome.".into() });
-        t.refresh(more.clone());
+        t.keep_place(|e| Ok::<_, ()>(std::mem::replace(e, more.clone()) != more)).unwrap();
         assert_eq!(t.entry(), Some(7), "at the end, it follows");
         t.cursor = 6; // "All green." inside the first summary
         let line = t.rows()[6].text.clone();
         // The summary turns into a plain message once the agent says more in that turn.
         more[5].kind = Text;
         more.push(Entry { kind: Prompt, text: "Bye".into() });
-        t.refresh(more);
+        t.keep_place(|e| Ok::<_, ()>(std::mem::replace(e, more.clone()) != more)).unwrap();
         assert_eq!(t.rows()[t.cursor].text, line, "elsewhere it stays on its line");
     }
 }

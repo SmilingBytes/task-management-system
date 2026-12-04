@@ -2616,47 +2616,68 @@ impl Painter<'_, '_> {
         let body = Rect { height: inner.height.saturating_sub(2), ..inner };
         let rows = tr.rows();
         let w = body.width as usize;
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        let (mut from, mut to) = (0, 0);
-        for (n, r) in rows.iter().enumerate() {
-            if n == tr.cursor {
-                from = lines.len();
-            }
+        let h = body.height as usize;
+        self.ui.page.set(h);
+        // Only the rows on screen are wrapped and styled, however long the conversation.
+        let render = |n: usize| -> Vec<Line<'static>> {
+            let r = &rows[n];
             let (lead, more, style) = self.said_style(r);
             let lead_w: usize = lead.iter().map(|s| s.content.width()).sum();
             let text = if r.kind == Kind::Tool { r.text.split_once(' ').map_or("", |(_, rest)| rest) } else { &r.text };
-            for (k, piece) in word_wrap(text, w.saturating_sub(lead_w).max(8)).into_iter().enumerate() {
-                let mut spans = if k == 0 { lead.clone() } else { vec![Span::styled(more.clone(), lead[0].style)] };
-                spans.extend(mark(&piece, style, &tr.query, Style::new().bg(t.yellow).fg(t.bg)));
-                if n == tr.cursor {
-                    let used: usize = spans.iter().map(|s| s.content.width()).sum();
-                    spans.push(Span::raw(" ".repeat(w.saturating_sub(used))));
-                    spans = spans
-                        .into_iter()
-                        .map(|s| {
-                            let st = s.style.bg(t.selection);
-                            s.style(st)
-                        })
-                        .collect();
-                }
-                lines.push(Line::from(spans));
-            }
-            if n == tr.cursor {
-                to = lines.len();
-            }
+            let pieces = word_wrap(text, w.saturating_sub(lead_w).max(8));
+            pieces
+                .into_iter()
+                .enumerate()
+                .map(|(k, piece)| {
+                    let mut spans = if k == 0 { lead.clone() } else { vec![Span::styled(more.clone(), lead[0].style)] };
+                    spans.extend(mark(&piece, style, &tr.query, Style::new().bg(t.yellow).fg(t.bg)));
+                    if n == tr.cursor {
+                        let used: usize = spans.iter().map(|s| s.content.width()).sum();
+                        spans.push(Span::raw(" ".repeat(w.saturating_sub(used))));
+                        spans = spans
+                            .into_iter()
+                            .map(|s| {
+                                let st = s.style.bg(t.selection);
+                                s.style(st)
+                            })
+                            .collect();
+                    }
+                    Line::from(spans)
+                })
+                .collect()
+        };
+        let height = |n: usize| render(n).len();
+        // `top` is the first row drawn: scroll only as far as it takes to keep the cursor in view.
+        let cursor = tr.cursor.min(rows.len().saturating_sub(1));
+        let mut top = tr.top.get().min(cursor);
+        let (mut start, mut used) = (cursor, if rows.is_empty() { 0 } else { height(cursor) });
+        while start > top && used + height(start - 1) <= h {
+            start -= 1;
+            used += height(start);
         }
-        // Scroll only as far as it takes to keep the cursor's rows in view.
-        let h = body.height as usize;
-        self.ui.page.set(h);
-        let mut top = tr.top.get();
-        if from < top {
-            top = from;
-        } else if to > top + h {
-            top = to.saturating_sub(h).min(from);
+        if start > top {
+            top = start;
         }
-        top = top.min(lines.len().saturating_sub(h));
+        // Near the end, earlier rows fill the screen rather than blank space.
+        let mut below: usize = 0;
+        let mut n = top;
+        while n < rows.len() && below < h {
+            below += height(n);
+            n += 1;
+        }
+        while top > 0 && below + height(top - 1) <= h {
+            top -= 1;
+            below += height(top);
+        }
         tr.top.set(top);
-        let shown: Vec<Line<'static>> = lines.into_iter().skip(top).take(h).collect();
+        let mut shown: Vec<Line<'static>> = Vec::new();
+        for n in top..rows.len() {
+            if shown.len() >= h {
+                break;
+            }
+            shown.extend(render(n));
+        }
+        shown.truncate(h);
         f.render_widget(Paragraph::new(shown), body);
         let k = |a: Action| self.ui.keymap.hint(a);
         // Line moves go without saying; the rest are what this view adds.

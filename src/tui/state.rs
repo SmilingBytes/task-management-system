@@ -2599,16 +2599,12 @@ impl<'a> Ui<'a> {
     fn watch(&mut self, name: &str) {
         let app = self.app;
         match usage::watch(&app.ctx(), &app.cfg, app.home.as_deref(), name) {
-            Ok(entries) => {
+            Ok((source, entries)) => {
                 let mut t = Transcript::new(name.to_string(), entries);
+                t.source = Some(source);
                 // Live while the agent works; a submitted, released or stopped one is read as it is.
-                let ctx = app.ctx();
-                t.live = app.store.session(name).is_ok_and(|s| {
-                    matches!(
-                        s.status(ctx.now(), ctx.lease),
-                        AgentStatus::Starting | AgentStatus::Working | AgentStatus::Stale
-                    )
-                });
+                t.working = self.agent_working(name);
+                t.live = t.working;
                 self.transcript = Some(t);
             }
             Err(e) => self.fail(e),
@@ -2617,12 +2613,28 @@ impl<'a> Ui<'a> {
 
     /// Reads the watched conversation again, so a working agent's new turns
     /// appear. A failed read keeps what is shown.
+    /// Live refresh stops by itself when the agent submits, gives the task
+    /// back or is stopped, after reading its last words.
     fn refresh_transcript(&mut self) {
-        let app = self.app;
         let Some(t) = &mut self.transcript else { return };
-        if let Ok(entries) = usage::watch(&app.ctx(), &app.cfg, app.home.as_deref(), &t.agent) {
-            t.refresh(entries);
+        let _ = t.read_more();
+        let agent = t.agent.clone();
+        let working = self.agent_working(&agent);
+        let Some(t) = &mut self.transcript else { return };
+        let ended = t.working && !working;
+        t.working = working;
+        if ended && t.live {
+            t.live = false;
+            self.say(format!("{agent} is no longer working: live refresh off"));
         }
+    }
+
+    /// Whether an agent is starting or working (stale counts: it still holds its task).
+    fn agent_working(&self, name: &str) -> bool {
+        let ctx = self.app.ctx();
+        self.app.store.session(name).is_ok_and(|s| {
+            matches!(s.status(ctx.now(), ctx.lease), AgentStatus::Starting | AgentStatus::Working | AgentStatus::Stale)
+        })
     }
 
     /// Continues a past agent in its own conversation (it writes to the transcript).

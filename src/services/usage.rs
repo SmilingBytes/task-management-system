@@ -27,8 +27,14 @@ pub fn collect(ctx: &Ctx, cfg: &Config, home: Option<&str>, id: TaskId) -> Resul
 }
 
 /// An agent's conversation, read straight from the runner's transcript:
-/// nothing is started, written or created.
-pub fn watch(ctx: &Ctx, cfg: &Config, home: Option<&str>, name: &str) -> Result<Vec<transcript::Entry>> {
+/// nothing is started, written or created. The reader it comes with reads
+/// on from where it stopped, for watching it live.
+pub fn watch(
+    ctx: &Ctx,
+    cfg: &Config,
+    home: Option<&str>,
+    name: &str,
+) -> Result<(transcript::Follow, Vec<transcript::Entry>)> {
     let session = ctx.store.session(name)?;
     let conversation = session
         .conversation
@@ -39,11 +45,14 @@ pub fn watch(ctx: &Ctx, cfg: &Config, home: Option<&str>, name: &str) -> Result<
         return Err(Error::NotAllowed(format!("tms cannot read the transcripts of '{name}'s runner")));
     };
     let root = transcript::expand_home(rc.transcripts.as_deref().unwrap_or("~/.claude/projects"), home);
-    let entries = transcript::conversation(&root, conversation)?;
+    let missing = || Error::NotFound(format!("no transcript of '{name}' under {}", root.display()));
+    let mut follow = transcript::Follow::new(transcript::conversation_file(&root, conversation).ok_or_else(missing)?);
+    let mut entries = Vec::new();
+    follow.update(&mut entries)?;
     if entries.is_empty() {
-        return Err(Error::NotFound(format!("no transcript of '{name}' under {}", root.display())));
+        return Err(missing());
     }
-    Ok(entries)
+    Ok((follow, entries))
 }
 
 fn import_transcript(ctx: &Ctx, root: &Path, id: TaskId, session: &str, conversation: &str) -> Result<usize> {
