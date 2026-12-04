@@ -6,6 +6,7 @@ pub mod form;
 pub mod keymap;
 pub mod markdown;
 pub mod state;
+pub mod transcript;
 
 #[cfg(test)]
 pub(crate) mod tests;

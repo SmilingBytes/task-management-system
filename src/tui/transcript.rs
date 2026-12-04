@@ -1,0 +1,289 @@
+//! The watch view's model: an agent's conversation as rows with a line
+//! cursor, turn jumps, a details toggle, a kind filter and a text search.
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
+
+pub use crate::infra::transcript::{Entry, Kind};
+
+/// Tool output longer than this shows its first lines and a count of the rest.
+const OUTPUT_LINES: usize = 12;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// An entry's heading (`You`, `Thinking`, a tool call).
+    Head,
+    /// A line of an entry's text; `true` on its first line.
+    Body(bool),
+    /// The empty row before a prompt.
+    Gap,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub entry: usize,
+    pub kind: Kind,
+    pub part: Part,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transcript {
+    pub title: String,
+    pub entries: Vec<Entry>,
+    /// Thinking and tool output are shown.
+    pub details: bool,
+    /// Kinds the filter hides.
+    pub hidden: BTreeSet<Kind>,
+    /// The filter shows only entries that match the search.
+    pub only_matches: bool,
+    pub query: String,
+    /// The selected row.
+    pub cursor: usize,
+    /// First screen row drawn, kept by drawing so the cursor stays in view.
+    pub top: Cell<usize>,
+}
+
+impl Transcript {
+    /// Opens at the last row: the latest turns are what one looks for.
+    pub fn new(title: String, entries: Vec<Entry>) -> Transcript {
+        let mut t = Transcript {
+            title,
+            entries,
+            details: false,
+            hidden: BTreeSet::new(),
+            only_matches: false,
+            query: String::new(),
+            cursor: 0,
+            top: Cell::new(0),
+        };
+        t.cursor = t.rows().len().saturating_sub(1);
+        t
+    }
+
+    pub fn matches(&self, entry: &Entry) -> bool {
+        !self.query.is_empty() && entry.text.to_lowercase().contains(&self.query.to_lowercase())
+    }
+
+    pub fn shown(&self, i: usize) -> bool {
+        let e = &self.entries[i];
+        (self.details || !matches!(e.kind, Kind::Thinking | Kind::Output))
+            && !self.hidden.contains(&e.kind)
+            && (!self.only_matches || self.query.is_empty() || self.matches(e))
+    }
+
+    /// What is on screen, one row per line of text before wrapping.
+    pub fn rows(&self) -> Vec<Row> {
+        let mut rows = Vec::new();
+        for (i, e) in self.entries.iter().enumerate().filter(|(i, _)| self.shown(*i)) {
+            let row = |part, text: &str| Row { entry: i, kind: e.kind, part, text: text.to_string() };
+            match e.kind {
+                Kind::Prompt => {
+                    if !rows.is_empty() {
+                        rows.push(row(Part::Gap, ""));
+                    }
+                    rows.push(row(Part::Head, "You"));
+                }
+                Kind::Summary => rows.push(row(Part::Head, "Summary")),
+                Kind::Thinking => rows.push(row(Part::Head, "Thinking")),
+                Kind::Tool => {
+                    rows.push(row(Part::Head, &e.text));
+                    continue;
+                }
+                Kind::Text | Kind::Output => {}
+            }
+            let lines: Vec<&str> = e.text.lines().collect();
+            let cut = if e.kind == Kind::Output && lines.len() > OUTPUT_LINES { OUTPUT_LINES - 1 } else { lines.len() };
+            for (n, l) in lines[..cut].iter().enumerate() {
+                rows.push(row(Part::Body(n == 0), l));
+            }
+            if cut < lines.len() {
+                rows.push(row(Part::Body(false), &format!("… {} more lines", lines.len() - cut)));
+            }
+        }
+        rows
+    }
+
+    /// Rows where the speaker changes: a prompt's heading, or the agent's
+    /// first row after a prompt.
+    pub fn turns(rows: &[Row]) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut last = None;
+        for (n, r) in rows.iter().enumerate().filter(|(_, r)| r.part != Part::Gap) {
+            let user = r.kind.is_user();
+            if last != Some(user) {
+                out.push(n);
+                last = Some(user);
+            }
+        }
+        out
+    }
+
+    /// Moves to the next (or previous) turn boundary.
+    pub fn jump_turn(&mut self, forward: bool) {
+        let turns = Transcript::turns(&self.rows());
+        let at = if forward {
+            turns.into_iter().find(|&n| n > self.cursor)
+        } else {
+            turns.into_iter().rev().find(|&n| n < self.cursor)
+        };
+        if let Some(at) = at {
+            self.cursor = at;
+        }
+    }
+
+    pub fn move_by(&mut self, by: isize) {
+        let max = self.rows().len().saturating_sub(1) as isize;
+        self.cursor = (self.cursor as isize).saturating_add(by).clamp(0, max) as usize;
+    }
+
+    /// The entry under the cursor.
+    pub fn entry(&self) -> Option<usize> {
+        self.rows().get(self.cursor).map(|r| r.entry)
+    }
+
+    /// Puts the cursor on an entry's first row, showing it first if the
+    /// details toggle or the filter hides it.
+    pub fn reveal(&mut self, entry: usize) {
+        if !self.shown(entry) {
+            self.details |= matches!(self.entries[entry].kind, Kind::Thinking | Kind::Output);
+            self.hidden.remove(&self.entries[entry].kind);
+            if !self.shown(entry) {
+                self.only_matches = false;
+            }
+        }
+        let rows = self.rows();
+        self.cursor = rows.iter().position(|r| r.entry == entry && r.part != Part::Gap).unwrap_or(self.cursor);
+    }
+
+    /// Keeps the cursor on the same entry, or the nearest one after it,
+    /// once the details toggle or the filter has changed the rows.
+    pub fn refit(&mut self, entry: Option<usize>) {
+        let rows = self.rows();
+        let entry = entry.unwrap_or(0);
+        self.cursor =
+            rows.iter().position(|r| r.entry >= entry && r.part != Part::Gap).unwrap_or(rows.len().saturating_sub(1));
+    }
+
+    /// Entries whose text holds the search, in order.
+    pub fn found(&self) -> Vec<usize> {
+        (0..self.entries.len()).filter(|&i| self.shown(i) && self.matches(&self.entries[i])).collect()
+    }
+
+    /// Moves to the next (or previous) match, wrapping around.
+    pub fn next_match(&mut self, forward: bool) -> bool {
+        let found = self.found();
+        let here = self.entry().unwrap_or(0);
+        let next = if forward {
+            found.iter().find(|&&i| i > here).or(found.first())
+        } else {
+            found.iter().rev().find(|&&i| i < here).or(found.last())
+        };
+        match next.copied() {
+            Some(i) => {
+                self.reveal(i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The outline: prompts, tool calls and summaries, as entry indices.
+    pub fn outline(&self) -> Vec<usize> {
+        (0..self.entries.len())
+            .filter(|&i| matches!(self.entries[i].kind, Kind::Prompt | Kind::Tool | Kind::Summary))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Kind::*;
+
+    fn sample() -> Transcript {
+        let e = |kind, text: &str| Entry { kind, text: text.to_string() };
+        Transcript::new(
+            "t".into(),
+            vec![
+                e(Prompt, "Fix the bug"),
+                e(Thinking, "hmm"),
+                e(Text, "On it."),
+                e(Tool, "Bash cargo test"),
+                e(Output, &(1..=20).map(|n| n.to_string()).collect::<Vec<_>>().join("\n")),
+                e(Summary, "Fixed.\nAll green."),
+                e(Prompt, "Thanks"),
+            ],
+        )
+    }
+
+    #[test]
+    fn rows_hide_details_until_toggled_and_cut_long_output() {
+        let mut t = sample();
+        let rows = t.rows();
+        let parts: Vec<(Kind, Part)> = rows.iter().map(|r| (r.kind, r.part)).collect();
+        assert_eq!(
+            parts,
+            [
+                (Prompt, Part::Head),
+                (Prompt, Part::Body(true)),
+                (Text, Part::Body(true)),
+                (Tool, Part::Head),
+                (Summary, Part::Head),
+                (Summary, Part::Body(true)),
+                (Summary, Part::Body(false)),
+                (Prompt, Part::Gap),
+                (Prompt, Part::Head),
+                (Prompt, Part::Body(true)),
+            ]
+        );
+        assert_eq!(t.cursor, rows.len() - 1, "opens at the end");
+        t.details = true;
+        let rows = t.rows();
+        assert!(rows.iter().any(|r| r.kind == Thinking));
+        let output: Vec<&Row> = rows.iter().filter(|r| r.kind == Output).collect();
+        assert_eq!(output.len(), OUTPUT_LINES);
+        assert_eq!(output.last().unwrap().text, "… 9 more lines");
+    }
+
+    #[test]
+    fn turns_alternate_between_user_and_agent() {
+        let mut t = sample();
+        assert_eq!(Transcript::turns(&t.rows()), [0, 2, 8]);
+        t.cursor = 0;
+        t.jump_turn(true);
+        assert_eq!(t.cursor, 2);
+        t.jump_turn(true);
+        assert_eq!(t.cursor, 8);
+        t.jump_turn(true);
+        assert_eq!(t.cursor, 8, "stays at the last turn");
+        t.cursor = 5;
+        t.jump_turn(false);
+        assert_eq!(t.cursor, 2);
+        t.move_by(-100);
+        assert_eq!(t.cursor, 0);
+    }
+
+    #[test]
+    fn search_filter_and_reveal() {
+        let mut t = sample();
+        t.query = "TEST".into();
+        assert_eq!(t.found(), [3]);
+        t.query = "20".into();
+        assert!(t.found().is_empty(), "hidden details are not searched");
+        t.query = "test".into();
+        t.cursor = 0;
+        assert!(t.next_match(true));
+        assert_eq!(t.entry(), Some(3));
+        assert!(t.next_match(true), "wraps around to the only match");
+        t.only_matches = true;
+        assert!(t.rows().iter().all(|r| r.entry == 3));
+        // Reaching a hidden entry shows it.
+        t.reveal(4);
+        assert!(t.details && !t.only_matches && t.rows()[t.cursor].entry == 4);
+        t.hidden.insert(Prompt);
+        t.refit(Some(0));
+        assert_eq!(t.entry(), Some(1), "the nearest entry after a hidden one");
+        assert_eq!(t.outline(), [0, 3, 5, 6]);
+    }
+}

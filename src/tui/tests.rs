@@ -2917,11 +2917,8 @@ fn past_agents_can_be_viewed_read_only_or_resumed_in_their_conversation() {
     // View: read-only, nothing started.
     let runs = fx.shell.lines().len();
     assert_eq!(press(&mut ui, "W"), None);
-    assert!(
-        matches!(&ui.dialog, Some(Dialog::Text(v)) if v.lines.join(" ").contains("Add coupons")),
-        "{:?}",
-        ui.dialog
-    );
+    assert!(ui.transcript.as_ref().is_some_and(|t| t.entries[0].text == "Add coupons"), "{:?}", ui.transcript);
+    assert!(screen(&ui).contains("Add coupons"));
     assert_eq!(fx.shell.lines().len(), runs);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"type":"user","message":{"content":"Add coupons"}}"#);
 
@@ -3004,4 +3001,90 @@ fn config_view_edits_adds_and_removes_model_prices() {
         Some(Effect::Reload("claude-fable-5-1* is built in; its prices are back to the defaults".into()))
     );
     assert!(!std::fs::read_to_string(&file).unwrap().contains("pricing"));
+}
+
+#[test]
+fn watched_conversation_moves_jumps_toggles_outlines_searches_and_filters() {
+    use crate::tui::transcript::{Entry, Kind::*, Transcript};
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    let e = |kind, text: &str| Entry { kind, text: text.to_string() };
+    let entries = vec![
+        e(Prompt, "Fix the bug"),
+        e(Thinking, "pondering"),
+        e(Text, "On it."),
+        e(Tool, "Bash cargo test"),
+        e(Output, "ok"),
+        e(Summary, "Fixed it."),
+        e(Prompt, "Thanks"),
+    ];
+    ui.transcript = Some(Transcript::new("dev · read-only".into(), entries));
+    let leader = |ui: &Ui| matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.purpose == PickPurpose::Leader && p.title.contains("Conversation") && p.items.iter().any(|i| i.value == "tree"));
+    let cursor = |ui: &Ui| ui.transcript.as_ref().unwrap().cursor;
+    let entry = |ui: &Ui| ui.transcript.as_ref().unwrap().entry();
+
+    // Each kind has its own mark; thinking and tool output start hidden.
+    let s = screen(&ui);
+    assert!(
+        s.contains("▍ You") && s.contains("● On it.") && s.contains("▸ Bash cargo test") && s.contains("▍ Summary"),
+        "{s}"
+    );
+    assert!(!s.contains("pondering"), "{s}");
+
+    // j and k move a line; h and l jump between the user's and the agent's turns.
+    press(&mut ui, "g g j");
+    assert_eq!(cursor(&ui), 1);
+    press(&mut ui, "k l");
+    assert_eq!(entry(&ui), Some(2));
+    press(&mut ui, "l");
+    assert_eq!(entry(&ui), Some(6));
+    press(&mut ui, "h h");
+    assert_eq!(cursor(&ui), 0);
+
+    // x shows thinking and tool output, and hides them again.
+    press(&mut ui, "x");
+    let s = screen(&ui);
+    assert!(s.contains("✻ Thinking") && s.contains("pondering") && s.contains("⎿ ok"), "{s}");
+    press(&mut ui, "x");
+    assert!(!screen(&ui).contains("pondering"));
+
+    // T lists prompts, tool calls and summaries; enter jumps to one. The menu opens from it.
+    press(&mut ui, "T");
+    let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("no outline") };
+    assert_eq!(p.purpose, PickPurpose::Outline);
+    assert_eq!(p.items.iter().map(|i| i.value.as_str()).collect::<Vec<_>>(), ["0", "3", "5", "6"]);
+    press(&mut ui, "g g j enter");
+    assert_eq!(entry(&ui), Some(3));
+    press(&mut ui, "T ,");
+    assert!(leader(&ui), "{:?}", ui.dialog);
+    press(&mut ui, "esc");
+    assert!(ui.dialog.is_none() && ui.transcript.is_some());
+
+    // / searches: the cursor goes to a match, the matches are listed, n and N move between them.
+    press(&mut ui, "g g / f i x enter");
+    let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("no matches") };
+    assert_eq!((p.purpose.clone(), p.items.len()), (PickPurpose::Matches, 2));
+    assert_eq!(entry(&ui), Some(5), "the first match after the cursor");
+    press(&mut ui, ",");
+    assert!(leader(&ui));
+    press(&mut ui, "esc n");
+    assert_eq!(entry(&ui), Some(0), "wraps around");
+    press(&mut ui, "N");
+    assert_eq!(entry(&ui), Some(5));
+
+    // f hides kinds of entries and stays open; the menu opens from it.
+    press(&mut ui, "f ,");
+    assert!(leader(&ui));
+    press(&mut ui, "esc f j enter");
+    assert!(matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.purpose == PickPurpose::TranscriptFilter));
+    press(&mut ui, "esc");
+    let t = ui.transcript.as_ref().unwrap();
+    assert!(t.rows().iter().all(|r| r.kind != Prompt), "{:?}", t.rows());
+    assert!(screen(&ui).contains("filtered"));
+
+    // The menu works over the conversation too, and runs its commands.
+    press(&mut ui, ", x");
+    assert!(ui.transcript.as_ref().unwrap().details);
+    press(&mut ui, "esc");
+    assert!(ui.transcript.is_none());
 }

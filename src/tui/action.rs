@@ -90,6 +90,9 @@ actions! {
     RequestChanges => ("request-changes", "Review", ["r"], "Send back with feedback"),
     Diff => ("diff", "Review", ["D"], "Show what the branch changes"),
 
+    ToggleDetails => ("details", "Transcript", ["x"], "Watching a conversation: show or hide thinking and tool output"),
+    Tree => ("tree", "Transcript", ["T"], "Watching a conversation: outline of prompts, tool calls and summaries to jump to"),
+
     Palette => ("palette", "General", [":"], "Command palette"),
     Leader => ("leader", "General", [","], "Leader menu: every command with its key"),
     Help => ("help", "General", ["?"], "Show this help"),
@@ -126,6 +129,6 @@ mod tests {
                 seen.push(a.group());
             }
         }
-        assert_eq!(seen, vec!["Move", "Views", "Task", "Agents", "Review", "General"]);
+        assert_eq!(seen, vec!["Move", "Views", "Task", "Agents", "Review", "Transcript", "General"]);
     }
 }

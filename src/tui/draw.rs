@@ -18,6 +18,7 @@ use super::markdown;
 use super::state::{
     is_files, Confirm, ConfirmPurpose, Detail, Dialog, Hit, PickPurpose, Picker, Tab, TextView, Ui, View,
 };
+use super::transcript::{Kind, Part, Row as Said, Transcript};
 use crate::cli::render::ago;
 use crate::config::icons::IconSet;
 use crate::domain::agent::{combined_progress, is_paused};
@@ -169,6 +170,12 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         },
     }
     p.footer(f, foot);
+    if let Some(tr) = &ui.transcript {
+        for cell in f.buffer_mut().content.iter_mut() {
+            cell.set_fg(t.faint);
+        }
+        p.transcript(f, area, tr);
+    }
     if let Some(dialog) = &ui.dialog {
         // Push the screen behind the dialog back so the dialog reads first.
         for cell in f.buffer_mut().content.iter_mut() {
@@ -2585,6 +2592,124 @@ impl Painter<'_, '_> {
         }
     }
 
+    /// A watched conversation: each kind of entry in its own style, the
+    /// cursor's row highlighted, search matches marked.
+    fn transcript(&self, f: &mut Frame, area: Rect, tr: &Transcript) {
+        let t = &self.ui.theme;
+        let width = area.width.saturating_sub(4).clamp(20, 150);
+        let mut notes = Vec::new();
+        if tr.details {
+            notes.push("details".to_string());
+        }
+        if !tr.hidden.is_empty() || tr.only_matches {
+            notes.push("filtered".to_string());
+        }
+        if !tr.query.is_empty() {
+            notes.push(format!("/{}", tr.query));
+        }
+        let title = if notes.is_empty() { tr.title.clone() } else { format!("{} · {}", tr.title, notes.join(" · ")) };
+        let inner = self.popup(f, area, &title, width, area.height.saturating_sub(2));
+        let body = Rect { height: inner.height.saturating_sub(2), ..inner };
+        let rows = tr.rows();
+        let w = body.width as usize;
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        let (mut from, mut to) = (0, 0);
+        for (n, r) in rows.iter().enumerate() {
+            if n == tr.cursor {
+                from = lines.len();
+            }
+            let (lead, more, style) = self.said_style(r);
+            let lead_w: usize = lead.iter().map(|s| s.content.width()).sum();
+            let text = if r.kind == Kind::Tool { r.text.split_once(' ').map_or("", |(_, rest)| rest) } else { &r.text };
+            for (k, piece) in word_wrap(text, w.saturating_sub(lead_w).max(8)).into_iter().enumerate() {
+                let mut spans = if k == 0 { lead.clone() } else { vec![Span::styled(more.clone(), lead[0].style)] };
+                spans.extend(mark(&piece, style, &tr.query, Style::new().bg(t.yellow).fg(t.bg)));
+                if n == tr.cursor {
+                    let used: usize = spans.iter().map(|s| s.content.width()).sum();
+                    spans.push(Span::raw(" ".repeat(w.saturating_sub(used))));
+                    spans = spans
+                        .into_iter()
+                        .map(|s| {
+                            let st = s.style.bg(t.selection);
+                            s.style(st)
+                        })
+                        .collect();
+                }
+                lines.push(Line::from(spans));
+            }
+            if n == tr.cursor {
+                to = lines.len();
+            }
+        }
+        // Scroll only as far as it takes to keep the cursor's rows in view.
+        let h = body.height as usize;
+        self.ui.page.set(h);
+        let mut top = tr.top.get();
+        if from < top {
+            top = from;
+        } else if to > top + h {
+            top = to.saturating_sub(h).min(from);
+        }
+        top = top.min(lines.len().saturating_sub(h));
+        tr.top.set(top);
+        let shown: Vec<Line<'static>> = lines.into_iter().skip(top).take(h).collect();
+        f.render_widget(Paragraph::new(shown), body);
+        let k = |a: Action| self.ui.keymap.hint(a);
+        // Line moves go without saying; the rest are what this view adds.
+        let mut keys = format!(
+            "{}/{} turn · {} details · {} outline · {} search · {} filter",
+            k(Action::Left),
+            k(Action::Right),
+            k(Action::ToggleDetails),
+            k(Action::Tree),
+            k(Action::Search),
+            k(Action::Filter)
+        );
+        if !tr.query.is_empty() {
+            keys.push_str(" · n/N match");
+        }
+        keys.push_str(&format!(" · {} menu · esc close", k(Action::Leader)));
+        self.keys_line(f, inner, &keys);
+        let y = inner.y + inner.height.saturating_sub(1);
+        let at = format!("{}/{}", (tr.cursor + 1).min(rows.len()), rows.len());
+        f.render_widget(Span::styled(at, Style::new().fg(t.faint)), Rect { y, height: 1, ..inner });
+    }
+
+    /// A conversation row's lead on its first screen line, the indent of
+    /// its wrapped lines, and the style of its text.
+    fn said_style(&self, r: &Said) -> (Vec<Span<'static>>, String, Style) {
+        let t = &self.ui.theme;
+        let fg = |c: Color| Style::new().fg(c);
+        let bar = |c: Color| vec![Span::styled("▍ ", fg(c))];
+        match (r.kind, r.part) {
+            (_, Part::Gap) => (vec![Span::raw("")], String::new(), Style::new()),
+            (Kind::Prompt, Part::Head) => (bar(t.accent), "▍ ".into(), fg(t.accent).add_modifier(Modifier::BOLD)),
+            (Kind::Prompt, _) => (bar(t.accent), "▍ ".into(), fg(t.text)),
+            (Kind::Summary, Part::Head) => (bar(t.green), "▍ ".into(), fg(t.green).add_modifier(Modifier::BOLD)),
+            (Kind::Summary, _) => (bar(t.green), "▍ ".into(), fg(t.text)),
+            (Kind::Text, Part::Body(true)) => (vec![Span::styled("● ", fg(t.blue))], "  ".into(), fg(t.text)),
+            (Kind::Text, _) => (vec![Span::raw("  ")], "  ".into(), fg(t.text)),
+            (Kind::Thinking, Part::Head) => {
+                (vec![Span::styled("  ✻ ", fg(t.magenta))], "    ".into(), fg(t.magenta).add_modifier(Modifier::ITALIC))
+            }
+            (Kind::Thinking, _) => {
+                (vec![Span::styled("  │ ", fg(t.faint))], "  │ ".into(), fg(t.muted).add_modifier(Modifier::ITALIC))
+            }
+            (Kind::Tool, _) => {
+                let name = r.text.split(' ').next().unwrap_or_default().to_string();
+                let lead = vec![
+                    Span::styled("  ▸ ", fg(t.yellow)),
+                    Span::styled(format!("{name} "), fg(t.cyan).add_modifier(Modifier::BOLD)),
+                ];
+                (lead, "    ".into(), fg(t.muted))
+            }
+            (Kind::Output, Part::Body(true)) => {
+                (vec![Span::styled("    ⎿ ", fg(t.faint))], "      ".into(), fg(t.muted))
+            }
+            (Kind::Output, _) => (vec![Span::styled("      ", fg(t.faint))], "      ".into(), fg(t.muted)),
+        }
+    }
+
     /// Help and message text: unindented lines are headings.
     fn help_line(&self, line: &str) -> Line<'static> {
         let t = &self.ui.theme;
@@ -2596,6 +2721,47 @@ impl Painter<'_, '_> {
             Line::from(line.to_string())
         }
     }
+}
+
+/// Text broken at spaces into lines `width` cells wide; a longer word is cut.
+fn word_wrap(text: &str, width: usize) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for word in text.split_inclusive(' ') {
+        let last = out.last_mut().expect("never empty");
+        if last.width() + word.trim_end().width() > width && !last.is_empty() {
+            out.push(String::new());
+        }
+        for c in word.chars() {
+            let last = out.last_mut().expect("never empty");
+            if last.width() + c.width().unwrap_or(0) > width && c != ' ' {
+                out.push(String::new());
+            }
+            out.last_mut().expect("never empty").push(c);
+        }
+    }
+    out
+}
+
+/// Text as spans with every case-insensitive match of `query` in `hit`.
+fn mark(text: &str, style: Style, query: &str, hit: Style) -> Vec<Span<'static>> {
+    let lower = text.to_lowercase();
+    // Lowercasing can change byte offsets outside ASCII; such text is left unmarked.
+    if query.is_empty() || lower.len() != text.len() {
+        return vec![Span::styled(text.to_string(), style)];
+    }
+    let needle = query.to_lowercase();
+    let mut spans = Vec::new();
+    let mut at = 0;
+    while let Some(found) = lower[at..].find(&needle).map(|i| i + at) {
+        if !text.is_char_boundary(found) || !text.is_char_boundary(found + needle.len()) {
+            break;
+        }
+        spans.push(Span::styled(text[at..found].to_string(), style));
+        spans.push(Span::styled(text[found..found + needle.len()].to_string(), hit));
+        at = found + needle.len();
+    }
+    spans.push(Span::styled(text[at..].to_string(), style));
+    spans
 }
 
 /// A horizontal bar `frac` of `width` cells long, in eighths of a cell.
@@ -2622,5 +2788,18 @@ mod wrap_tests {
         assert_eq!(wrap_text("ab\n", 4, 3), (vec!["ab".to_string(), String::new()], (1, 0)));
         assert_eq!(wrap_text("", 0, 0), (vec![String::new()], (0, 0)));
         assert_eq!(wrap_text("日本語", 4, 2).0, ["日本", "語"], "wide characters count double");
+    }
+
+    #[test]
+    fn word_wraps_and_marks_matches() {
+        use super::{mark, word_wrap};
+        use ratatui::style::Style;
+        assert_eq!(word_wrap("the quick brown fox", 10), ["the quick ", "brown fox"]);
+        assert_eq!(word_wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(word_wrap("", 4), [""]);
+        let hit = Style::new().bold();
+        let spans = mark("Run cargo TEST and test", Style::new(), "test", hit);
+        let marked: Vec<&str> = spans.iter().filter(|s| s.style == hit).map(|s| s.content.as_ref()).collect();
+        assert_eq!(marked, ["TEST", "test"]);
     }
 }

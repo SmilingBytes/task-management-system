@@ -66,6 +66,23 @@ The footer's right end shows tokens used and their estimated cost. Press `U`
 `2w`. The choice is saved as [`ui.usage_range`](configuration.md) and shown
 before the total, e.g. `24h · 1.2M tokens`.
 
+### Watching a conversation
+
+`W` opens an agent's conversation read-only, at its latest turn. Prompts,
+the agent's messages, its turn summaries, tool calls, thinking and tool output
+each have their own mark and colour.
+
+| Keys | Action |
+|---|---|
+| `j`, `k`, `g g`, `G`, `ctrl-d`, `ctrl-u` | Move the cursor a line, to the first or last line, half a page |
+| `h`, `l` | Previous or next turn: where the user's prompt or the agent's reply begins |
+| `x` | Show or hide thinking and tool output (long output shows its first lines) |
+| `T` | Outline of prompts, tool calls and summaries; `enter` jumps to one |
+| `/` | Search, ignoring case; lists the matches, then `n`/`N` go to the next or previous one |
+| `f` | Filter: switch each kind of entry on or off, or show only search matches |
+| `,` | Leader menu, also from the outline, the matches and the filter |
+| `esc` | Close |
+
 Press `?` in any view for the full list, or run `tms config --keys`. Every key
 can be [rebound](configuration.md#keys).
 

@@ -10,8 +10,10 @@ use ratatui::crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind
 use ratatui::layout::{Position, Rect};
 
 use super::action::Action;
+use super::draw::fit;
 use super::form::{Field, Form, FormEvent, TextInput};
 use super::keymap::{seq_to_string, Key, Keymap, Lookup};
+use super::transcript::{Kind, Transcript};
 use crate::cli::{render, App};
 use crate::config::edit::{self as config_edit, Setting};
 use crate::config::icons::{IconSet, Icons};
@@ -151,6 +153,8 @@ pub enum FormPurpose {
     Search,
     AgentSearch,
     ConfigSearch,
+    /// A search of the watched conversation.
+    TranscriptSearch,
     /// One of the settings in `config::edit::SETTINGS`.
     Setting(String),
     /// A starting prompt template: a new one, or the named one.
@@ -207,6 +211,12 @@ pub enum PickPurpose {
     ConfigFilter,
     /// A past agent whose terminal is gone: `watch:<name>` or `resume:<name>`.
     Reopen,
+    /// The watched conversation's prompts, tool calls and summaries; values are entry indices.
+    Outline,
+    /// The entries that match the watched conversation's search.
+    Matches,
+    /// Kinds of entries the watched conversation shows.
+    TranscriptFilter,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -438,6 +448,8 @@ pub struct Ui<'a> {
     pub config_search: String,
     pub config_filter: Option<String>,
     pub detail: Option<Detail>,
+    /// An agent's conversation, watched read-only over the views; dialogs open on top of it.
+    pub transcript: Option<Transcript>,
     pub dialog: Option<Dialog>,
     pub pending: Vec<Key>,
     pub toast: Option<Toast>,
@@ -502,6 +514,7 @@ impl<'a> Ui<'a> {
             config_search: String::new(),
             config_filter: None,
             detail: None,
+            transcript: None,
             dialog: None,
             pending: Vec::new(),
             toast: None,
@@ -963,6 +976,10 @@ impl<'a> Ui<'a> {
             }
             return self.dialog_key(dialog, key);
         }
+        if let Some(t) = &mut self.transcript {
+            t.move_by(if down { 3 } else { -3 });
+            return None;
+        }
         if let Some(d) = &mut self.detail {
             d.follow = false;
             move_by(&mut d.scroll, self.max_scroll.get() + 1, by);
@@ -979,6 +996,13 @@ impl<'a> Ui<'a> {
         let hit = self.hit_at(at.x, at.y);
         if self.dialog.is_some() {
             return self.dialog_click(hit);
+        }
+        if self.transcript.is_some() {
+            // Only its key caps take clicks; the views behind it do not.
+            return match hit {
+                Some(Hit::Press(key)) => self.handle_key(key),
+                _ => None,
+            };
         }
         self.pending.clear();
         match hit? {
@@ -1086,6 +1110,7 @@ impl<'a> Ui<'a> {
         self.selection = None;
         let effect = match self.dialog.take() {
             Some(dialog) => self.dialog_key(dialog, key),
+            None if self.transcript.is_some() => self.transcript_key(key),
             None => {
                 self.pending.push(key);
                 match self.keymap.lookup(&self.pending) {
@@ -1154,8 +1179,13 @@ impl<'a> Ui<'a> {
         let task =
             self.selected_task_id().filter(|_| !lists || matches!(view, View::Board | View::List | View::Review));
         let task_or_agent = task.is_some() || (agents && !self.agent_rows().is_empty());
+        if self.transcript.is_some() {
+            return matches!(action, Search | Filter)
+                || matches!(action.group(), "Transcript" | "General") && action != Leader;
+        }
         match action {
             Leader => false,
+            Tree | ToggleDetails => false,
             PickProject => lists && matches!(view, View::Board | View::List | View::Review),
             Search | Filter => lists && view != View::Projects,
             Sort => lists && matches!(view, View::Board | View::List | View::Review | View::Agents),
@@ -1188,6 +1218,7 @@ impl<'a> Ui<'a> {
             Palette | Help | UsageRange | CycleTheme | Refresh | Quit => (5, "General"),
             Search | Filter | Sort => (3, "Find"),
             _ => match action.group() {
+                "Transcript" => (0, "Conversation"),
                 "Task" if view == Some(View::Projects) => (0, "Project"),
                 "Task" if view == Some(View::Config) => (0, "Settings"),
                 "Task" | "Agents" if view == Some(View::Agents) => (1, "Agent"),
@@ -1225,7 +1256,10 @@ impl<'a> Ui<'a> {
         } else {
             (false, false)
         };
+        let watching = self.transcript.is_some();
         let text = match (action, view) {
+            (Search, _) if watching => "Search the conversation; n and N move between matches",
+            (Filter, _) if watching => "Show only some kinds of entries, or only matches",
             (New, None) => "Add a note to the task",
             (New, Some(View::Projects)) => "New project",
             (New, Some(View::Config)) if runner => "New agent runner",
@@ -1266,7 +1300,13 @@ impl<'a> Ui<'a> {
 
     pub fn act(&mut self, action: Action) -> Option<Effect> {
         use Action::*;
+        if self.transcript.is_some() && matches!(action, Search | Filter | Tree | ToggleDetails) {
+            self.transcript_act(action);
+            return None;
+        }
         match action {
+            // They act only on a watched conversation.
+            Tree | ToggleDetails => {}
             Quit => return Some(Effect::Quit),
             Back => return self.back(),
             Down | Up | Top | Bottom | HalfDown | HalfUp => self.move_selection(action),
@@ -1752,9 +1792,10 @@ impl<'a> Ui<'a> {
                     .into_iter()
                     .map(|a| PickItem::new(self.keymap.keys_for(a).join(", "), self.describe(a), a.name()))
                     .collect();
-                let here = match &self.detail {
-                    Some(d) => format!("{} · {}", format_id(d.task), d.tab.label()),
-                    None => self.view.label().to_string(),
+                let here = match (&self.transcript, &self.detail) {
+                    (Some(_), _) => "Conversation".to_string(),
+                    (None, Some(d)) => format!("{} · {}", format_id(d.task), d.tab.label()),
+                    (None, None) => self.view.label().to_string(),
                 };
                 self.pick(&format!("Leader · {here}"), PickPurpose::Leader, items, 0, false);
             }
@@ -2411,16 +2452,141 @@ impl<'a> Ui<'a> {
         None
     }
 
+    /// Keys in the watched conversation. Move keys move its cursor, left
+    /// and right jump between the user's and the agent's turns, n and N
+    /// between search matches; the menu, help and palette open over it.
+    fn transcript_key(&mut self, key: Key) -> Option<Effect> {
+        use Action::*;
+        let t = self.transcript.as_mut()?;
+        // shortcut: n and N are fixed here, not in [keys], since n and N are bound to new and follow-up elsewhere.
+        if !key.ctrl && self.pending.is_empty() && !t.query.is_empty() {
+            if let KeyCode::Char(c @ ('n' | 'N')) = key.code {
+                if !t.next_match(c == 'n') {
+                    self.say("No matches");
+                }
+                return None;
+            }
+        }
+        let action = self.nav(key)?;
+        let by = self.scroll_amount(action);
+        let t = self.transcript.as_mut()?;
+        match action {
+            Back | Open => self.transcript = None,
+            Left | Right => t.jump_turn(action == Right),
+            Search | Filter | Tree | ToggleDetails => self.transcript_act(action),
+            a if a.group() == "General" => return self.act(a),
+            _ => {
+                if let Some(by) = by {
+                    t.move_by(by);
+                }
+            }
+        }
+        None
+    }
+
+    fn transcript_act(&mut self, action: Action) {
+        let Some(t) = self.transcript.as_mut() else { return };
+        match action {
+            Action::ToggleDetails => {
+                let entry = t.entry();
+                t.details = !t.details;
+                t.refit(entry);
+                let shown = t.details;
+                self.say(if shown { "Showing thinking and tool output" } else { "Hiding thinking and tool output" });
+            }
+            Action::Tree => {
+                let here = t.entry().unwrap_or(0);
+                let mut at = 0;
+                let items: Vec<PickItem> = t
+                    .outline()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, i)| {
+                        if i <= here {
+                            at = n;
+                        }
+                        let e = &t.entries[i];
+                        let first = e.text.lines().next().unwrap_or_default();
+                        let label = match e.kind {
+                            Kind::Prompt => format!("❯ {first}"),
+                            Kind::Summary => format!("  ● {first}"),
+                            _ => format!("    ▸ {first}"),
+                        };
+                        PickItem::new(fit(&label, 100), "", i.to_string())
+                    })
+                    .collect();
+                if items.is_empty() {
+                    self.say("Nothing to outline yet");
+                    return;
+                }
+                self.pick("Outline: prompts, tool calls, summaries", PickPurpose::Outline, items, at, false);
+            }
+            Action::Search => {
+                let field = Field::text("q", "Search", &t.query).hint("Ignores case. Empty clears the search.");
+                self.form(FormPurpose::TranscriptSearch, Form::new("Search the conversation", vec![field]));
+            }
+            Action::Filter => {
+                self.pick("Show in the conversation", PickPurpose::TranscriptFilter, self.filter_items(), 0, false)
+            }
+            _ => {}
+        }
+    }
+
+    /// The conversation's filter: each kind on or off, details, and matches only.
+    fn filter_items(&self) -> Vec<PickItem> {
+        let Some(t) = &self.transcript else { return Vec::new() };
+        let mark = |on: bool| if on { "✓" } else { " " };
+        let mut items = vec![PickItem::new("Everything", "clear the filter", "all")];
+        items.extend(
+            Kind::ALL
+                .iter()
+                .map(|k| PickItem::new(format!("{} {}", mark(!t.hidden.contains(k)), k.label()), "", k.label())),
+        );
+        items.push(PickItem::new(
+            format!("{} Thinking and tool output", mark(t.details)),
+            "the details toggle",
+            "details",
+        ));
+        let q = if t.query.is_empty() { "search first".to_string() } else { format!("“{}”", t.query) };
+        items.push(PickItem::new(format!("{} Only matches", mark(t.only_matches)), q, "matches"));
+        items
+    }
+
+    /// Searches the conversation: the cursor goes to the next match and
+    /// the matches are listed to jump between.
+    fn search_transcript(&mut self, query: &str) {
+        let Some(t) = self.transcript.as_mut() else { return };
+        t.query = query.to_string();
+        if query.is_empty() {
+            t.only_matches = false;
+            return;
+        }
+        let found = t.found();
+        if found.is_empty() {
+            self.say(format!("No matches for “{query}”"));
+            return;
+        }
+        t.next_match(true);
+        let here = t.entry().unwrap_or(0);
+        let at = found.iter().position(|&i| i == here).unwrap_or(0);
+        let items = found
+            .iter()
+            .map(|&i| {
+                let e = &t.entries[i];
+                let needle = query.to_lowercase();
+                let line = e.text.lines().find(|l| l.to_lowercase().contains(&needle)).unwrap_or_default().trim();
+                PickItem::new(fit(line, 100), e.kind.label(), i.to_string())
+            })
+            .collect();
+        let title = format!("{} matches for “{query}” · n, N in the conversation", found.len());
+        self.pick(&title, PickPurpose::Matches, items, at, false);
+    }
+
     /// An agent's conversation, read-only from its stored transcript.
     fn watch(&mut self, name: &str) {
         let app = self.app;
         match usage::watch(&app.ctx(), &app.cfg, app.home.as_deref(), name) {
-            Ok(lines) => {
-                let title = format!("{name} · read-only");
-                // Opens at the end: the latest turns are what one looks for.
-                let scroll = lines.len().saturating_sub(1);
-                self.dialog = Some(Dialog::Text(TextView { title, lines, scroll, diff: false }));
-            }
+            Ok(entries) => self.transcript = Some(Transcript::new(format!("{name} · read-only"), entries)),
             Err(e) => self.fail(e),
         }
     }
@@ -2575,6 +2741,8 @@ impl<'a> Ui<'a> {
                             };
                         }
                         Some(a) if leader && p.items.iter().any(|i| i.value == a.name()) => return self.act(a),
+                        // The leader menu opens from any list, such as the conversation's outline.
+                        Some(Action::Leader) => return self.act(Action::Leader),
                         Some(a) => {
                             if let Some(by) = self.scroll_amount(a) {
                                 move_by(&mut p.selected, count, by);
@@ -2971,6 +3139,10 @@ impl<'a> Ui<'a> {
                 self.config_row = 0;
                 return Ok(());
             }
+            FormPurpose::TranscriptSearch => {
+                self.search_transcript(form.get("q").trim());
+                return Ok(());
+            }
             FormPurpose::AgentSearch => {
                 self.agent_search = form.get("q").trim().to_string();
                 self.agent_row = 0;
@@ -3165,6 +3337,34 @@ impl<'a> Ui<'a> {
                         None
                     }
                 };
+            }
+            PickPurpose::Outline | PickPurpose::Matches => {
+                if let (Some(t), Ok(i)) = (&mut self.transcript, value.parse::<usize>()) {
+                    t.reveal(i);
+                }
+            }
+            PickPurpose::TranscriptFilter => {
+                let t = self.transcript.as_mut()?;
+                let entry = t.entry();
+                match value {
+                    "all" => {
+                        t.hidden.clear();
+                        t.only_matches = false;
+                    }
+                    "matches" => t.only_matches = !t.only_matches,
+                    "details" => t.details = !t.details,
+                    kind => {
+                        if let Some(k) = Kind::ALL.into_iter().find(|k| k.label() == kind) {
+                            if !t.hidden.remove(&k) {
+                                t.hidden.insert(k);
+                            }
+                        }
+                    }
+                }
+                t.refit(entry);
+                // Stays open so several kinds can be switched in a row.
+                let at = self.filter_items().iter().position(|i| i.value == value).unwrap_or(0);
+                self.pick("Show in the conversation", PickPurpose::TranscriptFilter, self.filter_items(), at, false);
             }
             PickPurpose::Palette | PickPurpose::Leader => {
                 if let Some(action) = Action::from_name(value) {
