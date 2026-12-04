@@ -475,10 +475,10 @@ pub struct Ui<'a> {
     /// tmux control-mode clients of the live terminals, by name: a terminal
     /// with one is read only when it writes; one without is polled.
     controls: BTreeMap<String, Control>,
-    /// Live terminals use control mode (off in unit tests, where tmux is played).
-    pub use_control: bool,
-    /// The tmux server's socket name (`-L`), when not the default one.
-    pub tmux_socket: Option<String>,
+    /// Opens a live terminal's control-mode connection, given its tmux
+    /// session: `tmux -C`, or tmux as tests play it. An error leaves the
+    /// terminal to polling.
+    pub connect: Connect,
     /// The live terminals the watch view was switched to from (alt-W), to
     /// switch back to; empty when it was opened on its own.
     pub from_live: Vec<String>,
@@ -500,6 +500,9 @@ pub struct Ui<'a> {
     version: i64,
     ticks: u64,
 }
+
+/// Opens a control-mode connection to a tmux session.
+pub type Connect = Box<dyn Fn(&str) -> std::io::Result<Control>>;
 
 /// Whether an agent is starting or working (stale counts: it still holds its task).
 fn agent_working(app: &App, name: &str) -> bool {
@@ -562,8 +565,7 @@ impl<'a> Ui<'a> {
             live: None,
             live_quiet: 0,
             controls: BTreeMap::new(),
-            use_control: !cfg!(test),
-            tmux_socket: None,
+            connect: Box::new(|session| Control::start(None, session)),
             from_live: Vec::new(),
             dialog: None,
             pending: Vec::new(),
@@ -2801,12 +2803,10 @@ impl<'a> Ui<'a> {
         self.transcript = None;
         self.panes.clear();
         self.controls.clear();
-        if self.use_control {
-            for name in &names {
-                // A client that cannot start leaves its terminal to polling.
-                if let Ok(c) = Control::start(self.tmux_socket.as_deref(), &tmux_session(name)) {
-                    self.controls.insert(name.clone(), c);
-                }
+        for name in &names {
+            // A client that cannot start leaves its terminal to polling.
+            if let Ok(c) = (self.connect)(&tmux_session(name)) {
+                self.controls.insert(name.clone(), c);
             }
         }
         self.live = Some(Live { terms: names.into_iter().map(Term::new).collect(), focus: 0 });
@@ -2875,6 +2875,11 @@ impl<'a> Ui<'a> {
             }
         }
         changed
+    }
+
+    /// Every control-mode terminal has answered what it was asked and shown what it wrote.
+    pub fn live_settled(&self) -> bool {
+        self.controls.values().all(|c| c.state.lock().is_ok_and(|s| s.settled() || s.gone))
     }
 
     /// Whether any live terminal is read through control mode.

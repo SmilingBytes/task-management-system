@@ -996,6 +996,7 @@ pub(crate) mod tests {
     use crate::services::testing::{World, ME};
     use std::cell::RefCell;
     use std::collections::BTreeSet;
+    use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
 
     /// A shell that records what it is asked to run and pretends to be a
@@ -1003,8 +1004,11 @@ pub(crate) mod tests {
     #[derive(Default)]
     pub(crate) struct FakeShell {
         bins: BTreeSet<String>,
-        lines: RefCell<Vec<String>>,
-        sessions: RefCell<BTreeSet<String>>,
+        // Shared with the control-mode server threads it plays.
+        lines: Arc<Mutex<Vec<String>>>,
+        sessions: Arc<Mutex<BTreeSet<String>>>,
+        /// Control-mode connections by session, told `%exit` when it ends.
+        clients: Mutex<Vec<(String, std::io::PipeWriter)>>,
         fail_start: RefCell<Option<String>>,
         /// What a one-shot `claude -p` run answers.
         answer: RefCell<CmdOutput>,
@@ -1018,11 +1022,72 @@ pub(crate) mod tests {
             *self.answer.borrow_mut() = CmdOutput { code, stdout: stdout.into(), stderr: stderr.into() };
         }
         pub(crate) fn lines(&self) -> Vec<String> {
-            self.lines.borrow().clone()
+            self.lines.lock().unwrap().clone()
         }
+        /// Plays `tmux -C attach-session` for `session` over in-process pipes,
+        /// speaking control mode like tmux: a block per command, `%output`
+        /// when keys are sent, errors once the session is gone. Commands are
+        /// logged as `tmux-control <session>: <line>`. Typed text shows on the
+        /// screen's second line.
+        pub(crate) fn control(&self, session: &str) -> std::io::Result<crate::infra::control::Control> {
+            use std::io::{BufRead, Write};
+            let (commands, to_tmux) = std::io::pipe()?;
+            let (from_tmux, mut out) = std::io::pipe()?;
+            self.clients.lock().unwrap().push((session.to_string(), out.try_clone()?));
+            let (sessions, lines, name) = (self.sessions.clone(), self.lines.clone(), session.to_string());
+            std::thread::spawn(move || {
+                let mut n = 0;
+                let mut typed = String::new();
+                let mut block = |out: &mut std::io::PipeWriter, body: &[String], ok: bool| {
+                    n += 1;
+                    let mut text = format!("%begin {n} {n} 1\n");
+                    body.iter().for_each(|l| text.push_str(&format!("{l}\n")));
+                    text.push_str(&format!("%{} {n} {n} 1\n", if ok { "end" } else { "error" }));
+                    out.write_all(text.as_bytes())
+                };
+                if block(&mut out, &[], true).is_err() {
+                    return;
+                }
+                for line in std::io::BufReader::new(commands).lines() {
+                    let Ok(line) = line else { break };
+                    lines.lock().unwrap().push(format!("tmux-control {name}: {line}"));
+                    for cmd in line.split(" ; ") {
+                        let written = if !sessions.lock().unwrap().contains(&name) {
+                            block(&mut out, &["can't find session".into()], false)
+                        } else if cmd.starts_with("capture-pane") {
+                            block(&mut out, &[format!("\x1b[1;32m❯\x1b[0m screen of {name}"), typed.clone()], true)
+                        } else if cmd.starts_with("display-message") {
+                            block(&mut out, &["@@tms-cursor 2 0 1".into()], true)
+                        } else if cmd.starts_with("send-keys") {
+                            if let Some((_, text)) = cmd.split_once(" -l '") {
+                                typed.push_str(text.trim_end_matches('\''));
+                            }
+                            // The pane's output is told before the reply, so a settled client has seen it.
+                            out.write_all(b"%output %0 x\n").and_then(|_| block(&mut out, &[], true))
+                        } else {
+                            block(&mut out, &[], true)
+                        };
+                        if written.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+            crate::infra::control::Control::over(Box::new(to_tmux), from_tmux, None, &tmux_session(session))
+        }
+
+        /// Tells the control-mode clients of sessions that ended, as tmux does.
+        fn exit(&self, ended: impl Fn(&str) -> bool) {
+            use std::io::Write;
+            for (_, out) in self.clients.lock().unwrap().iter_mut().filter(|(s, _)| ended(s)) {
+                let _ = out.write_all(b"%exit\n");
+            }
+        }
+
         /// Every terminal session ends, as if tmux was restarted.
         pub(crate) fn end_all(&self) {
-            self.sessions.borrow_mut().clear();
+            self.sessions.lock().unwrap().clear();
+            self.exit(|_| true);
         }
         fn word_after<'l>(line: &'l str, flag: &str) -> &'l str {
             line.split_whitespace().skip_while(|w| *w != flag).nth(1).unwrap_or_default().trim_start_matches('=')
@@ -1034,7 +1099,7 @@ pub(crate) mod tests {
             self.bins.contains(bin)
         }
         fn run(&self, line: &str, _dir: Option<&Path>, _env: &BTreeMap<String, String>) -> Result<CmdOutput> {
-            self.lines.borrow_mut().push(line.to_string());
+            self.lines.lock().unwrap().push(line.to_string());
             if line.starts_with("claude -p") {
                 return Ok(self.answer.borrow().clone());
             }
@@ -1044,7 +1109,7 @@ pub(crate) mod tests {
                 let mut stdout = String::new();
                 for part in line.split(r" \; ") {
                     let session = Self::word_after(part, "-t").trim_end_matches(':').trim_matches('\'');
-                    if !self.sessions.borrow().contains(session) {
+                    if !self.sessions.lock().unwrap().contains(session) {
                         return Ok(CmdOutput { code: 1, stdout, ..Default::default() });
                     }
                     if part.contains("capture-pane") {
@@ -1059,12 +1124,14 @@ pub(crate) mod tests {
                 if self.fail_start.borrow().as_deref().is_some_and(|needle| line.contains(needle)) {
                     return Ok(CmdOutput { code: 1, stdout: String::new(), stderr: "duplicate session".into() });
                 }
-                self.sessions.borrow_mut().insert(Self::word_after(line, "-s").to_string());
+                self.sessions.lock().unwrap().insert(Self::word_after(line, "-s").to_string());
                 0
             } else if line.contains("has-session") {
-                i32::from(!self.sessions.borrow().contains(Self::word_after(line, "-t")))
+                i32::from(!self.sessions.lock().unwrap().contains(Self::word_after(line, "-t")))
             } else if line.contains("kill-session") {
-                self.sessions.borrow_mut().remove(Self::word_after(line, "-t"));
+                let gone = Self::word_after(line, "-t").to_string();
+                self.sessions.lock().unwrap().remove(&gone);
+                self.exit(|s| s == gone);
                 0
             } else if let (true, Some(repo)) = (line.starts_with("wt "), _dir) {
                 // Plays Worktrunk: a sibling work tree, a new branch with --create.
@@ -1087,14 +1154,14 @@ pub(crate) mod tests {
     #[test]
     fn a_running_agents_screen_is_read_sized_and_typed_into() {
         let f = fixture(&["tmux", "claude"]);
-        f.shell.sessions.borrow_mut().insert("dev".into());
+        f.shell.sessions.lock().unwrap().insert("dev".into());
         f.with(|l| {
             let (lines, cursor) = l.screen("dev").unwrap();
             assert_eq!((lines.len(), cursor), (2, Some((2, 0))));
             assert!(lines[0].contains("screen of dev"));
             assert!(l.screen("gone").is_err());
             // One tmux call for every pane; a pane whose session ended does not hide the others.
-            f.shell.sessions.borrow_mut().insert("qa".into());
+            f.shell.sessions.lock().unwrap().insert("qa".into());
             let before = f.shell.lines().len();
             let all = l.screens(&["dev".into(), "gone".into(), "qa".into()]).unwrap();
             assert_eq!(all.iter().map(Option::is_some).collect::<Vec<_>>(), [true, false, true]);
@@ -1649,7 +1716,7 @@ pub(crate) mod tests {
 
         // The other one's terminal dies on its own: sync notices.
         // Not while it may still be starting, though.
-        f.shell.sessions.borrow_mut().clear();
+        f.shell.sessions.lock().unwrap().clear();
         assert!(f.with(|l| l.sync()).unwrap().is_empty(), "a session being launched is left alone");
         f.w.clock.advance(Duration::seconds(STARTING_GRACE_SECS + 1));
         assert_eq!(f.with(|l| l.sync()).unwrap(), vec![fe.clone()]);
@@ -1756,7 +1823,7 @@ pub(crate) mod tests {
         assert!(still[0].running);
         assert_eq!(f.shell.lines().iter().filter(|l| l.contains("new-session")).count(), starts);
         // Once the terminal is gone the stale session resumes.
-        f.shell.sessions.borrow_mut().remove(&fe.name);
+        f.shell.sessions.lock().unwrap().remove(&fe.name);
         assert_eq!(
             f.with(|l| l.resume(ME, t.id, std::slice::from_ref(&fe.name), &BTreeMap::new())).unwrap()[0].session.name,
             fe.name
@@ -2063,7 +2130,7 @@ pub(crate) mod tests {
         f.submit_all(t.id);
         review::request_changes(&f.w.ctx(), ME, t.id, "One").unwrap();
         assert_eq!(f.with(|l| l.open_feedback(t.id)).unwrap().as_deref(), Some("One"));
-        f.shell.sessions.borrow_mut().clear();
+        f.shell.sessions.lock().unwrap().clear();
         f.with(|l| l.resume(ME, t.id, &[], &BTreeMap::new())).unwrap();
         f.w.clock.advance(chrono::Duration::seconds(5));
         f.submit_all(t.id);
@@ -2087,7 +2154,7 @@ pub(crate) mod tests {
         assert_eq!(f.w.store.session(&be).unwrap().state, SessionState::Stopped);
         assert_eq!(names(), vec![be.clone(), fe.clone()], "stopped, terminal still open");
         f.with(|l| l.stop(ME, &be, "")).unwrap_err(); // already stopped: its terminal stays
-        f.shell.sessions.borrow_mut().remove(&be);
+        f.shell.sessions.lock().unwrap().remove(&be);
         assert_eq!(names(), vec![fe.clone()], "a closed terminal cannot be attached to");
         f.end_all_and_check_empty(t.id);
     }

@@ -4,8 +4,8 @@
 //! and no process is started per read or keypress.
 
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 /// A screen as tmux captured it, colour codes included, and the cursor when shown.
@@ -39,6 +39,11 @@ pub struct State {
 }
 
 impl State {
+    /// Nothing asked and not answered, nothing written and not read, nothing read and not taken.
+    pub fn settled(&self) -> bool {
+        !self.in_flight && !self.dirty && self.fresh.is_none() && self.expect.is_empty() && self.block.is_none()
+    }
+
     /// Takes one line from tmux.
     pub fn feed(&mut self, line: &str) {
         if let Some(lines) = &mut self.block {
@@ -88,8 +93,9 @@ pub fn quote(text: &str) -> Option<String> {
 }
 
 pub struct Control {
-    child: Child,
-    stdin: ChildStdin,
+    /// The `tmux -C` process; none when the connection is played in tests.
+    child: Option<Child>,
+    stdin: Box<dyn Write + Send>,
     target: String,
     pub state: Arc<Mutex<State>>,
 }
@@ -98,7 +104,6 @@ impl Control {
     /// Attaches a control client to tmux `session` (on `socket`, `-L`, when
     /// given) and starts reading what it says.
     pub fn start(socket: Option<&str>, session: &str) -> std::io::Result<Control> {
-        let target = quote(&format!("={session}:")).ok_or_else(|| std::io::Error::other("odd session name"))?;
         let mut cmd = Command::new("tmux");
         if let Some(s) = socket {
             cmd.args(["-L", s]);
@@ -112,6 +117,18 @@ impl Control {
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("no stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("no stdout"))?;
+        Control::over(Box::new(stdin), stdout, Some(child), session)
+    }
+
+    /// A client over any connection that speaks tmux control mode: a tmux
+    /// process, or one played in tests.
+    pub fn over(
+        stdin: Box<dyn Write + Send>,
+        stdout: impl Read + Send + 'static,
+        child: Option<Child>,
+        session: &str,
+    ) -> std::io::Result<Control> {
+        let target = quote(&format!("={session}:")).ok_or_else(|| std::io::Error::other("odd session name"))?;
         // The attach itself answers with a block first.
         let state = Arc::new(Mutex::new(State { expect: VecDeque::from([Reply::Ignore]), ..State::default() }));
         let reader = state.clone();
@@ -168,8 +185,10 @@ impl Control {
 
 impl Drop for Control {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 

@@ -16,6 +16,7 @@ use crate::cli::App;
 use crate::config::icons::IconSet;
 use crate::config::{Config, Paths};
 use crate::domain::{AgentStack, AgentStatus, EvidenceKind, LogLevel, ProjectStack, Stack, Stage, Task, TokenCounts};
+use crate::infra::control::Control;
 use crate::infra::git::tests::{commit, repo};
 use crate::infra::git::GitCli;
 use crate::infra::store::Store;
@@ -155,8 +156,12 @@ impl Fx {
         agents::add_evidence(&self.app.ctx(), name, ev).unwrap();
     }
 
+    /// The UI, its live terminals on tmux control mode as the fake shell plays it.
     pub fn ui(&self) -> Ui<'_> {
-        Ui::new(&self.app, IconSet::Unicode, false).unwrap()
+        let mut ui = Ui::new(&self.app, IconSet::Unicode, false).unwrap();
+        let shell = self.shell;
+        ui.connect = Box::new(move |session| shell.control(session));
+        ui
     }
 }
 
@@ -165,8 +170,34 @@ pub(crate) fn press(ui: &mut Ui, keys: &str) -> Option<Effect> {
     let mut last = None;
     for key in Key::parse_seq(keys).unwrap() {
         last = ui.handle_key(key);
+        settle(ui);
     }
     last
+}
+
+/// Pumps the live terminals until `what` holds, for what tmux says unasked; false after a second.
+pub(crate) fn eventually(ui: &mut Ui, what: impl Fn(&Ui) -> bool) -> bool {
+    for _ in 0..1000 {
+        ui.pump_live();
+        if what(ui) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    false
+}
+
+/// Lets live terminals on control mode answer and show what they wrote, as
+/// the event loop would between keys.
+pub(crate) fn settle(ui: &mut Ui) {
+    for _ in 0..1000 {
+        ui.pump_live();
+        if ui.live_settled() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("the live terminals did not settle");
 }
 
 pub(crate) fn type_text(ui: &mut Ui, text: &str) {
@@ -1856,7 +1887,9 @@ fn drawing_covers_the_less_common_states() {
 }
 
 fn mouse(ui: &mut Ui, kind: MouseEventKind, (x, y): (u16, u16)) -> Option<Effect> {
-    ui.handle_mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE })
+    let effect = ui.handle_mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE });
+    settle(ui);
+    effect
 }
 
 /// Draws, then clicks (press and release) the first cell of `needle`.
@@ -3309,41 +3342,50 @@ fn attached_agents_run_live_in_panes_with_the_watch_views_keys_under_alt() {
     let s = screen(&ui);
     assert!(s.contains(&format!("screen of {}", names[0])) && s.contains(&format!("screen of {}", names[1])), "{s}");
     assert!(s.contains("live terminal") && s.contains("alt-,") && s.contains("ctrl-q"), "{s}");
-    // Each tmux window takes its pane's size.
-    ui.poll_live();
-    assert!(fx.shell.lines().iter().any(|l| l.contains("resize-window") && l.contains(&names[0])));
-
-    // One tmux call reads every pane; quiet terminals are read once a second, typing makes it quick again.
+    // Control mode: each terminal has a connection; reads, sizing and typing go over it, no tmux process.
+    assert!(ui.live_controlled());
+    let spawned = |lines: &[String]| lines.iter().filter(|l| !l.starts_with("tmux-control ")).count();
     let before = fx.shell.lines().len();
     ui.poll_live();
-    let reads: Vec<String> =
-        fx.shell.lines()[before..].iter().filter(|l| l.contains("capture-pane")).cloned().collect();
-    assert_eq!(reads.len(), 1, "{reads:#?}");
-    assert!(reads[0].contains(&names[0]) && reads[0].contains(&names[1]));
-    for _ in 0..10 {
-        ui.poll_live();
+    settle(&mut ui);
+    let after = fx.shell.lines();
+    assert!(after
+        .iter()
+        .any(|l| l.starts_with("tmux-control ") && l.contains("resize-window") && l.contains(&names[0])));
+    assert_eq!(spawned(&after[before..]), 0, "{:#?}", &after[before..]);
+    // Nothing written, nothing read.
+    let before = fx.shell.lines().len();
+    for _ in 0..20 {
+        ui.pump_live();
     }
-    assert_eq!(ui.live_every().as_millis(), 1000);
-    press(&mut ui, "space");
-    assert_eq!(ui.live_every().as_millis(), 100);
+    assert_eq!(fx.shell.lines().len(), before, "an idle terminal is not read");
 
-    // Plain keys, esc included, are typed into the focused agent.
+    // Plain keys, esc included, are typed into the focused agent, and what it writes is read and shown.
     let before = fx.shell.lines().len();
     press(&mut ui, "h i enter esc ctrl-c");
-    let sent: Vec<String> = fx.shell.lines()[before..].iter().filter(|l| l.contains("send-keys")).cloned().collect();
+    let lines = fx.shell.lines();
+    let sent: Vec<&String> = lines[before..].iter().filter(|l| l.contains("send-keys")).collect();
     assert_eq!(sent.len(), 5, "{sent:#?}");
-    assert!(sent.iter().all(|l| l.contains(&names[0])));
+    assert!(sent.iter().all(|l| l.starts_with(&format!("tmux-control {}: ", names[0]))));
     assert!(
-        sent[0].ends_with("-l h")
+        sent[0].ends_with("-l 'h'")
             && sent[2].ends_with(" Enter")
             && sent[3].ends_with(" Escape")
             && sent[4].ends_with(" C-c")
     );
+    assert!(lines[before..].iter().any(|l| l.contains("capture-pane")), "a read follows the output");
+    assert_eq!(spawned(&lines[before..]), 0);
+    assert!(screen(&ui).contains("hi"), "{}", screen(&ui));
     assert!(ui.live.is_some(), "esc does not leave");
+    // A quote cannot go over the connection as typed; it goes as its own tmux call.
+    let before = fx.shell.lines().len();
+    press(&mut ui, "'");
+    assert!(fx.shell.lines()[before..].iter().any(|l| l.starts_with("tmux send-keys") && l.contains("-l")));
 
     // A paste of several lines is one paste, not a message per line.
     let before = fx.shell.lines().len();
     ui.handle_paste("first line\r\nsecond line");
+    settle(&mut ui);
     let sent = &fx.shell.lines()[before..];
     assert!(sent.iter().any(|l| l.contains("paste-buffer -p") && l.contains("first line\nsecond line")), "{sent:#?}");
     assert!(sent.iter().all(|l| !l.contains("send-keys")), "no line is sent with Enter: {sent:#?}");
@@ -3406,6 +3448,13 @@ fn attached_agents_run_live_in_panes_with_the_watch_views_keys_under_alt() {
     press(&mut ui, "ctrl-q");
     assert!(ui.live.is_none());
     assert!(fx.shell.lines().iter().any(|l| l.contains("window-size latest")));
+
+    // tmux says when a session ends; its pane shows it.
+    press(&mut ui, "A enter");
+    fx.shell.end_all();
+    // `%exit` arrives on its own; nothing was asked, so wait for it.
+    assert!(eventually(&mut ui, |ui| ui.live.as_ref().unwrap().terms.iter().all(|t| t.gone)));
+    assert!(screen(&ui).contains("ended"));
 }
 
 #[test]
@@ -3496,8 +3545,8 @@ fn a_live_terminal_in_control_mode_is_read_when_it_writes_and_typed_into_without
     }
     let fx = Fx::seeded();
     let mut ui = fx.ui();
-    ui.use_control = true;
-    ui.tmux_socket = Some(socket.clone());
+    let on = socket.clone();
+    ui.connect = Box::new(move |session| Control::start(Some(&on), session));
     ui.open_live(vec!["w".into()]);
     let until = |ui: &mut Ui, what: &dyn Fn(&Ui) -> bool| {
         for _ in 0..100 {
@@ -3521,5 +3570,45 @@ fn a_live_terminal_in_control_mode_is_read_when_it_writes_and_typed_into_without
     assert_eq!(fx.shell.lines().len(), before);
     let _ = tmux(&["kill-server"]);
     assert!(until(&mut ui, &|ui| ui.live.as_ref().unwrap().terms[0].gone), "the end is noticed");
+    assert!(screen(&ui).contains("ended"));
+}
+
+#[test]
+fn live_terminals_without_control_mode_are_polled_in_one_tmux_call() {
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let ctx = fx.app.ctx();
+    let agents = ["dev:be", "qa:be"].map(|a| crate::domain::AgentSpec::parse(a).unwrap()).to_vec();
+    let request = crate::services::launch::StartRequest { task: t.id, agents, ..Default::default() };
+    let names: Vec<String> =
+        fx.app.launcher(&ctx).start(ME, request).unwrap().into_iter().map(|s| s.session.name).collect();
+    let mut ui = fx.ui();
+    ui.connect = Box::new(|_| Err(std::io::Error::other("no control mode here")));
+    press(&mut ui, "A enter");
+    assert!(!ui.live_controlled());
+    let s = screen(&ui);
+    assert!(s.contains(&format!("screen of {}", names[0])) && s.contains(&format!("screen of {}", names[1])), "{s}");
+    // Each tmux window takes its pane's size.
+    ui.poll_live();
+    assert!(fx.shell.lines().iter().any(|l| l.starts_with("tmux resize-window") && l.contains(&names[0])));
+    // One tmux call reads every pane; quiet terminals are read once a second, typing makes it quick again.
+    let before = fx.shell.lines().len();
+    ui.poll_live();
+    let reads: Vec<String> =
+        fx.shell.lines()[before..].iter().filter(|l| l.contains("capture-pane")).cloned().collect();
+    assert_eq!(reads.len(), 1, "{reads:#?}");
+    assert!(reads[0].contains(&names[0]) && reads[0].contains(&names[1]));
+    for _ in 0..10 {
+        ui.poll_live();
+    }
+    assert_eq!(ui.live_every().as_millis(), 1000);
+    let before = fx.shell.lines().len();
+    press(&mut ui, "h");
+    assert!(fx.shell.lines()[before..].iter().any(|l| l.starts_with("tmux send-keys") && l.ends_with("-l h")));
+    assert_eq!(ui.live_every().as_millis(), 100);
+    // A session that ended shows so.
+    fx.shell.end_all();
+    ui.poll_live();
     assert!(screen(&ui).contains("ended"));
 }
