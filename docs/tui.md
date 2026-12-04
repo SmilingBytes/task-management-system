@@ -108,7 +108,7 @@ The view's own keys are `alt` with the watch view's key:
 | `alt-A` | Open the focused agent in a real tmux terminal (`ctrl-q` there comes back) |
 | `ctrl-q` | Detach, back to TMS; the agents and shells keep running |
 
-TMS reads all open terminals with one tmux call, ten times a second while they change or you type and once a second when they are quiet, and sizes its tmux window
+Each open terminal has a tmux control-mode client (`tmux -C`): tmux says when the pane writes, and only then does TMS read the screen; typing and sizing go over the same connection, so an idle terminal costs nothing and no process starts per keypress. A terminal whose client cannot start is read with one tmux call for all such panes, ten times a second while they change and once a second when quiet. TMS sizes each tmux window
 to the pane; the window gets its own size back when you leave.
 
 Press `?` in any view for the full list, or run `tms config --keys`. Every key

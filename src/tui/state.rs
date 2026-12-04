@@ -29,7 +29,9 @@ use crate::domain::{
     Stage, Task, TaskId, TaskType, UsageSummary,
 };
 use crate::error::{Error, Result};
+use crate::infra::control::{self, Control};
 use crate::infra::store::TaskFilter;
+use crate::services::launch::tmux_session;
 use crate::services::launch::StartRequest;
 use crate::services::projects::{ProjectInput, ProjectPatch};
 use crate::services::review::RepoDiff;
@@ -470,6 +472,13 @@ pub struct Ui<'a> {
     /// Reads of the live terminals in a row that found nothing new; the
     /// longer they are quiet, the less often they are read.
     live_quiet: u32,
+    /// tmux control-mode clients of the live terminals, by name: a terminal
+    /// with one is read only when it writes; one without is polled.
+    controls: BTreeMap<String, Control>,
+    /// Live terminals use control mode (off in unit tests, where tmux is played).
+    pub use_control: bool,
+    /// The tmux server's socket name (`-L`), when not the default one.
+    pub tmux_socket: Option<String>,
     /// The live terminals the watch view was switched to from (alt-W), to
     /// switch back to; empty when it was opened on its own.
     pub from_live: Vec<String>,
@@ -552,6 +561,9 @@ impl<'a> Ui<'a> {
             watch_full: false,
             live: None,
             live_quiet: 0,
+            controls: BTreeMap::new(),
+            use_control: !cfg!(test),
+            tmux_socket: None,
             from_live: Vec::new(),
             dialog: None,
             pending: Vec::new(),
@@ -2785,9 +2797,18 @@ impl<'a> Ui<'a> {
     }
 
     /// Running agents' terminals in panes, boxed, the first one focused.
-    fn open_live(&mut self, names: Vec<String>) {
+    pub(crate) fn open_live(&mut self, names: Vec<String>) {
         self.transcript = None;
         self.panes.clear();
+        self.controls.clear();
+        if self.use_control {
+            for name in &names {
+                // A client that cannot start leaves its terminal to polling.
+                if let Ok(c) = Control::start(self.tmux_socket.as_deref(), &tmux_session(name)) {
+                    self.controls.insert(name.clone(), c);
+                }
+            }
+        }
         self.live = Some(Live { terms: names.into_iter().map(Term::new).collect(), focus: 0 });
         (self.watch_zoom, self.watch_full) = (false, false);
         self.poll_live();
@@ -2800,18 +2821,26 @@ impl<'a> Ui<'a> {
         let ctx = app.ctx();
         let launcher = app.launcher(&ctx);
         let Some(live) = &mut self.live else { return };
+        let controls = &mut self.controls;
         for term in &mut live.terms {
             let size = term.size.get();
             if size != term.sized && size != (0, 0) && !term.gone {
-                let _ = launcher.resize(&term.name, Some(size));
+                let _ = match controls.get_mut(&term.name) {
+                    Some(c) => {
+                        let line = format!("resize-window -t {} -x {} -y {}", c.target(), size.0, size.1);
+                        c.command(&line).map_err(crate::error::Error::Io)
+                    }
+                    None => launcher.resize(&term.name, Some(size)),
+                };
                 term.sized = size;
             }
         }
-        // Every pane in one tmux call.
-        let names: Vec<String> = live.terms.iter().map(|t| t.name.clone()).collect();
+        // Every polled pane in one tmux call; the others are read when they write.
+        let polled: Vec<&mut Term> = live.terms.iter_mut().filter(|t| !controls.contains_key(&t.name)).collect();
+        let names: Vec<String> = polled.iter().map(|t| t.name.clone()).collect();
         let Ok(screens) = launcher.screens(&names) else { return };
         let mut changed = false;
-        for (term, screen) in live.terms.iter_mut().zip(screens) {
+        for (term, screen) in polled.into_iter().zip(screens) {
             let (lines, cursor, gone) = match screen {
                 Some((lines, cursor)) => (lines, cursor, false),
                 None => (std::mem::take(&mut term.lines), None, true),
@@ -2820,6 +2849,37 @@ impl<'a> Ui<'a> {
             (term.lines, term.cursor, term.gone) = (lines, cursor, gone);
         }
         self.live_quiet = if changed { 0 } else { self.live_quiet.saturating_add(1) };
+    }
+
+    /// Takes what the control-mode clients read and asks for a new screen
+    /// where a pane wrote since; cheap, so it runs often. True when a screen changed.
+    pub fn pump_live(&mut self) -> bool {
+        let Some(live) = &mut self.live else { return false };
+        let mut changed = false;
+        for term in &mut live.terms {
+            let Some(c) = self.controls.get_mut(&term.name) else { continue };
+            let (fresh, dirty, gone) = match c.state.lock() {
+                Ok(mut s) => (s.fresh.take(), s.dirty, s.gone),
+                Err(_) => continue,
+            };
+            if let Some((lines, cursor)) = fresh {
+                changed |= lines != term.lines || cursor != term.cursor;
+                (term.lines, term.cursor) = (lines, cursor);
+            }
+            if gone != term.gone {
+                term.gone = gone;
+                changed = true;
+            }
+            if dirty && !gone {
+                let _ = c.capture();
+            }
+        }
+        changed
+    }
+
+    /// Whether any live terminal is read through control mode.
+    pub fn live_controlled(&self) -> bool {
+        !self.controls.is_empty()
     }
 
     /// How long until the live terminals are read again: a tenth of a
@@ -2882,6 +2942,8 @@ impl<'a> Ui<'a> {
                 let _ = launcher.resize(&term.name, None);
             }
         }
+        // Dropping a client ends it.
+        self.controls.clear();
     }
 
     /// Keys in the live terminals: typing goes to the focused agent; alt
@@ -2925,8 +2987,20 @@ impl<'a> Ui<'a> {
         let live = self.live.as_mut()?;
         let name = live.terms.get(live.focus)?.name.clone();
         let (keys, literal) = tmux_key(key)?;
-        let app = self.app;
-        if let Err(e) = app.launcher(&app.ctx()).send_keys(&name, &keys, literal) {
+        // Through the control connection when there is one and the text needs no escaping.
+        let over_control = self.controls.get_mut(&name).and_then(|c| {
+            let keys = if literal { format!("-l {}", control::quote(&keys)?) } else { keys.clone() };
+            let line = format!("send-keys -t {} {keys}", c.target());
+            Some(c.command(&line))
+        });
+        let sent = match over_control {
+            Some(result) => result.map_err(crate::error::Error::Io),
+            None => {
+                let app = self.app;
+                app.launcher(&app.ctx()).send_keys(&name, &keys, literal)
+            }
+        };
+        if let Err(e) = sent {
             self.fail(e);
         }
         // What was typed shows at once, not at the next poll, and reads stay quick for a while.

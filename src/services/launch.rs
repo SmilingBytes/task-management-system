@@ -71,8 +71,12 @@ mod tmux {
     ];
 }
 
-/// A running agent's screen lines, colour codes included, and its cursor when shown.
-pub type Screen = (Vec<String>, Option<(u16, u16)>);
+pub use crate::infra::control::Screen;
+
+/// The tmux session of an agent or shell: tmux reads `.` and `:` in a name as separators.
+pub fn tmux_session(name: &str) -> String {
+    name.replace(['.', ':'], "_")
+}
 
 /// Everything the launcher needs besides the service context.
 pub struct Launcher<'a> {
@@ -141,7 +145,7 @@ impl<'a> Launcher<'a> {
 
     /// tmux takes neither `.` nor `:` in a session name.
     fn tmux_vars(&self, name: &str) -> BTreeMap<&'static str, String> {
-        BTreeMap::from([("session", name.replace(['.', ':'], "_"))])
+        BTreeMap::from([("session", tmux_session(name))])
     }
 
     /// Runs a tmux command line for the session `name`.

@@ -3485,3 +3485,41 @@ fn watched_markdown_renders_and_prompts_sit_in_a_tinted_box() {
     assert_ne!(cell_bg(row_of("Please fix it")), cell_bg(row_of("Fixed auth")));
     assert_eq!(cell_bg(row_of("Please fix it")), cell_bg(row_of("❯ You")));
 }
+
+#[test]
+fn a_live_terminal_in_control_mode_is_read_when_it_writes_and_typed_into_without_new_processes() {
+    let socket = format!("tms-ui-test-{}", std::process::id());
+    let tmux = |args: &[&str]| std::process::Command::new("tmux").arg("-L").arg(&socket).args(args).status();
+    if !tmux(&["new-session", "-d", "-s", "w", "-x", "60", "-y", "8", "cat"]).is_ok_and(|s| s.success()) {
+        eprintln!("skipped: tmux cannot start a server here");
+        return;
+    }
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    ui.use_control = true;
+    ui.tmux_socket = Some(socket.clone());
+    ui.open_live(vec!["w".into()]);
+    let until = |ui: &mut Ui, what: &dyn Fn(&Ui) -> bool| {
+        for _ in 0..100 {
+            ui.pump_live();
+            if what(ui) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    };
+    assert!(ui.live_controlled());
+    assert!(until(&mut ui, &|ui| ui.live.as_ref().unwrap().terms[0].cursor.is_some()), "the first screen");
+    let before = fx.shell.lines().len();
+    press(&mut ui, "h e l l o");
+    assert!(until(&mut ui, &|ui| screen(ui).contains("hello")), "{}", screen(&ui));
+    assert_eq!(fx.shell.lines().len(), before, "typing and reading started no process");
+    // A pane drawn at a new size gets it over the same connection.
+    screen(&ui);
+    ui.poll_live();
+    assert_eq!(fx.shell.lines().len(), before);
+    let _ = tmux(&["kill-server"]);
+    assert!(until(&mut ui, &|ui| ui.live.as_ref().unwrap().terms[0].gone), "the end is noticed");
+    assert!(screen(&ui).contains("ended"));
+}

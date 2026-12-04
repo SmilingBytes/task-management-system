@@ -82,13 +82,23 @@ fn event_loop(terminal: &mut DefaultTerminal, ui: &mut Ui) -> Result<Option<Stri
     // Live terminals are read more often than the rest refreshes, so they keep up with the agent.
     let mut last_tick = Instant::now();
     let mut last_live = Instant::now();
+    // Drawn again only when something may look different, not on every wake.
+    let mut redraw = true;
     loop {
-        terminal.draw(|f| draw::draw(f, ui))?;
+        if redraw {
+            terminal.draw(|f| draw::draw(f, ui))?;
+            redraw = false;
+        }
         let mut wait = interval.saturating_sub(last_tick.elapsed());
         if ui.live.is_some() {
             wait = wait.min(ui.live_every().saturating_sub(last_live.elapsed()));
+            // Control-mode terminals say when they wrote; looking costs nothing, so look often.
+            if ui.live_controlled() {
+                wait = wait.min(Duration::from_millis(40));
+            }
         }
         if event::poll(wait)? {
+            redraw = true;
             let effect = match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => ui.handle_key(key.into()),
                 Event::Mouse(m) => ui.handle_mouse(m),
@@ -102,13 +112,16 @@ fn event_loop(terminal: &mut DefaultTerminal, ui: &mut Ui) -> Result<Option<Stri
                 None => {}
             }
         }
+        redraw |= ui.pump_live();
         if ui.live.is_some() && last_live.elapsed() >= ui.live_every() {
             ui.poll_live();
             last_live = Instant::now();
+            redraw = true;
         }
         if last_tick.elapsed() >= interval {
             ui.tick();
             last_tick = Instant::now();
+            redraw = true;
         }
     }
 }
