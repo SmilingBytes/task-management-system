@@ -71,7 +71,7 @@ fn text(v: &toml::Value) -> String {
     }
 }
 
-fn about(path: &[&str]) -> String {
+pub(crate) fn about(path: &[&str]) -> String {
     let full = path.join(".");
     let field = path[path.len() - 1];
     ABOUT.iter().find(|(k, _)| *k == full || *k == field).map(|(_, a)| a.to_string()).unwrap_or_default()
@@ -189,14 +189,7 @@ fn default_type(path: &[String]) -> Option<toml::Value> {
 /// is. An empty value removes the setting, so its default applies again. A
 /// template that lives in `templates/<name>.md` is written back to that file.
 pub fn set(paths: &Paths, key: &str, value: &str) -> Result<Config> {
-    let path = parse_path(key)?;
-    if path.len() < 2 || !GROUPS.contains(&path[0].as_str()) {
-        return Err(Error::Config(format!(
-            "{key} cannot be set here (settable: {}); edit {} for everything else",
-            GROUPS.iter().map(|g| format!("{g}.…")).collect::<Vec<_>>().join(", "),
-            paths.config_file.display()
-        )));
-    }
+    let path = checked_path(paths, key)?;
     let prompt = path[0] == "prompts";
     if prompt {
         let name = &path[1];
@@ -212,8 +205,50 @@ pub fn set(paths: &Paths, key: &str, value: &str) -> Result<Config> {
             });
         }
     }
+    let mut doc: toml_edit::DocumentMut = Config::read_user(paths)?
+        .parse()
+        .map_err(|e| Error::Config(format!("{}: {e}", paths.config_file.display())))?;
+    apply(&mut doc, &path, key, value)?;
+    save(paths, &doc.to_string())
+}
+
+/// Sets several settings at once and validates them together, so a new
+/// `[runners.<name>]` with both `bin` and `start` can be written in one go.
+/// Templates kept in their own files are not handled here.
+pub fn set_all(paths: &Paths, values: &[(String, String)]) -> Result<Config> {
+    let mut doc: toml_edit::DocumentMut = Config::read_user(paths)?
+        .parse()
+        .map_err(|e| Error::Config(format!("{}: {e}", paths.config_file.display())))?;
+    for (key, value) in values {
+        apply(&mut doc, &checked_path(paths, key)?, key, value)?;
+    }
+    save(paths, &doc.to_string())
+}
+
+/// The runner a `runners.<name>.…` key belongs to.
+pub fn runner_name(key: &str) -> Option<String> {
+    let path = parse_path(key).ok()?;
+    (path.len() >= 2 && path[0] == "runners").then(|| path[1].clone())
+}
+
+/// A setting's path, refused when it is outside [`GROUPS`].
+fn checked_path(paths: &Paths, key: &str) -> Result<Vec<String>> {
+    let path = parse_path(key)?;
+    if path.len() < 2 || !GROUPS.contains(&path[0].as_str()) {
+        return Err(Error::Config(format!(
+            "{key} cannot be set here (settable: {}); edit {} for everything else",
+            GROUPS.iter().map(|g| format!("{g}.…")).collect::<Vec<_>>().join(", "),
+            paths.config_file.display()
+        )));
+    }
+    Ok(path)
+}
+
+/// Writes one value into the document; an empty one removes the key.
+fn apply(doc: &mut toml_edit::DocumentMut, path: &[String], key: &str, value: &str) -> Result<()> {
+    let prompt = path[0] == "prompts";
     let raw = value.trim();
-    let item = match default_type(&path) {
+    let item = match default_type(path) {
         _ if prompt => Some(toml_edit::value(value)),
         _ if raw.is_empty() => None,
         Some(toml::Value::Boolean(_)) => Some(toml_edit::value(
@@ -231,9 +266,6 @@ pub fn set(paths: &Paths, key: &str, value: &str) -> Result<Config> {
         )),
         _ => Some(toml_edit::value(raw)),
     };
-    let mut doc: toml_edit::DocumentMut = Config::read_user(paths)?
-        .parse()
-        .map_err(|e| Error::Config(format!("{}: {e}", paths.config_file.display())))?;
     let (last, parents) = path.split_last().expect("at least two parts");
     let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
     for (i, seg) in parents.iter().enumerate() {
@@ -256,7 +288,7 @@ pub fn set(paths: &Paths, key: &str, value: &str) -> Result<Config> {
             table.remove(last);
         }
     }
-    save(paths, &doc.to_string())
+    Ok(())
 }
 
 /// Replaces the whole file with `text` once it is a valid configuration.

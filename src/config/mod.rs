@@ -285,6 +285,7 @@ impl Config {
                 }
             }
         }
+        self.runner(&self.agent.default_runner).map_err(|e| Error::Config(format!("agent.default_runner: {e}")))?;
         self.runner(&self.rewrite.runner).map_err(|e| Error::Config(format!("rewrite.runner: {e}")))?;
         if !self.rewrite.prompt.contains("{request}") {
             return bad("rewrite.prompt must contain {request}".to_string());
@@ -452,7 +453,8 @@ mod tests {
             ("[runners.x]\nbin = \"x\"\nstart = \" \"", "needs both bin and start"),
             ("[runners.claude]\nusage = \"magic\"", "is not known"),
             ("[pricing.m]\ninput = -1.0\noutput = 1.0", "negative"),
-            ("[rewrite]\nrunner = \"codex\"", "rewrite.runner"),
+            ("[rewrite]\nrunner = \"nope\"", "rewrite.runner"),
+            ("[agent]\ndefault_runner = \"nope\"", "agent.default_runner"),
             ("[rewrite]\nprompt = \"no input\"", "must contain {request}"),
             ("[rewrite]\nprompt = \"{request} {tsk}\"", "unknown placeholder {tsk}"),
             ("[pricing.m]\ninput = 1.0\noutput = 1.0\ncached = 2.0", "unknown field"),

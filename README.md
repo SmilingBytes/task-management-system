@@ -206,7 +206,7 @@ Add `--json` to any command that reports data, and run `tms <command> --help` fo
 ### Sessions
 
 - Each agent runs in a session named `<role>@<branch>-<be|fe>`, for example `dev@feat/t-1-coupon-codes-be`.
-- Role, side, model and starting prompt are chosen per agent: `-a dev:be:opus#tests-first`.
+- Role, side, runner, model and starting prompt are chosen per agent: `-a dev:be:opus@claude#tests-first`. One task may run its agents on different runners; the start dialog's **RUNNER** column starts on the task's runner (or `agent.default_runner`) and offers every configured one, and **MODEL** offers that runner's `models`.
 - Full-stack tasks use the same branch in both repositories, with one or more agents per side.
 - Evidence is run by TMS itself (`tms agent evidence --run "cargo test"`); a failing check blocks submit.
 - **Review needs every acceptance criterion met.** The last agent's submit, and a person's move to Review, are refused while a criterion is open. Agents tick them with `tms agent criterion <n>`.
@@ -291,7 +291,7 @@ Agree the API shape with {@dev-fe} before you write the endpoint.
 
 - **File:** `~/.config/tms/config.toml`, merged over the built-in defaults. Write only what you change.
 - **Inspect:** `tms config --default` prints every setting with comments; `tms config` prints what TMS actually uses. See also [`config.example.toml`](config.example.toml).
-- **In the TUI:** press `6` for the Configuration view, grouped as ui, time, agent, rewrite, runners, keys, icons, prompts and pricing. `h`/`l` jump between categories, `enter` edits a setting, a template or the whole file (`ctrl-e` opens `$EDITOR`), `n` adds a template. Changes are checked before they are saved and apply at once.
+- **In the TUI:** press `6` for the Configuration view, grouped as ui, time, agent, rewrite, runners, keys, icons, prompts and pricing. `h`/`l` jump between categories, `enter` edits a setting, a template or the whole file (`ctrl-e` opens `$EDITOR`), `n` adds a template. The runners section lists one row per runner: `enter` edits it, `n` adds as many as you like and `d d` removes one (a built-in runner goes back to its defaults). Changes are checked before they are saved and apply at once.
 - **From the shell:** `tms config set time.timezone Europe/Berlin`, `tms config get keys.quit`, `tms config set pricing."my-model".input 3`. Lists are comma separated (`tms config set keys.quit "ctrl-c, Z Z"`); templates are `tms config set prompts.<name> "..."`.
 - **Back to the default:** set a value to nothing (`tms config set keys.quit ""`).
 - **Safe edits:** your comments and layout are kept, and a value that does not validate is refused without writing anything.
@@ -301,14 +301,9 @@ Agree the API shape with {@dev-fe} before you write the endpoint.
 
 ```toml
 [rewrite]
-runner = "claude"   # an entry of [runners]; its `print` command is run once
+runner = "claude"   # any entry of [runners] with a one-shot `print` command (all built-ins have one)
 model = "haiku"     # empty: the runner's own default (built-in default: sonnet)
 # prompt = """..."""  # {request} is what you wrote; `tms config --default` shows the built-in one
-
-[runners.codex]     # any runner works once it has a one-shot `print` command
-bin = "codex"
-start = "codex [--model {model}] {prompt}"
-print = "codex exec [--model {model}] {prompt}"
 ```
 
 ### Date and time
@@ -360,7 +355,7 @@ cache_read = 0.0
 | **Theme** | `tokyo-night` (default), `tokyo-night-storm`, `tokyo-night-day`, `catppuccin-mocha`, `gruvbox-dark`, or your own |
 | **Icons** | `auto`, `nerd`, `unicode` or `ascii` |
 | **Keys** | Every action can be rebound, key sequences included |
-| **Runners** | Add your own under `[runners.<name>]` |
+| **Runners** | claude, codex, pi, omp and opencode are built in; add your own under `[runners.<name>]`. See [docs/runners.md](docs/runners.md) for each runner and how to find its model names |
 | **Task writing** | Runner, model and prompt under `[rewrite]` |
 | **Pricing** | US dollars per million tokens per model. Costs are estimates, not your invoice. |
 

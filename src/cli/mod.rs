@@ -163,6 +163,7 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
                         role: app.cfg.agent.default_role.clone(),
                         stack: *s,
                         model: None,
+                        runner: None,
                         prompt: None,
                         extra: None,
                     })

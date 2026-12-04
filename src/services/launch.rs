@@ -273,9 +273,17 @@ impl<'a> Launcher<'a> {
                 )));
             }
         }
-        let runner_name = req.runner.or(task.runner.clone()).unwrap_or_else(|| self.cfg.agent.default_runner.clone());
+        // Each agent may name its own runner; the rest use the run's, the task's
+        // (while it is still configured) or the default.
+        let fallback = req
+            .runner
+            .or(task.runner.clone().filter(|r| self.cfg.runners.contains_key(r)))
+            .unwrap_or_else(|| self.cfg.agent.default_runner.clone());
+        let runner_names: Vec<String> =
+            req.agents.iter().map(|a| a.runner.clone().unwrap_or_else(|| fallback.clone())).collect();
         self.require_tmux()?;
-        let runner = self.require_runner(&runner_name)?;
+        let runners: Vec<&RunnerConfig> = runner_names.iter().map(|r| self.require_runner(r)).collect::<Result<_>>()?;
+        let runner_name = &runner_names[0];
         // Every agent's prompt is checked before anything starts.
         let run_prompt = req.prompt.as_deref().unwrap_or(&self.cfg.agent.default_prompt);
         let prompts: Vec<&str> = req
@@ -293,7 +301,7 @@ impl<'a> Launcher<'a> {
         // Remember the choice on the task so resume, attach and stop use it.
         ctx.store.tx(|s| {
             let mut t = s.task(task.id)?;
-            if t.runner.as_deref() != Some(&runner_name) {
+            if t.runner.as_ref() != Some(runner_name) {
                 t.runner = Some(runner_name.clone());
                 s.update_task(&t)?;
                 ctx.audit(Some(t.id), actor, "task.runner", format!("runner {runner_name}"))?;
@@ -303,7 +311,7 @@ impl<'a> Launcher<'a> {
 
         // Register every session first so each prompt's {agents} names the whole team.
         let mut sessions = Vec::new();
-        for spec in &req.agents {
+        for (spec, runner_name) in req.agents.iter().zip(&runner_names) {
             let info = LaunchInfo {
                 runner: Some(runner_name.clone()),
                 conversation: Some(uuid::Uuid::new_v4().to_string()),
@@ -326,7 +334,9 @@ impl<'a> Launcher<'a> {
             }
         }
         let mut started: Vec<Launched> = Vec::new();
-        for (i, ((session, prompt), spec)) in sessions.iter().zip(prompts).zip(&req.agents).enumerate() {
+        for (i, (((session, prompt), spec), runner)) in
+            sessions.iter().zip(prompts).zip(&req.agents).zip(runners).enumerate()
+        {
             match self.spawn(runner, &task, session, Some(prompt), spec.extra.as_deref().unwrap_or("")) {
                 Ok(l) => started.push(l),
                 Err(e) => {
@@ -1112,6 +1122,33 @@ pub(crate) mod tests {
         assert!(f.w.store.sessions().unwrap().is_empty());
         assert_eq!(f.w.store.task(t.id).unwrap().stage, Stage::Ready);
         assert_eq!(GitCli.current_branch(f.be.path()).unwrap(), "main");
+    }
+
+    #[test]
+    fn each_agent_runs_its_own_runner() {
+        let mut f = fixture(&["tmux", "claude", "pi"]);
+        let pi = RunnerConfig { bin: "pi".into(), start: "pi {prompt}".into(), ..f.cfg.runners["claude"].clone() };
+        f.cfg.runners.insert("pi".into(), RunnerConfig { resume: None, reopen: None, print: None, usage: None, ..pi });
+        let t = f.task(Stack::FullStack);
+        let launched = f.start(t.id, &["dev:be@claude", "dev:fe@pi"]).unwrap();
+        let runners: Vec<_> = launched.iter().map(|l| l.session.runner.as_deref()).collect();
+        assert_eq!(runners, [Some("claude"), Some("pi")]);
+        let starts: Vec<String> = f.shell.lines().into_iter().filter(|l| l.contains("new-session")).collect();
+        assert!(starts[0].contains("claude --session-id") && starts[1].contains(" pi "), "{starts:#?}");
+        assert_eq!(f.w.store.task(t.id).unwrap().runner.as_deref(), Some("claude"), "the first agent's runner");
+
+        // An unknown runner stops everything before it starts.
+        let t2 = f.task(Stack::Backend);
+        assert!(f.start(t2.id, &["dev:be@nope"]).unwrap_err().to_string().contains("'nope' is not configured"));
+        assert!(f.w.store.sessions_for(t2.id).unwrap().is_empty());
+
+        // A task's saved runner that was removed from the config falls back to the default.
+        f.cfg.runners.remove("pi");
+        let mut saved = f.w.store.task(t2.id).unwrap();
+        saved.runner = Some("pi".into());
+        f.w.store.update_task(&saved).unwrap();
+        let l = f.start(t2.id, &["dev:be"]).unwrap();
+        assert_eq!(l[0].session.runner.as_deref(), Some("claude"));
     }
 
     #[test]
