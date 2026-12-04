@@ -68,7 +68,7 @@ before the total, e.g. `24h · 1.2M tokens`.
 
 ### Watching a conversation
 
-`W` opens an agent's conversation read-only, at its latest turn. Prompts,
+`W` opens an agent's conversation read-only, at its latest turn, and keeps it up to date while the agent works: at the last line the view follows new turns, elsewhere it stays put. Prompts,
 the agent's messages, its turn summaries, tool calls, thinking and tool output
 each have their own mark and colour.
 

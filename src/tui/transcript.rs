@@ -29,7 +29,8 @@ pub struct Row {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transcript {
-    pub title: String,
+    /// The agent's session name, to read its transcript again.
+    pub agent: String,
     pub entries: Vec<Entry>,
     /// Thinking and tool output are shown.
     pub details: bool,
@@ -46,9 +47,9 @@ pub struct Transcript {
 
 impl Transcript {
     /// Opens at the last row: the latest turns are what one looks for.
-    pub fn new(title: String, entries: Vec<Entry>) -> Transcript {
+    pub fn new(agent: String, entries: Vec<Entry>) -> Transcript {
         let mut t = Transcript {
-            title,
+            agent,
             entries,
             details: false,
             hidden: BTreeSet::new(),
@@ -163,6 +164,33 @@ impl Transcript {
         let entry = entry.unwrap_or(0);
         self.cursor =
             rows.iter().position(|r| r.entry >= entry && r.part != Part::Gap).unwrap_or(rows.len().saturating_sub(1));
+    }
+
+    /// Takes the transcript as read again while the agent works. At the
+    /// last row the cursor follows new rows; elsewhere it stays on its line.
+    pub fn refresh(&mut self, entries: Vec<Entry>) {
+        if entries == self.entries {
+            return;
+        }
+        let rows = self.rows();
+        let follow = self.cursor + 1 >= rows.len();
+        let at = rows
+            .get(self.cursor)
+            .map(|r| (r.entry, self.cursor - rows.iter().position(|x| x.entry == r.entry).unwrap_or(self.cursor)));
+        self.entries = entries;
+        let rows = self.rows();
+        self.cursor = match at {
+            _ if follow => rows.len().saturating_sub(1),
+            // An entry's rows can change (a message becomes its turn's summary), so its line is kept within it.
+            Some((entry, offset)) => match rows.iter().position(|r| r.entry == entry) {
+                Some(first) => {
+                    let last = rows.iter().rposition(|r| r.entry == entry).unwrap_or(first);
+                    (first + offset).min(last)
+                }
+                None => self.cursor.min(rows.len().saturating_sub(1)),
+            },
+            None => 0,
+        };
     }
 
     /// Entries whose text holds the search, in order.
@@ -285,5 +313,21 @@ mod tests {
         t.refit(Some(0));
         assert_eq!(t.entry(), Some(1), "the nearest entry after a hidden one");
         assert_eq!(t.outline(), [0, 3, 5, 6]);
+    }
+
+    #[test]
+    fn refresh_follows_the_end_or_keeps_the_line() {
+        let mut t = sample();
+        let mut more = t.entries.clone();
+        more.push(Entry { kind: Summary, text: "You're welcome.".into() });
+        t.refresh(more.clone());
+        assert_eq!(t.entry(), Some(7), "at the end, it follows");
+        t.cursor = 6; // "All green." inside the first summary
+        let line = t.rows()[6].text.clone();
+        // The summary turns into a plain message once the agent says more in that turn.
+        more[5].kind = Text;
+        more.push(Entry { kind: Prompt, text: "Bye".into() });
+        t.refresh(more);
+        assert_eq!(t.rows()[t.cursor].text, line, "elsewhere it stays on its line");
     }
 }

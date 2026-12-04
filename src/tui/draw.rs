@@ -2607,7 +2607,8 @@ impl Painter<'_, '_> {
         if !tr.query.is_empty() {
             notes.push(format!("/{}", tr.query));
         }
-        let title = if notes.is_empty() { tr.title.clone() } else { format!("{} · {}", tr.title, notes.join(" · ")) };
+        notes.insert(0, "read-only".to_string());
+        let title = format!("{} · {}", tr.agent, notes.join(" · "));
         let inner = self.popup(f, area, &title, width, area.height.saturating_sub(2));
         let body = Rect { height: inner.height.saturating_sub(2), ..inner };
         let rows = tr.rows();

@@ -2919,8 +2919,15 @@ fn past_agents_can_be_viewed_read_only_or_resumed_in_their_conversation() {
     assert_eq!(press(&mut ui, "W"), None);
     assert!(ui.transcript.as_ref().is_some_and(|t| t.entries[0].text == "Add coupons"), "{:?}", ui.transcript);
     assert!(screen(&ui).contains("Add coupons"));
+    // It refreshes live: new turns appear, and the cursor at the end follows them.
+    let more = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Coupons added."}]}}"#;
+    std::fs::write(&file, format!("{}\n{more}", r#"{"type":"user","message":{"content":"Add coupons"}}"#)).unwrap();
+    ui.tick();
+    ui.tick();
+    assert!(screen(&ui).contains("Coupons added."), "{}", screen(&ui));
+    assert_eq!(ui.transcript.as_ref().unwrap().entry(), Some(1));
     assert_eq!(fx.shell.lines().len(), runs);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"type":"user","message":{"content":"Add coupons"}}"#);
+    assert!(std::fs::read_to_string(&file).unwrap().ends_with(more), "watching writes nothing");
 
     // Resume: a done task's agent continues in its own conversation, unclaimed.
     press(&mut ui, "esc");
@@ -3018,7 +3025,7 @@ fn watched_conversation_moves_jumps_toggles_outlines_searches_and_filters() {
         e(Summary, "Fixed it."),
         e(Prompt, "Thanks"),
     ];
-    ui.transcript = Some(Transcript::new("dev · read-only".into(), entries));
+    ui.transcript = Some(Transcript::new("dev".into(), entries));
     let leader = |ui: &Ui| matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.purpose == PickPurpose::Leader && p.title.contains("Conversation") && p.items.iter().any(|i| i.value == "tree"));
     let cursor = |ui: &Ui| ui.transcript.as_ref().unwrap().cursor;
     let entry = |ui: &Ui| ui.transcript.as_ref().unwrap().entry();

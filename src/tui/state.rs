@@ -411,6 +411,8 @@ pub struct Data {
 /// How many ticks pass between checks of tmux and the transcripts.
 const SYNC_EVERY: u64 = 10;
 const TOAST_TICKS: u8 = 8;
+/// How many ticks pass between readings of a watched conversation.
+const WATCH_EVERY: u64 = 2;
 
 pub struct Ui<'a> {
     pub app: &'a App<'a>,
@@ -696,6 +698,9 @@ impl<'a> Ui<'a> {
             if t.ticks == 0 {
                 self.toast = None;
             }
+        }
+        if self.ticks.is_multiple_of(WATCH_EVERY) {
+            self.refresh_transcript();
         }
         let due = self.ticks.is_multiple_of(SYNC_EVERY);
         if due {
@@ -2586,8 +2591,18 @@ impl<'a> Ui<'a> {
     fn watch(&mut self, name: &str) {
         let app = self.app;
         match usage::watch(&app.ctx(), &app.cfg, app.home.as_deref(), name) {
-            Ok(entries) => self.transcript = Some(Transcript::new(format!("{name} · read-only"), entries)),
+            Ok(entries) => self.transcript = Some(Transcript::new(name.to_string(), entries)),
             Err(e) => self.fail(e),
+        }
+    }
+
+    /// Reads the watched conversation again, so a working agent's new turns
+    /// appear. A failed read keeps what is shown.
+    fn refresh_transcript(&mut self) {
+        let app = self.app;
+        let Some(t) = &mut self.transcript else { return };
+        if let Ok(entries) = usage::watch(&app.ctx(), &app.cfg, app.home.as_deref(), &t.agent) {
+            t.refresh(entries);
         }
     }
 
