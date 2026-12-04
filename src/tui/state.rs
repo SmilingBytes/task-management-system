@@ -33,6 +33,10 @@ use crate::services::review::RepoDiff;
 use crate::services::tasks::{TaskDetail, TaskInput, TaskPatch};
 use crate::services::{human_actor, projects, review, rewrite, tasks, usage};
 
+fn started_message(started: &[crate::services::launch::Launched]) -> String {
+    format!("Started {}", started.iter().map(|l| l.session.name.as_str()).collect::<Vec<_>>().join(", "))
+}
+
 /// One line about a dispatch run, for a toast.
 fn dispatch_summary(d: &Dispatch) -> String {
     let ok = d.targets.iter().filter(|t| t.ok).count();
@@ -245,6 +249,8 @@ pub enum ConfirmPurpose {
     ArchiveProject(String),
     RemoveRunner(String),
     RemovePrice(String),
+    /// The task branch already exists: y uses it, n starts on a new branch.
+    Reuse(StartRequest),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2353,6 +2359,11 @@ impl<'a> Ui<'a> {
                     c.merge = !c.merge;
                     self.dialog = Some(Dialog::Confirm(c));
                 }
+                KeyCode::Char('n') if matches!(c.purpose, ConfirmPurpose::Reuse(_)) => {
+                    if let ConfirmPurpose::Reuse(req) = c.purpose {
+                        self.start_with(req, false);
+                    }
+                }
                 KeyCode::Char('n') | KeyCode::Esc => {}
                 _ if self.nav(key) == Some(Action::Back) => {}
                 _ => self.dialog = Some(Dialog::Confirm(c)),
@@ -2800,9 +2811,17 @@ impl<'a> Ui<'a> {
                         Ok(AgentSpec { role, stack, model, runner, prompt, extra })
                     })
                     .collect::<Result<Vec<_>>>()?;
-                let request = StartRequest { task: *id, agents, runner: None, prompt: None };
-                let started = app.launcher(&ctx).start(&me, request)?;
-                format!("Started {}", started.iter().map(|l| l.session.name.as_str()).collect::<Vec<_>>().join(", "))
+                let request = StartRequest { task: *id, agents, ..Default::default() };
+                let stacks: Vec<_> = request.agents.iter().map(|a| a.stack).collect();
+                let existing = review::existing_branches(&ctx, app.git, *id, &stacks)?;
+                if !existing.is_empty() {
+                    let mut lines = existing;
+                    lines.push(String::new());
+                    lines.push("y uses it; n leaves it alone and makes a new branch.".into());
+                    self.confirm("The task branch already exists. Use it?", lines, ConfirmPurpose::Reuse(request));
+                    return Ok(());
+                }
+                started_message(&app.launcher(&ctx).start(&me, request)?)
             }
             FormPurpose::Resume(..) => {
                 self.resume_agents(purpose, form)?;
@@ -2959,6 +2978,14 @@ impl<'a> Ui<'a> {
         None
     }
 
+    /// Starts the agents of a start dialog once the user chose about the existing branch.
+    fn start_with(&mut self, mut req: StartRequest, reuse: bool) {
+        req.reuse = Some(reuse);
+        let ctx = self.app.ctx();
+        let r = self.app.launcher(&ctx).start(&self.me, req);
+        self.change(r, |l| started_message(l));
+    }
+
     fn confirmed(&mut self, c: Confirm) -> Option<Effect> {
         let app = self.app;
         let ctx = app.ctx();
@@ -2973,6 +3000,7 @@ impl<'a> Ui<'a> {
                     }
                 });
             }
+            ConfirmPurpose::Reuse(req) => self.start_with(req, true),
             ConfirmPurpose::Archive(id) => {
                 let r = tasks::set_archived(&ctx, &self.me, id, true);
                 self.change(r, |t| format!("Archived {}", t.key()));

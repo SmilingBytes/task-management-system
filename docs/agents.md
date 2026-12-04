@@ -9,7 +9,7 @@
 ```
 
 1. A person writes the task (or has an agent [write it](tui.md#writing-tasks-with-ai)) and moves it to **Ready**.
-2. `tms run` (or `s` in the TUI) creates the branch and worktrees, then starts each agent with a brief.
+2. `tms run` (or `s` in the TUI) creates the branch and worktrees, then starts each agent with a brief. If the branch already exists before the first start, TMS asks first: Enter or `y` uses it and its worktree; `n` leaves it alone and moves the task to a new branch `<branch>-2` (or the next free number).
 3. The agent claims the task (**In progress**) and reports progress, decisions and evidence.
 4. The agent submits. The task moves to **Review** only when its evidence passed and every criterion is met.
 5. A person approves it (**Done**, optionally merged locally) or requests changes. TMS never pushes.

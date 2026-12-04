@@ -69,7 +69,7 @@ pub struct Launcher<'a> {
 }
 
 /// What to start.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartRequest {
     pub task: TaskId,
     pub agents: Vec<AgentSpec>,
@@ -77,6 +77,9 @@ pub struct StartRequest {
     /// Entry of `[prompts]` the agents start with; falls back to
     /// `agent.default_prompt`.
     pub prompt: Option<String>,
+    /// The user's answer when the task branch already exists: `true` reuses
+    /// it, `false` moves the task to a new branch. Unanswered, such a start fails.
+    pub reuse: Option<bool>,
 }
 
 /// One agent that was started.
@@ -261,7 +264,7 @@ impl<'a> Launcher<'a> {
     /// runner inside tmux with the chosen starting prompt.
     pub fn start(&self, actor: &str, req: StartRequest) -> Result<Vec<Launched>> {
         let ctx = self.ctx;
-        let task = ctx.store.task(req.task)?;
+        let mut task = ctx.store.task(req.task)?;
         task.check_claimable()?;
         if req.agents.is_empty() {
             return Err(Error::invalid("name at least one agent to start, e.g. --agent dev:be"));
@@ -298,6 +301,21 @@ impl<'a> Launcher<'a> {
         let mut stacks: Vec<AgentStack> = req.agents.iter().map(|a| a.stack).collect();
         stacks.sort();
         stacks.dedup();
+        let existing = review::existing_branches(ctx, self.git, task.id, &stacks)?;
+        if !existing.is_empty() {
+            match req.reuse {
+                Some(true) => {}
+                Some(false) => task = review::use_new_branch(ctx, self.git, actor, task.id, &stacks)?,
+                None => {
+                    return Err(Error::NotAllowed(format!(
+                        "the branch of {} already exists:\n  {}\n  Answer whether to reuse it: `tms run {} --reuse` or `--new-branch`",
+                        task.key(),
+                        existing.join("\n  "),
+                        task.key()
+                    )))
+                }
+            }
+        }
         let trees = review::ensure_branches(ctx, self.git, actor, task.id, &stacks, Checkout::Worktree(self.shell))?;
         let workdir = |stack: AgentStack| trees.iter().find(|r| r.stack == stack).and_then(|r| r.worktree.clone());
 
@@ -1011,6 +1029,71 @@ pub(crate) mod tests {
         assert_eq!(kinds.iter().filter(|k| *k == "worktree.created").count(), 2, "one per repository");
         assert_eq!(kinds.iter().filter(|k| *k == "agent.started").count(), 3);
         assert_eq!(kinds.iter().filter(|k| *k == "task.runner").count(), 1);
+    }
+
+    /// A task whose branch and worktree were made outside tms.
+    fn premade(f: &Fixture) -> (Task, String) {
+        let t = f.task(Stack::Backend);
+        let tree = format!("{}.feat-t-1-coupon-codes", f.be.path().display());
+        GitCli.create_branch(f.be.path(), &t.branch, "main").unwrap();
+        GitCli.add_worktree(f.be.path(), Path::new(&tree), &t.branch).unwrap();
+        (t, tree)
+    }
+
+    fn start_answering(f: &Fixture, task: TaskId, reuse: Option<bool>) -> Result<Vec<Launched>> {
+        let agents = vec![AgentSpec::parse("dev:be").unwrap()];
+        f.with(|l| l.start(ME, StartRequest { task, agents, reuse, ..Default::default() }))
+    }
+
+    #[test]
+    fn an_existing_branch_is_only_used_after_the_user_says_so() {
+        let f = fixture(&["tmux", "claude"]);
+        let (t, tree) = premade(&f);
+
+        // Unanswered: nothing happens and the user is told how to answer.
+        let err = start_answering(&f, t.id, None).unwrap_err();
+        assert_eq!(err.exit_code(), 4);
+        assert!(
+            err.to_string().contains(&format!("feat/t-1-coupon-codes in {}, worktree", f.be.path().display())),
+            "{err}"
+        );
+        assert!(err.to_string().contains("--reuse") && err.to_string().contains("--new-branch"), "{err}");
+        assert!(f.w.store.sessions().unwrap().is_empty());
+        assert!(!f.w.store.task(t.id).unwrap().branch_locked);
+
+        // Yes: the existing worktree is used, nothing new is made, the branch field stays.
+        let launched = start_answering(&f, t.id, Some(true)).unwrap();
+        assert_eq!(launched[0].session.workdir.as_deref(), Some(tree.as_str()));
+        let after = f.w.store.task(t.id).unwrap();
+        assert_eq!(after.branch, "feat/t-1-coupon-codes");
+        let kinds = f.w.kinds(t.id);
+        assert!(!kinds.iter().any(|k| k == "branch.created" || k == "worktree.created"), "{kinds:?}");
+        assert!(!GitCli.branch_exists(f.be.path(), "feat/t-1-coupon-codes-2").unwrap());
+
+        // Once tms has started on the branch it is the task's own: no more asking.
+        assert!(f.with(|l| review::existing_branches(l.ctx, l.git, t.id, &[AgentStack::Be])).unwrap().is_empty());
+    }
+
+    #[test]
+    fn declining_an_existing_branch_starts_on_a_new_one_and_leaves_the_old_alone() {
+        let f = fixture(&["tmux", "claude"]);
+        let (t, tree) = premade(&f);
+        crate::infra::git::tests::commit(Path::new(&tree), "old.txt", "keep\n", "old work");
+        let old_head = GitCli.commits(f.be.path(), "main", &t.branch).unwrap();
+
+        let launched = start_answering(&f, t.id, Some(false)).unwrap();
+        let after = f.w.store.task(t.id).unwrap();
+        assert_eq!(after.branch, "feat/t-1-coupon-codes-2");
+        let new_tree = format!("{tree}-2");
+        assert_eq!(launched[0].session.workdir.as_deref(), Some(new_tree.as_str()));
+        assert_eq!(GitCli.current_branch(Path::new(&new_tree)).unwrap(), "feat/t-1-coupon-codes-2");
+        assert!(GitCli.commits(f.be.path(), "main", &after.branch).unwrap().is_empty(), "fresh from main");
+
+        // The old branch and worktree are untouched.
+        assert_eq!(GitCli.commits(f.be.path(), "main", &t.branch).unwrap(), old_head);
+        assert_eq!(GitCli.worktree_of(f.be.path(), &t.branch).unwrap().as_deref(), Some(tree.as_str()));
+        assert!(Path::new(&tree).join("old.txt").exists());
+        let _ = std::fs::remove_dir_all(&tree);
     }
 
     #[test]
