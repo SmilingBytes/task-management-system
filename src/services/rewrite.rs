@@ -66,13 +66,23 @@ pub fn parse(answer: &str) -> Result<Rewritten> {
     }
     let mut bodies: [Option<Vec<&str>>; 6] = Default::default();
     let mut current = None;
+    let mut guessed_title = false;
     for line in lines {
-        let heading = line
-            .trim()
-            .strip_prefix('#')
-            .map(|h| h.trim_start_matches('#').trim().trim_end_matches(':').trim())
-            .and_then(|h| SECTIONS.iter().position(|s| s.eq_ignore_ascii_case(h)));
+        let text = line.trim().strip_prefix('#').map(|h| h.trim_start_matches('#').trim().trim_end_matches(':').trim());
+        let heading = text.and_then(|h| SECTIONS.iter().position(|s| s.eq_ignore_ascii_case(h)));
+        // Agents often skip "# Title" and write the title as the first heading itself.
+        if let (None, None, Some(h)) = (heading, current, text) {
+            bodies[0] = Some(vec![h]);
+            current = Some(0);
+            guessed_title = true;
+            continue;
+        }
         match heading {
+            Some(0) if guessed_title => {
+                bodies[0] = Some(Vec::new());
+                current = Some(0);
+                guessed_title = false;
+            }
             Some(i) if bodies[i].is_some() => {
                 return Err(Error::Invalid(format!(
                     "The agent's answer has \"# {}\" twice; nothing was created",
@@ -174,6 +184,8 @@ mod tests {
         let long = with("## Title:\nLet customers apply percentage coupon codes\n");
         assert_eq!(long, "Let customers apply");
         assert!(parse(&ANSWER.replace("Coupon codes", " ")).unwrap_err().to_string().contains("no Title"));
+        assert_eq!(with("# Fix broken feature\n\n"), "Fix broken feature", "title written as the heading");
+        assert_eq!(with("# Task brief\n# Title\nCoupons\n"), "Coupons", "a real Title wins");
         assert_eq!(short_title(&"x".repeat(50)).len(), TITLE_MAX);
     }
 
