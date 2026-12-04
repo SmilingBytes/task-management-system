@@ -21,7 +21,7 @@ agent of a task can use a different runner.
 |--------|---------|------------|-----------------------|
 | `claude` | `npm install -g @anthropic-ai/claude-code` | `--model` | yes (`--session-id` / `--resume`) |
 | `pi` | `npm install -g --ignore-scripts @earendil-works/pi-coding-agent` | `--model` | yes (`--session-id`) |
-| `omp` (oh-my-pi) | `curl -fsSL https://omp.sh/install \| sh` | `--model` | no: a resumed agent starts fresh |
+| `omp` (oh-my-pi) | `curl -fsSL https://omp.sh/install \| sh` | `--model` | yes (own `--session-dir` per agent + `--continue`) |
 | `opencode` | `npm install -g opencode-ai` | only in `opencode run` (rewrite) | no: a resumed agent starts fresh |
 
 Only `claude` reports token usage on its own (`usage = "claude-transcript"`).
@@ -86,6 +86,9 @@ print = "codex exec [--model {model}] {prompt}"
 install_hint = "npm install -g @openai/codex"
 ```
 
-A runner can resume conversations only when its CLI can be given the
-conversation id up front (as `claude --session-id` and `pi --session-id`
-can); otherwise leave `resume` and `reopen` out.
+A runner can resume a conversation when its CLI either takes the
+conversation id up front (`claude --session-id`, `pi --session-id`) or keeps
+each agent's sessions apart: the `omp` runner stores every agent's sessions in
+`~/.omp/tms/{conversation}` and resumes with `--continue`, which reopens the
+newest session in that directory. Otherwise leave `resume` and `reopen` out
+and a resumed agent starts fresh.

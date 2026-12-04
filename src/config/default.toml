@@ -113,12 +113,14 @@ reopen = "pi --session-id {conversation}"
 print = "pi -p [--model {model}] {prompt}"
 install_hint = "npm install -g --ignore-scripts @earendil-works/pi-coding-agent"
 
-# omp (oh-my-pi): cannot be given a conversation id up front, so a resumed
-# agent starts a fresh conversation.
+# omp (oh-my-pi): takes no conversation id, so each agent gets a session
+# directory of its own and --continue reopens the newest session in it.
 [runners.omp]
 bin = "omp"
 models = []
-start = "omp [--model {model}] {prompt}"
+start = "omp [--model {model}] --session-dir ~/.omp/tms/{conversation} {prompt}"
+resume = "omp --session-dir ~/.omp/tms/{conversation} --continue {prompt}"
+reopen = "omp --session-dir ~/.omp/tms/{conversation} --continue"
 print = "omp -p [--model {model}] {prompt}"
 install_hint = "curl -fsSL https://omp.sh/install | sh"
 
