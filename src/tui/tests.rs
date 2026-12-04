@@ -15,7 +15,7 @@ use super::state::*;
 use crate::cli::App;
 use crate::config::icons::IconSet;
 use crate::config::{Config, Paths};
-use crate::domain::{AgentStack, AgentStatus, EvidenceKind, LogLevel, Stack, Stage, Task, TokenCounts};
+use crate::domain::{AgentStack, AgentStatus, EvidenceKind, LogLevel, ProjectStack, Stack, Stage, Task, TokenCounts};
 use crate::infra::git::tests::{commit, repo};
 use crate::infra::git::GitCli;
 use crate::infra::store::Store;
@@ -259,7 +259,7 @@ fn empty_application_points_at_the_first_step() {
     press(&mut ui, "1 n");
     assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::NewProject, .. })));
     type_text(&mut ui, "shop");
-    press(&mut ui, "tab tab");
+    press(&mut ui, "tab tab tab");
     type_text(&mut ui, "repos/api");
     press(&mut ui, "enter");
     assert_eq!(toast(&ui), "Created project shop");
@@ -419,6 +419,49 @@ fn list_view_sorts_filters_and_searches() {
     assert_eq!(press(&mut ui, "ctrl-c"), Some(Effect::Quit));
 }
 
+fn hidden(ui: &Ui, key: &str) -> bool {
+    match &ui.dialog {
+        Some(Dialog::Form { form, .. }) => form.fields.iter().find(|f| f.key == key).unwrap().hidden,
+        _ => panic!("no form"),
+    }
+}
+
+#[test]
+fn project_stack_decides_the_fields_shown() {
+    let fx = Fx::seeded();
+    let input = ProjectInput { name: "api".into(), stack: Some(ProjectStack::Backend), ..Default::default() };
+    projects::create(&fx.app.ctx(), ME, input).unwrap();
+    let mut ui = fx.ui();
+    // The task form offers a stack only while a fullstack project is picked.
+    press(&mut ui, "n tab");
+    for _ in 0..2 {
+        let Some(Dialog::Form { form, .. }) = &ui.dialog else { panic!() };
+        assert_eq!(hidden(&ui, "stack"), form.get("project") == "api", "{}", form.get("project"));
+        press(&mut ui, "l");
+    }
+    press(&mut ui, "esc 5");
+    // shop is fullstack: both repository paths, no project path.
+    let row = ui.data.projects.iter().position(|p| p.name == "shop").unwrap();
+    for _ in 0..row {
+        press(&mut ui, "j");
+    }
+    press(&mut ui, "e");
+    assert!(!hidden(&ui, "backend") && !hidden(&ui, "frontend") && hidden(&ui, "path"));
+    press(&mut ui, "tab tab l");
+    assert!(hidden(&ui, "backend") && hidden(&ui, "frontend") && !hidden(&ui, "path"), "standalone");
+    press(&mut ui, "l");
+    assert!(!hidden(&ui, "backend") && hidden(&ui, "frontend") && hidden(&ui, "path"), "backend");
+    press(&mut ui, "l");
+    assert!(hidden(&ui, "backend") && !hidden(&ui, "frontend"), "frontend");
+    press(&mut ui, "l l tab");
+    type_text(&mut ui, "/srv/mono");
+    press(&mut ui, "enter");
+    let p = fx.app.store.find_project("shop").unwrap();
+    assert_eq!(p.stack, ProjectStack::Standalone);
+    assert_eq!(p.backend_path.as_deref(), Some(fx.be.path().display().to_string().as_str()), "hidden paths are kept");
+    assert_eq!(p.path.as_deref(), Some("/srv/mono"));
+}
+
 #[test]
 fn project_picker_and_projects_view() {
     let fx = Fx::seeded();
@@ -445,26 +488,26 @@ fn project_picker_and_projects_view() {
     assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::EditProject(n), .. }) if n == "shop"));
     press(&mut ui, "tab ctrl-u");
     type_text(&mut ui, "The shop");
-    press(&mut ui, "tab tab ctrl-u tab tab");
+    press(&mut ui, "tab tab tab ctrl-u tab tab");
     type_text(&mut ui, "team=core, tier=1");
     press(&mut ui, "enter");
     assert_eq!(toast(&ui), "Saved project shop");
     let p = fx.app.store.find_project("shop").unwrap();
     assert_eq!((p.description.as_str(), p.frontend_path.as_deref()), ("The shop", None));
     assert_eq!(p.metadata.len(), 2);
-    press(&mut ui, "e tab tab tab tab tab ctrl-u");
+    press(&mut ui, "e tab tab tab tab tab tab ctrl-u");
     type_text(&mut ui, "tier=2");
     press(&mut ui, "enter");
     let p = fx.app.store.find_project("shop").unwrap();
     assert_eq!(p.metadata.into_iter().collect::<Vec<_>>(), vec![("tier".to_string(), "2".to_string())]);
     assert_eq!(p.worktrunk, None, "auto unless changed");
     // The last field picks how task worktrees are made.
-    press(&mut ui, "e tab tab tab tab tab tab");
+    press(&mut ui, "e tab tab tab tab tab tab tab");
     assert!(screen(&ui).contains("worktrunk") && screen(&ui).contains("wt is installed"), "{}", screen(&ui));
     press(&mut ui, "l l enter");
     assert_eq!(fx.app.store.find_project("shop").unwrap().worktrunk, Some(false));
     // A bad value keeps the form open with the reason.
-    press(&mut ui, "e tab tab tab tab tab ctrl-u");
+    press(&mut ui, "e tab tab tab tab tab tab ctrl-u");
     type_text(&mut ui, "novalue");
     press(&mut ui, "enter");
     assert!(form_error(&ui).contains("novalue"));

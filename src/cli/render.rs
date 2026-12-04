@@ -77,6 +77,7 @@ pub fn projects(list: &[Project]) -> String {
         .map(|p| {
             vec![
                 p.name.clone(),
+                p.stack.as_str().to_string(),
                 dash(p.backend_path.as_deref().unwrap_or("")),
                 dash(p.frontend_path.as_deref().unwrap_or("")),
                 p.base_branch.clone(),
@@ -84,7 +85,7 @@ pub fn projects(list: &[Project]) -> String {
             ]
         })
         .collect();
-    table(&["PROJECT", "BACKEND", "FRONTEND", "BASE", ""], &rows)
+    table(&["PROJECT", "STACK", "BACKEND", "FRONTEND", "BASE", ""], &rows)
 }
 
 /// `wt_installed` explains what an `auto` Worktrunk setting comes to.
@@ -98,6 +99,8 @@ pub fn project(p: &Project, wt_installed: bool) -> String {
     let mut out = vec![
         format!("{}{}", p.name, if p.archived { "  (archived)" } else { "" }),
         format!("  description  {}", dash(&p.description)),
+        format!("  stack        {}", p.stack),
+        format!("  path         {}", dash(p.path.as_deref().unwrap_or(""))),
         format!("  backend      {}", dash(p.backend_path.as_deref().unwrap_or(""))),
         format!("  frontend     {}", dash(p.frontend_path.as_deref().unwrap_or(""))),
         format!("  base branch  {}", p.base_branch),

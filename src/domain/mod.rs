@@ -13,7 +13,7 @@ pub mod usage;
 
 pub use agent::{AgentSpec, AgentStack, AgentStatus, Session, SessionState};
 pub use naming::SessionName;
-pub use project::Project;
+pub use project::{Project, ProjectStack};
 pub use records::{
     Criterion, Dispatch, DispatchStatus, Event, Evidence, EvidenceKind, FeedbackAction, FeedbackTarget, LogEntry,
     LogLevel, Note, NoteKind,

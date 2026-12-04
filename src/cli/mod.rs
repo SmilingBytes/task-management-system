@@ -364,10 +364,12 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
 
 fn project(cmd: ProjectCmd, app: &App, ctx: &Ctx, me: &str, p: &mut Printer) -> Result<()> {
     match cmd {
-        ProjectCmd::Add { name, description, backend, frontend, base, meta, worktrunk } => {
+        ProjectCmd::Add { name, description, stack, path, backend, frontend, base, meta, worktrunk } => {
             let input = ProjectInput {
                 name,
                 description,
+                stack: opt_parse(&stack)?,
+                path: path.map(|d| app.abs_path(&d)),
                 backend_path: backend.map(|b| app.abs_path(&b)),
                 frontend_path: frontend.map(|f| app.abs_path(&f)),
                 base_branch: base,
@@ -381,6 +383,8 @@ fn project(cmd: ProjectCmd, app: &App, ctx: &Ctx, me: &str, p: &mut Printer) -> 
             project,
             name,
             description,
+            stack,
+            path,
             backend,
             frontend,
             base,
@@ -393,6 +397,8 @@ fn project(cmd: ProjectCmd, app: &App, ctx: &Ctx, me: &str, p: &mut Printer) -> 
             let patch = ProjectPatch {
                 name,
                 description,
+                stack: opt_parse(&stack)?,
+                path: path.map(|d| app.abs_path(&d)),
                 backend_path: backend.map(|b| app.abs_path(&b)),
                 frontend_path: frontend.map(|f| app.abs_path(&f)),
                 base_branch: base,

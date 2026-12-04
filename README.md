@@ -79,7 +79,9 @@ cp -r skills/tms ~/.claude/skills/tms
 ### On the command line
 
 ```sh
-# 1. Add a project
+# 1. Add a project. --stack is backend, frontend, fullstack or standalone
+#    (one repository or monorepo: --path); it is inferred from the paths given.
+#    Only fullstack projects let a task pick its stack.
 tms project add plexor --backend ~/src/plexor-api --frontend ~/src/plexor-web
 
 # 2. Create a ready task

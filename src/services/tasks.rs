@@ -139,7 +139,7 @@ pub fn create(ctx: &Ctx, actor: &str, input: TaskInput) -> Result<Task> {
             kind: input.kind,
             stage: if input.ready { Stage::Ready } else { Stage::Backlog },
             priority: input.priority,
-            stack: input.stack,
+            stack: project.stack.task_stack().unwrap_or(input.stack),
             progress: 0,
             blocked: false,
             blocked_reason: None,
@@ -177,6 +177,7 @@ pub fn edit(ctx: &Ctx, actor: &str, id: TaskId, patch: TaskPatch) -> Result<Task
         let mut t = s.task(id)?;
         let before = t.clone();
         let auto_branch = t.branch == branch_name(t.kind, t.id, &t.title);
+        let mut stack = patch.stack;
         if let Some(p) = &patch.project {
             let project = s.find_project(p)?;
             if project.id != t.project_id && t.branch_locked {
@@ -193,7 +194,11 @@ pub fn edit(ctx: &Ctx, actor: &str, id: TaskId, patch: TaskPatch) -> Result<Task
         if let Some(k) = patch.kind {
             t.kind = k;
         }
-        if let Some(stack) = patch.stack {
+        // Only full-stack projects let a task choose its stack.
+        if stack.is_some() || patch.project.is_some() {
+            stack = s.project(t.project_id)?.stack.task_stack().or(stack);
+        }
+        if let Some(stack) = stack {
             if let Some(bad) = s.sessions_for(id)?.iter().find(|a| a.state.is_engaged() && !stack.allows(a.stack)) {
                 return Err(Error::NotAllowed(format!(
                     "agent {} is working on the {} side; stop it before changing the stack to {stack}",
@@ -521,6 +526,38 @@ mod tests {
     }
 
     #[test]
+    fn only_full_stack_projects_let_tasks_choose_a_stack() {
+        use crate::domain::ProjectStack;
+        use crate::services::projects::{self, ProjectInput, ProjectPatch};
+        let w = World::new();
+        w.project();
+        let full = create(&w.ctx(), ME, TaskInput { stack: Stack::Frontend, ..input("a") }).unwrap();
+        assert_eq!(full.stack, Stack::Frontend);
+        for (name, stack, want) in [
+            ("api", ProjectStack::Backend, Stack::Backend),
+            ("web", ProjectStack::Frontend, Stack::Frontend),
+            ("mono", ProjectStack::Standalone, Stack::Backend),
+        ] {
+            let p = ProjectInput { name: name.into(), stack: Some(stack), ..Default::default() };
+            projects::create(&w.ctx(), ME, p).unwrap();
+            let t = create(&w.ctx(), ME, TaskInput { project: name.into(), stack: Stack::FullStack, ..input("b") })
+                .unwrap();
+            assert_eq!(t.stack, want, "{name}");
+            let t =
+                edit(&w.ctx(), ME, t.id, TaskPatch { stack: Some(Stack::FullStack), ..Default::default() }).unwrap();
+            assert_eq!(t.stack, want, "{name} after edit");
+        }
+        let moved =
+            edit(&w.ctx(), ME, full.id, TaskPatch { project: Some("api".into()), ..Default::default() }).unwrap();
+        assert_eq!(moved.stack, Stack::Backend, "moving to a backend project makes the task backend");
+        let p = ProjectPatch { stack: Some(ProjectStack::FullStack), ..Default::default() };
+        projects::edit(&w.ctx(), ME, "api", p).unwrap();
+        let t =
+            edit(&w.ctx(), ME, moved.id, TaskPatch { stack: Some(Stack::FullStack), ..Default::default() }).unwrap();
+        assert_eq!(t.stack, Stack::FullStack);
+    }
+
+    #[test]
     fn create_rejects_bad_input_atomically() {
         let w = World::new();
         w.project();
@@ -587,7 +624,11 @@ mod tests {
         crate::services::projects::create(
             &w.ctx(),
             ME,
-            crate::services::projects::ProjectInput { name: "blog".into(), ..Default::default() },
+            crate::services::projects::ProjectInput {
+                name: "blog".into(),
+                stack: Some(crate::domain::ProjectStack::FullStack),
+                ..Default::default()
+            },
         )
         .unwrap();
         let t = edit(
@@ -662,7 +703,11 @@ mod tests {
         crate::services::projects::create(
             &w.ctx(),
             ME,
-            crate::services::projects::ProjectInput { name: "blog".into(), ..Default::default() },
+            crate::services::projects::ProjectInput {
+                name: "blog".into(),
+                stack: Some(crate::domain::ProjectStack::FullStack),
+                ..Default::default()
+            },
         )
         .unwrap();
         let moved = edit(&w.ctx(), ME, t.id, TaskPatch { project: Some("blog".into()), ..Default::default() });

@@ -22,8 +22,8 @@ use crate::domain::project::{parse_meta, parse_worktrunk, worktrunk_label};
 use crate::domain::task::format_id;
 use crate::domain::AgentStatus;
 use crate::domain::{
-    AgentSpec, AgentStack, Dispatch, FeedbackAction, FeedbackTarget, NoteKind, Priority, Project, Session, Stack,
-    Stage, Task, TaskId, TaskType, UsageSummary,
+    AgentSpec, AgentStack, Dispatch, FeedbackAction, FeedbackTarget, NoteKind, Priority, Project, ProjectStack,
+    Session, Stack, Stage, Task, TaskId, TaskType, UsageSummary,
 };
 use crate::error::{Error, Result};
 use crate::infra::store::TaskFilter;
@@ -295,6 +295,30 @@ pub const CONFIG_FILE_ROW: &str = "config.toml";
 
 /// With "Rewrite task details" on, the title and five section fields give way to one
 /// free-text field; their values are kept for when it is turned off again.
+/// Also applies the project stack: a project form asks only for the paths its
+/// stack needs, and a task form offers a stack only on full-stack projects.
+/// Hidden values are kept.
+fn sync_form(form: &mut Form, projects: &[Project]) {
+    sync_rewrite(form);
+    let task_form = form.fields.iter().any(|f| f.key == "project");
+    let stack = if task_form {
+        let name = form.get("project");
+        projects.iter().find(|p| p.name == name).map_or(ProjectStack::FullStack, |p| p.stack)
+    } else {
+        form.get("stack").parse().unwrap_or(ProjectStack::FullStack)
+    };
+    use ProjectStack::*;
+    for f in &mut form.fields {
+        f.hidden = match (task_form, f.key.as_str()) {
+            (true, "stack") => stack != FullStack,
+            (false, "path") => stack != Standalone,
+            (false, "backend") => !matches!(stack, Backend | FullStack),
+            (false, "frontend") => !matches!(stack, Frontend | FullStack),
+            _ => continue,
+        };
+    }
+}
+
 fn sync_rewrite(form: &mut Form) {
     let on = form.get("rewrite") == "on";
     for f in &mut form.fields {
@@ -1001,7 +1025,7 @@ impl<'a> Ui<'a> {
                 });
                 if let (Some(value), Some(key)) = (picked, form.fields.get(i).map(|f| f.key.clone())) {
                     form.set(&key, &value);
-                    sync_rewrite(form);
+                    sync_form(form, &self.data.projects);
                 }
             }
             _ => {}
@@ -1797,7 +1821,7 @@ impl<'a> Ui<'a> {
         }
         // The fields are already written out, so they are shown, not rewritten.
         form.set("rewrite", "off");
-        sync_rewrite(&mut form);
+        sync_form(&mut form, &self.data.projects);
         form.focus = form.fields.iter().position(|f| f.key == "title").unwrap_or(0);
         form
     }
@@ -1901,7 +1925,7 @@ impl<'a> Ui<'a> {
         let mut form = Form::new(title, fields);
         form.focus = 1;
         form.button = Some("Save".to_string());
-        sync_rewrite(&mut form);
+        sync_form(&mut form, &self.data.projects);
         form
     }
 
@@ -2149,7 +2173,7 @@ impl<'a> Ui<'a> {
             Dialog::Form { purpose, mut form } => match form.handle(key) {
                 FormEvent::Cancel => {}
                 FormEvent::Handled => {
-                    sync_rewrite(&mut form);
+                    sync_form(&mut form, &self.data.projects);
                     self.dialog = Some(Dialog::Form { purpose, form });
                 }
                 FormEvent::Editor => {
@@ -2302,7 +2326,7 @@ impl<'a> Ui<'a> {
                     Ok(()) => return,
                     Err(e) => {
                         form.set("rewrite", "off");
-                        sync_rewrite(&mut form);
+                        sync_form(&mut form, &self.data.projects);
                         form.error = Some(format!("Rewritten but not created: {e}"));
                     }
                 }
@@ -2473,6 +2497,8 @@ impl<'a> Ui<'a> {
                 let input = ProjectInput {
                     name: form.get("name"),
                     description: form.get("description"),
+                    stack: Some(form.get("stack").parse()?),
+                    path: form.opt("path").map(|p| app.abs_path(&p)),
                     backend_path: form.opt("backend").map(|p| app.abs_path(&p)),
                     frontend_path: form.opt("frontend").map(|p| app.abs_path(&p)),
                     base_branch: form.opt("base"),
@@ -2490,6 +2516,8 @@ impl<'a> Ui<'a> {
                 let patch = ProjectPatch {
                     name: Some(form.get("name")),
                     description: Some(form.get("description")),
+                    stack: Some(form.get("stack").parse()?),
+                    path: Some(app.abs_path(&form.get("path"))),
                     backend_path: Some(app.abs_path(&form.get("backend"))),
                     frontend_path: Some(app.abs_path(&form.get("frontend"))),
                     base_branch: form.opt("base"),
@@ -2703,11 +2731,20 @@ fn project_form(title: &str, p: Option<&Project>, wt_installed: bool) -> Form {
     let meta = p
         .map(|p| p.metadata.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", "))
         .unwrap_or_default();
-    Form::new(
+    let mut form = Form::new(
         title,
         vec![
             Field::text("name", "Name", p.map_or("", |p| &p.name)).hint("Letters, digits, '-' and '_'"),
             Field::text("description", "Description", p.map_or("", |p| &p.description)),
+            Field::pick(
+                "stack",
+                "Stack",
+                &ProjectStack::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+                p.map_or("backend", |p| p.stack.as_str()),
+            )
+            .hint("Which repository paths the project has; only fullstack tasks choose a stack"),
+            Field::text("path", "Project path", p.and_then(|p| p.path.as_deref()).unwrap_or(""))
+                .hint("Path of the project's one git repository (also a monorepo); ~ works"),
             Field::text("backend", "Backend repository", p.and_then(|p| p.backend_path.as_deref()).unwrap_or(""))
                 .hint("Path of the backend git repository; ~ works"),
             Field::text("frontend", "Frontend repository", p.and_then(|p| p.frontend_path.as_deref()).unwrap_or(""))
@@ -2726,7 +2763,9 @@ fn project_form(title: &str, p: Option<&Project>, wt_installed: bool) -> Form {
                 if wt_installed { "it is" } else { "it is not" }
             )),
         ],
-    )
+    );
+    sync_form(&mut form, &[]);
+    form
 }
 
 fn parse_meta_list(text: &str) -> Result<Vec<(String, String)>> {

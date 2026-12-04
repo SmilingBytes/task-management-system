@@ -140,7 +140,8 @@ fn the_tui_runs_in_a_real_terminal() {
     pane.keys(&["n"]);
     pane.wait("New task");
     pane.text("Coupon codes");
-    pane.keys(&["Tab", "Tab", "Tab", "Tab", "l"]);
+    // shop is a backend project, so the form has no stack field.
+    pane.keys(&["Tab", "Tab", "Tab", "l"]);
     for _ in 0..5 {
         pane.keys(&["Tab"]);
     }
