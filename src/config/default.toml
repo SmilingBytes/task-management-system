@@ -105,6 +105,18 @@ split_add = "tmux split-window -h -t ={session}: {command} && tmux select-layout
 send = "tmux send-keys -t ={session}: -l {text} && sleep 0.3 && tmux send-keys -t ={session}: Enter"
 install_hint = "Arch: sudo pacman -S tmux · Debian/Ubuntu: sudo apt install tmux · macOS: brew install tmux"
 replace = { "." = "_", ":" = "_" }
+# Back to tms from an agent: Ctrl-q, or click the button in the status bar.
+# It switches back to the session tms runs in, or detaches when tms is not
+# inside tmux. The bindings act only in sessions tms marked (@tms); anywhere
+# else Ctrl-q reaches the program and a status click selects the window.
+setup = [
+  "tmux set -t ={session}: @tms 1",
+  "tmux set -t ={session}: mouse on",
+  "tmux set -t ={session}: status-right-length 60",
+  "tmux set -t ={session}: status-right '#[range=user|tms-back,reverse] ⏎ back to tms: Ctrl-q or click #[norange default] '",
+  "tmux bind -n C-q if -F '#{@tms}' 'if -F \"#{client_last_session}\" \"switch-client -l\" detach-client' 'send-keys C-q'",
+  "tmux bind -n MouseDown1Status if -F '#{==:#{mouse_status_range},tms-back}' 'if -F \"#{client_last_session}\" \"switch-client -l\" detach-client' 'switch-client -t ='",
+]
 
 # The three presets below were written from each project's documentation and
 # have not been run against the real tool. If one misbehaves, correct the
@@ -149,6 +161,9 @@ bin = "claude"
 models = ["sonnet", "opus", "haiku", "fable"]
 start = "claude [--model {model}] --session-id {conversation} --name {session} {prompt}"
 resume = "claude --resume {conversation} {prompt}"
+# Opens a past conversation as it is, with no new prompt (`tms reopen`).
+# Claude only appends to the transcript; earlier lines are never rewritten.
+reopen = "claude --resume {conversation}"
 # Reads token usage from Claude Code's own transcripts.
 # One-shot answer on stdout, used to rewrite task details.
 print = "claude -p [--model {model}] {prompt}"

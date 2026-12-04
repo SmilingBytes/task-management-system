@@ -68,6 +68,10 @@ pub struct HostConfig {
     /// Adds a pane running {command} to the view session {session}.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split_add: Option<String>,
+    /// Commands run after tms opens a terminal session, each as written
+    /// except {session}; the tmux preset adds the "back to tms" key and button.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup: Vec<String>,
     /// Types {text} into the running session {session} and presses Enter;
     /// how review feedback reaches an agent whose terminal is still open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,6 +94,10 @@ pub struct RunnerConfig {
     pub start: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
+    /// Opens a past {conversation} as it is, with no new prompt; what
+    /// `tms reopen` runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopen: Option<String>,
     /// Models offered in the start dialog. Any other id can still be typed.
     #[serde(default)]
     pub models: Vec<String>,

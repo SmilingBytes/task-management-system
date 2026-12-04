@@ -80,9 +80,10 @@ actions! {
     Archive => ("archive", "Task", ["d d"], "Archive the task"),
 
     StartAgents => ("start-agents", "Agents", ["s"], "Start agents on the task"),
-    Resume => ("resume", "Agents", ["R"], "Resume stopped or stale agents"),
+    Resume => ("resume", "Agents", ["R"], "Resume conversation: stopped agents resume the task, finished ones continue their conversation"),
     Attach => ("attach", "Agents", ["A"], "Attach to the agent's terminal (marked agents side by side)"),
-    StopAgent => ("stop-agent", "Agents", ["X"], "Stop the selected agent"),
+    StopAgent => ("stop-agent", "Agents", ["X"], "Stop agent: one, or all running, working and stale ones"),
+    WatchAgent => ("watch", "Agents", ["W"], "Watch an agent's conversation read-only: no tokens, nothing changes"),
     FollowLog => ("follow-log", "Agents", ["F"], "Follow the execution log"),
 
     Approve => ("approve", "Review", ["a"], "Approve (and optionally merge)"),

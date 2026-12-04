@@ -877,8 +877,10 @@ fn start_dialog_launches_agents_in_the_chosen_host() {
     assert!(matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("=tms-view")), "{attach:?}");
 
     press(&mut ui, "X");
-    assert!(screen(&ui).contains("Stop which agent?"));
+    assert!(screen(&ui).contains("Stop which agent?") && screen(&ui).contains("All 2"));
     press(&mut ui, "enter");
+    assert!(screen(&ui).contains("Stop all 2 agents?"));
+    press(&mut ui, "esc X j enter");
     assert!(screen(&ui).contains("Stop dev@feat/t-1-coupon-codes-be?"));
     press(&mut ui, "y");
     assert_eq!(toast(&ui), "Stopped dev@feat/t-1-coupon-codes-be");
@@ -904,17 +906,16 @@ fn start_dialog_launches_agents_in_the_chosen_host() {
     press(&mut ui, "R enter enter");
     assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-fe");
     press(&mut ui, "R");
-    assert_eq!(toast(&ui), "T-1 has no stopped or stale agent to resume");
+    assert_eq!(toast(&ui), "T-1 has no agent to resume");
     // Stopping the selected agent from the agents view.
     press(&mut ui, "4 X y");
     assert!(toast(&ui).starts_with("Stopped dev@"));
-    let attach = press(&mut ui, "G A");
-    assert_eq!(attach, None);
-    assert!(
-        matches!(&ui.dialog, Some(Dialog::Text(t)) if t.lines.join(" ").contains("is not running")),
-        "{:?}",
-        ui.dialog
-    );
+    // A stopped agent's terminal is gone: A offers to watch it read-only or resume its conversation.
+    assert_eq!(press(&mut ui, "G A"), None);
+    assert!(screen(&ui).contains("Watch conversation") && screen(&ui).contains("Resume conversation"));
+    let attach = press(&mut ui, "j enter");
+    assert!(matches!(&attach, Some(Effect::Attach(c)) if c.contains("tmux attach-session")), "{attach:?}");
+    assert!(fx.shell.lines().iter().any(|l| l.contains("new-session") && l.contains("claude --resume")));
     press(&mut ui, "esc");
 }
 
@@ -2143,4 +2144,49 @@ fn agents_view_sorts_both_ways_and_keeps_groups_first() {
     press(&mut ui, "S g g j j j j j j j j j j j j j j enter");
     assert_eq!((ui.agent_sort, ui.agent_sort_desc), (AgentSort::Name, false));
     assert_eq!(names(&ui), vec![be, fe, other]);
+}
+
+#[test]
+fn past_agents_can_be_viewed_read_only_or_resumed_in_their_conversation() {
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let ctx = fx.app.ctx();
+    let spec = crate::domain::AgentSpec::parse("dev:be").unwrap();
+    let request = crate::services::launch::StartRequest { task: t.id, agents: vec![spec], ..Default::default() };
+    let dev = fx.app.launcher(&ctx).start(ME, request).unwrap().remove(0).session.name;
+    let s = fx.app.store.session(&dev).unwrap();
+    let conv = s.conversation.clone().unwrap();
+    let dir = fx.data.path().join(".claude/projects/-srv-shop");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{conv}.jsonl"));
+    std::fs::write(&file, r#"{"type":"user","message":{"content":"Add coupons"}}"#).unwrap();
+    // It submits and its terminal ends, as after a reboot; the task is done.
+    let mut done = s.clone();
+    done.state = crate::domain::SessionState::Submitted;
+    fx.app.store.update_session(&done).unwrap();
+    fx.shell.end_all();
+    let mut task = fx.app.store.task(t.id).unwrap();
+    task.stage = Stage::Done;
+    fx.app.store.update_task(&task).unwrap();
+
+    let mut ui = fx.ui();
+    press(&mut ui, "4");
+    // View: read-only, nothing started.
+    let runs = fx.shell.lines().len();
+    assert_eq!(press(&mut ui, "W"), None);
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Text(v)) if v.lines.join(" ").contains("Add coupons")),
+        "{:?}",
+        ui.dialog
+    );
+    assert_eq!(fx.shell.lines().len(), runs);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"type":"user","message":{"content":"Add coupons"}}"#);
+
+    // Resume: a done task's agent continues in its own conversation, unclaimed.
+    press(&mut ui, "esc");
+    let open = press(&mut ui, "R");
+    assert!(matches!(&open, Some(Effect::Attach(c)) if c.contains(&format!("={dev}"))), "{open:?}");
+    assert!(fx.shell.lines().iter().any(|l| l.contains("new-session") && l.contains(&format!("--resume {conv}"))));
+    assert_eq!(fx.app.store.session(&dev).unwrap().state, crate::domain::SessionState::Submitted);
 }

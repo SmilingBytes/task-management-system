@@ -6,7 +6,7 @@ use std::path::Path;
 use super::Ctx;
 use crate::config::Config;
 use crate::domain::{Price, SessionState, TaskId, TokenCounts, UsageSummary};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::infra::transcript;
 
 /// Pulls usage from the runners' own records into the database for every
@@ -24,6 +24,26 @@ pub fn collect(ctx: &Ctx, cfg: &Config, home: Option<&str>, id: TaskId) -> Resul
         read += import_transcript(ctx, &root, id, &session.name, conversation)?;
     }
     Ok(read)
+}
+
+/// An agent's conversation as readable lines, read straight from the
+/// runner's transcript: nothing is started, written or created.
+pub fn watch(ctx: &Ctx, cfg: &Config, home: Option<&str>, name: &str) -> Result<Vec<String>> {
+    let session = ctx.store.session(name)?;
+    let conversation = session
+        .conversation
+        .as_deref()
+        .ok_or_else(|| Error::NotAllowed(format!("'{name}' has no saved conversation to watch")))?;
+    let rc = session.runner.as_deref().and_then(|r| cfg.runners.get(r));
+    let Some(rc) = rc.filter(|rc| rc.usage.as_deref() == Some("claude-transcript")) else {
+        return Err(Error::NotAllowed(format!("tms cannot read the transcripts of '{name}'s runner")));
+    };
+    let root = transcript::expand_home(rc.transcripts.as_deref().unwrap_or("~/.claude/projects"), home);
+    let lines = transcript::conversation(&root, conversation)?;
+    if lines.is_empty() {
+        return Err(Error::NotFound(format!("no transcript of '{name}' under {}", root.display())));
+    }
+    Ok(lines)
 }
 
 fn import_transcript(ctx: &Ctx, root: &Path, id: TaskId, session: &str, conversation: &str) -> Result<usize> {

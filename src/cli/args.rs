@@ -51,6 +51,14 @@ pub enum Command {
         #[arg(long, conflicts_with = "sessions")]
         task: Option<String>,
     },
+    /// Open any past agent in its own conversation to prompt it, whatever its
+    /// state or its task's stage, or watch it read-only (`tms agents` lists them all)
+    Reopen {
+        session: String,
+        /// Print its conversation read-only instead: nothing is started or created
+        #[arg(long)]
+        watch: bool,
+    },
     /// Stop a running agent (it stays resumable)
     Stop {
         session: String,

@@ -188,6 +188,11 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
             };
             return Ok(Outcome::Exec(app.launcher(&ctx).attach_split(&names)?));
         }
+        Command::Reopen { session, watch: true } => {
+            let lines = usage::watch(&ctx, &app.cfg, app.home.as_deref(), &session)?;
+            p.emit(&lines, |l| l.join("\n"))?;
+        }
+        Command::Reopen { session, watch: false } => return Ok(Outcome::Exec(app.launcher(&ctx).reopen(&session)?)),
         Command::Stop { session, message } => {
             let t = app.launcher(&ctx).stop(&me, &session, &message)?;
             p.emit(&t, |t| format!("Stopped {session}. {} is in {}.", t.key(), t.stage.label()))?;

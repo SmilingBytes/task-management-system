@@ -160,7 +160,7 @@ Run `tms` to open the board.
 | `enter`, `esc` | Open, back |
 | `n`, `e`, `d d` | New, edit, archive |
 | `>`, `<`, `b` | Next stage, previous stage, block |
-| `s`, `R`, `A`, `X` | Start, resume, attach to, stop agents |
+| `s`, `R`, `W`, `X`, `A` | Start agent, resume conversation, watch conversation (read-only), stop agent (one or all), attach |
 | `a`, `r`, `D` | Approve, request changes, diff |
 | `/`, `p`, `:`, `?` | Search, project, commands, help |
 | `space`, `f`, `S` | Agents view: mark, filter, sort and group |
@@ -211,11 +211,26 @@ Add `--json` to any command that reports data, and run `tms <command> --help` fo
 - **Extra prompt per agent:** the start dialog has an **EXTRA PROMPT** column, and resuming (`R`) asks for one per agent. It is added after the agent's prompt and may use the placeholders below.
 - An agent silent for 15 minutes is marked stale and can be resumed or taken over.
 
+**Back to TMS from an agent:** press `Ctrl-q`, or click **⏎ back to tms** at the right of the agent's tmux status bar. It returns to the tmux session TMS runs in, or detaches when TMS is not inside tmux. `Ctrl-b d` still works. The key and button come from the tmux host's `setup` commands; they act only in sessions TMS opened, so elsewhere `Ctrl-q` reaches the program as usual.
+
 **Watching several agents at once:**
 
 - **Agents view:** mark them with `space`, then press `A`.
 - **From a task:** pick **All side by side** when attaching.
 - **CLI:** `tms attach <session>...` or `tms attach --task T-1`.
+
+**Reopening a past agent** (any state, any stage, after a reboot too):
+
+- **List:** `tms agents` lists every agent ever started, including those whose terminal is gone.
+- **Watch conversation (read-only):** `tms reopen <session> --watch` prints its conversation straight from the stored transcript. Nothing is started, written or created, and no tokens are used.
+- **Resume conversation:** `tms reopen <session>` opens the agent in its own conversation (`claude --resume {conversation}`) in a new terminal, so you can prompt it. What you type is added to that conversation. The agent is not claimed and the task does not move; use `tms resume` to put it back to work on the task.
+- **Missing folder:** if the agent's folder was removed, resuming is refused and only watch is offered. tms never recreates the folder.
+- **TUI** (board, task details and Agents view):
+  - `s` **Start agent**: new agents on the task.
+  - `R` **Resume conversation**: stopped or stale agents go back to work on the task with a prompt; finished agents (submitted, or the task is Done) continue in their own conversation. Either way it writes to their transcript.
+  - `W` **Watch conversation**: read-only, from the stored transcript. No tokens, nothing created or changed.
+  - `X` **Stop agent**: one, or all running, working and stale ones.
+  - `A` on an agent whose terminal is gone asks **Watch conversation** or **Resume conversation**.
 
 ### Worktrees
 

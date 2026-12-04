@@ -483,10 +483,12 @@ impl Painter<'_, '_> {
                 _ => Vec::new(),
             };
             list.extend(one(&[
-                (StartAgents, "add agent"),
+                (StartAgents, "start agent"),
+                (Resume, "resume conversation"),
+                (StopAgent, "stop agent"),
+                (WatchAgent, "watch conversation"),
                 (Attach, "attach"),
                 (Terminal, "terminal"),
-                (StopAgent, "stop"),
             ]));
             list.push((vec![Left, Right], "tabs"));
             list.extend(one(&[(Help, "help")]));
@@ -500,8 +502,10 @@ impl Painter<'_, '_> {
         list.extend(one(match self.ui.view {
             View::Board | View::List => &[
                 (Open, "open"),
-                (StartAgents, "start agents"),
-                (Resume, "resume"),
+                (StartAgents, "start agent"),
+                (Resume, "resume conversation"),
+                (StopAgent, "stop agent"),
+                (WatchAgent, "watch conversation"),
                 (Attach, "attach"),
                 (New, "new"),
                 (StageNext, "advance"),
@@ -517,11 +521,15 @@ impl Painter<'_, '_> {
             ],
             View::Agents => &[
                 (Attach, "attach"),
+                (WatchAgent, "watch conversation"),
+                (Resume, "resume conversation"),
+                (StopAgent, "stop agent"),
+                (StartAgents, "start agent"),
                 (ToggleCriterion, "mark"),
                 (Search, "search"),
                 (Filter, "filter"),
                 (Sort, "sort"),
-                (StopAgent, "stop"),
+                (StopAgent, "stop agent"),
                 (Open, "open task"),
                 (Help, "help"),
             ],

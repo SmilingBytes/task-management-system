@@ -191,6 +191,8 @@ pub enum PickPurpose {
     Icons,
     AgentFilter,
     AgentGroup,
+    /// A past agent whose terminal is gone: `watch:<name>` or `resume:<name>`.
+    Reopen,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +237,7 @@ pub enum ConfirmPurpose {
     Approve(TaskId),
     Archive(TaskId),
     Stop(String),
+    StopAll(Vec<String>),
     ArchiveProject(String),
 }
 
@@ -1367,10 +1370,37 @@ impl<'a> Ui<'a> {
             Resume => {
                 if let Some(t) = self.selected_task() {
                     let app = self.app;
-                    let open = review::open_dispatch(&app.ctx(), t.id).ok().flatten();
-                    match app.launcher(&app.ctx()).resumable(t.id) {
-                        Ok(list) if list.is_empty() && open.is_none() => {
-                            self.say(format!("{} has no stopped or stale agent to resume", t.key()))
+                    // A task that cannot be claimed (e.g. Done) has nothing to resume work on.
+                    let claimable = t.check_claimable().is_ok();
+                    let open = if claimable { review::open_dispatch(&app.ctx(), t.id).ok().flatten() } else { None };
+                    let resumable = if claimable { app.launcher(&app.ctx()).resumable(t.id) } else { Ok(Vec::new()) };
+                    // The rest (submitted, or on a closed task) continue in their own conversation, unclaimed.
+                    let past: Vec<String> = match &resumable {
+                        Ok(list) => self
+                            .sessions_of(t.id)
+                            .into_iter()
+                            .filter(|s| s.host.is_some() && s.conversation.is_some() && !s.state.holds_claim())
+                            .filter(|s| !list.iter().any(|r| r.name == s.name))
+                            .map(|s| s.name.clone())
+                            .collect(),
+                        Err(_) => Vec::new(),
+                    };
+                    if self.in_agents() {
+                        let name = self.agent_rows().get(self.agent_row).map(|s| s.name.clone())?;
+                        return match &resumable {
+                            Ok(list) if list.iter().any(|s| s.name == name) => {
+                                self.picked(PickPurpose::Resume(t.id), &name)
+                            }
+                            _ if past.contains(&name) => self.reopen(&name),
+                            _ => {
+                                self.say(format!("{name} is running; attach to it instead"));
+                                None
+                            }
+                        };
+                    }
+                    match resumable {
+                        Ok(list) if list.is_empty() && open.is_none() && past.is_empty() => {
+                            self.say(format!("{} has no agent to resume", t.key()))
                         }
                         Ok(list) => {
                             let mut items = Vec::new();
@@ -1386,6 +1416,9 @@ impl<'a> Ui<'a> {
                                 list.iter()
                                     .map(|s| PickItem::new(&s.name, s.note.clone().unwrap_or_default(), &s.name)),
                             );
+                            items.extend(past.iter().map(|n| {
+                                PickItem::new(n, "continue its conversation (not claimed)", format!("reopen:{n}"))
+                            }));
                             self.pick(
                                 &format!("Resume agents of {}", t.key()),
                                 PickPurpose::Resume(t.id),
@@ -1410,6 +1443,31 @@ impl<'a> Ui<'a> {
             }
             Attach => return self.session_action(PickPurpose::Attach, "Attach to"),
             StopAgent => return self.session_action(PickPurpose::Stop, "Stop"),
+            WatchAgent => {
+                let names: Vec<String> = if self.in_agents() {
+                    self.agent_rows().get(self.agent_row).map(|s| vec![s.name.clone()]).unwrap_or_default()
+                } else {
+                    let id = self.selected_task_id()?;
+                    self.sessions_of(id).iter().filter(|s| s.conversation.is_some()).map(|s| s.name.clone()).collect()
+                };
+                match names.as_slice() {
+                    [] => self.say("No agent conversation to watch"),
+                    [one] => {
+                        let one = one.clone();
+                        self.watch(&one);
+                    }
+                    many => {
+                        let items = many.iter().map(|n| PickItem::new(n, "", format!("watch:{n}"))).collect();
+                        self.pick(
+                            "Watch which agent's conversation? (read-only)",
+                            PickPurpose::Reopen,
+                            items,
+                            0,
+                            false,
+                        );
+                    }
+                }
+            }
             FollowLog => {
                 if let Some(id) = self.selected_task_id() {
                     self.detail = Some(Detail { task: id, tab: Tab::Logs, scroll: 0, criterion: 0, follow: true });
@@ -1988,7 +2046,6 @@ impl<'a> Ui<'a> {
     /// Attach or stop: acts on the selected agent, or asks which one.
     fn session_action(&mut self, purpose: PickPurpose, verb: &str) -> Option<Effect> {
         let ctx = self.app.ctx();
-        let now = ctx.now();
         let candidates: Vec<String> = if self.view == View::Agents && self.detail.is_none() {
             self.agent_rows().get(self.agent_row).map(|s| vec![s.name.clone()]).unwrap_or_default()
         } else if purpose == PickPurpose::Attach {
@@ -2003,7 +2060,8 @@ impl<'a> Ui<'a> {
             }
         } else {
             let id = self.selected_task()?.id;
-            self.sessions_of(id).iter().filter(|s| s.is_live(now, ctx.lease)).map(|s| s.name.clone()).collect()
+            // Running, working or stale: whatever still holds the task.
+            self.sessions_of(id).iter().filter(|s| s.state.holds_claim()).map(|s| s.name.clone()).collect()
         };
         match candidates.as_slice() {
             [] => {
@@ -2015,6 +2073,8 @@ impl<'a> Ui<'a> {
                 let mut items: Vec<PickItem> = many.iter().map(|n| PickItem::new(n, "", n)).collect();
                 if purpose == PickPurpose::Attach {
                     items.insert(0, PickItem::new(format!("All {} side by side", many.len()), "split", "*"));
+                } else {
+                    items.insert(0, PickItem::new(format!("All {}", many.len()), "", "*"));
                 }
                 self.pick(&format!("{verb} which agent?"), purpose, items, 0, false);
                 None
@@ -2062,11 +2122,53 @@ impl<'a> Ui<'a> {
         if *purpose == PickPurpose::Attach {
             match app.launcher(&app.ctx()).attach_command(name) {
                 Ok(command) => return Some(Effect::Attach(command)),
-                Err(e) => self.fail(e),
+                Err(e) => match app.store.session(name) {
+                    // A past agent whose terminal is gone: watch it, or resume its conversation.
+                    Ok(s) if s.host.is_some() && s.conversation.is_some() => {
+                        let mut items = vec![PickItem::new("Watch conversation", "no tokens", format!("watch:{name}"))];
+                        if s.workdir.as_deref().is_none_or(|d| Path::new(d).is_dir()) {
+                            items.push(PickItem::new("Resume conversation", "prompt it", format!("resume:{name}")));
+                        } else {
+                            items[0].detail = "its folder is gone".to_string();
+                        }
+                        self.pick(&format!("Open {}", short_name(name)), PickPurpose::Reopen, items, 0, false);
+                    }
+                    _ => self.fail(e),
+                },
             }
+        } else if name == "*" {
+            let id = self.selected_task_id()?;
+            let names: Vec<String> =
+                self.sessions_of(id).iter().filter(|s| s.state.holds_claim()).map(|s| s.name.clone()).collect();
+            let lines = vec!["Their sessions end; the work so far stays and they can be resumed.".to_string()];
+            self.confirm(&format!("Stop all {} agents?", names.len()), lines, ConfirmPurpose::StopAll(names));
         } else {
             let lines = vec!["Its session ends; the work so far stays and it can be resumed.".to_string()];
             self.confirm(&format!("Stop {name}?"), lines, ConfirmPurpose::Stop(name.to_string()));
+        }
+        None
+    }
+
+    /// An agent's conversation, read-only from its stored transcript.
+    fn watch(&mut self, name: &str) {
+        let app = self.app;
+        match usage::watch(&app.ctx(), &app.cfg, app.home.as_deref(), name) {
+            Ok(lines) => {
+                let title = format!("{name} · read-only");
+                // Opens at the end: the latest turns are what one looks for.
+                let scroll = lines.len().saturating_sub(1);
+                self.dialog = Some(Dialog::Text(TextView { title, lines, scroll, diff: false }));
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    /// Continues a past agent in its own conversation (it writes to the transcript).
+    fn reopen(&mut self, name: &str) -> Option<Effect> {
+        let app = self.app;
+        match app.launcher(&app.ctx()).reopen(name) {
+            Ok(command) => return Some(Effect::Attach(command)),
+            Err(e) => self.fail(e),
         }
         None
     }
@@ -2506,6 +2608,7 @@ impl<'a> Ui<'a> {
                     return self.act(action);
                 }
             }
+            PickPurpose::Resume(_) if value.starts_with("reopen:") => return self.reopen(&value["reopen:".len()..]),
             PickPurpose::Resume(_) if value.starts_with("feedback:") => {
                 let d = value["feedback:".len()..].parse().unwrap_or_default();
                 let r = app.launcher(&app.ctx()).dispatch(&self.me, d);
@@ -2529,6 +2632,11 @@ impl<'a> Ui<'a> {
                 self.form(FormPurpose::Resume(id, names), form);
             }
             PickPurpose::Attach | PickPurpose::Stop => return self.session_chosen(&purpose, value),
+            PickPurpose::Reopen => match value.split_once(':') {
+                Some(("watch", name)) => self.watch(name),
+                Some((_, name)) => return self.reopen(name),
+                None => {}
+            },
             PickPurpose::Terminal(id) => {
                 if let Ok(stack) = value.parse() {
                     return self.terminal(id, stack);
@@ -2603,6 +2711,11 @@ impl<'a> Ui<'a> {
             ConfirmPurpose::Stop(name) => {
                 let r = app.launcher(&ctx).stop(&self.me, &name, "stopped from the TUI");
                 self.change(r, |_| format!("Stopped {name}"));
+            }
+            ConfirmPurpose::StopAll(names) => {
+                let r: Result<Vec<_>> =
+                    names.iter().map(|n| app.launcher(&ctx).stop(&self.me, n, "stopped from the TUI")).collect();
+                self.change(r, |l| format!("Stopped {} agents", l.len()));
             }
             ConfirmPurpose::ArchiveProject(name) => {
                 let r =

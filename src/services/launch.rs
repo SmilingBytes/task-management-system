@@ -124,6 +124,15 @@ impl<'a> Launcher<'a> {
         BTreeMap::from([("session", self.host_session(host, name))])
     }
 
+    /// Runs the host's `setup` commands for a session it just opened. They
+    /// only add conveniences, so a failing one does not stop the agent.
+    fn setup(&self, host: &HostConfig, name: &str) {
+        let session = shell_quote(&self.host_session(host, name));
+        for cmd in &host.setup {
+            let _ = self.shell.run(&cmd.replace("{session}", &session), None, &BTreeMap::new());
+        }
+    }
+
     /// Whether the host still has the session. `None` when the host cannot say.
     fn alive(&self, host: &HostConfig, name: &str) -> Result<Option<bool>> {
         let Some(template) = &host.alive else { return Ok(None) };
@@ -207,6 +216,7 @@ impl<'a> Launcher<'a> {
                 session.name, out.code
             ))));
         }
+        self.setup(host, &session.name);
         Ok(Launched {
             session: session.clone(),
             attach: render(&host.attach, &self.host_vars(host, &session.name))?,
@@ -614,6 +624,7 @@ impl<'a> Launcher<'a> {
                 ))));
             }
         }
+        self.setup(host, VIEW);
         render(&host.attach, &self.host_vars(host, VIEW))
     }
 
@@ -652,6 +663,60 @@ impl<'a> Launcher<'a> {
                 session.task_id
             )));
         }
+        // Agents started before `setup` existed get the "back to tms" key too.
+        self.setup(host, name);
+        render(&host.attach, &self.host_vars(host, name))
+    }
+
+    /// Opens any past agent's conversation, whatever its state or its task's
+    /// stage, and returns the command that attaches to it. A running terminal
+    /// is attached as is; otherwise the runner's `reopen` command starts in a
+    /// new terminal under the agent's name. The task and the session record
+    /// stay as they are; the agent is not claimed or given a prompt.
+    pub fn reopen(&self, name: &str) -> Result<String> {
+        let session = self.ctx.store.session(name)?;
+        if session.host.is_none() {
+            return Err(Error::NotAllowed(format!(
+                "'{name}' was not started by tms, so there is no terminal or conversation to open"
+            )));
+        }
+        let task = self.ctx.store.task(session.task_id)?;
+        let (host_name, runner_name) = self.host_runner_of(&task, &session);
+        let host = self.require_host(&host_name)?;
+        if self.alive(host, name)? == Some(true) {
+            self.setup(host, name);
+            return render(&host.attach, &self.host_vars(host, name));
+        }
+        let runner = self.require_runner(&runner_name)?;
+        let Some(template) = &runner.reopen else {
+            return Err(Error::NotAllowed(format!(
+                "runner '{runner_name}' has no `reopen` command, so tms cannot open a past conversation"
+            )));
+        };
+        let Some(conversation) = &session.conversation else {
+            return Err(Error::NotAllowed(format!("'{name}' has no saved conversation to reopen")));
+        };
+        let dir = session.workdir.clone().unwrap_or_else(|| ".".to_string());
+        // The runner finds a conversation by the folder it ran in; tms does not recreate a removed one.
+        if !Path::new(&dir).is_dir() {
+            return Err(Error::NotAllowed(format!(
+                "'{name}' ran in {dir}, which is gone, so its conversation cannot be resumed; watch it read-only with `tms reopen '{name}' --watch`"
+            )));
+        }
+        let command = render(template, &BTreeMap::from([("conversation", conversation.clone())]))?;
+        let mut vars = self.host_vars(host, name);
+        vars.insert("dir", dir);
+        vars.insert("command", command);
+        let line = render(&host.start, &vars)?;
+        let out = self.shell.run(&line, None, &BTreeMap::new())?;
+        if !out.ok() {
+            let why = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+            return Err(Error::Io(std::io::Error::other(format!(
+                "the session host refused to reopen '{name}' (exit {}): {why}\n  command: {line}",
+                out.code
+            ))));
+        }
+        self.setup(host, name);
         render(&host.attach, &self.host_vars(host, name))
     }
 
@@ -1256,6 +1321,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn reopen_opens_any_past_agent_in_its_own_conversation() {
+        let f = fixture(&["tmux", "claude"]);
+        let t = f.task(Stack::Backend);
+        let name = f.start(t.id, &["dev:be"]).unwrap()[0].session.name.clone();
+        agents::stop(&f.w.ctx(), ME, &name, "done").unwrap();
+        let before = f.w.store.session(&name).unwrap();
+        let conv = before.conversation.clone().unwrap();
+        let attach = f.with(|l| l.attach_command(&name)).unwrap();
+
+        // Still running: reopen just attaches.
+        let starts = |f: &Fixture| f.shell.lines().iter().filter(|l| l.contains("new-session")).count();
+        assert_eq!(f.with(|l| l.reopen(&name)).unwrap(), attach);
+        assert_eq!(starts(&f), 1);
+
+        // After a restart it opens in a new terminal.
+        f.shell.end_all();
+        assert_eq!(f.with(|l| l.reopen(&name)).unwrap(), attach);
+        let line = f.shell.lines().into_iter().rfind(|l| l.contains("new-session")).unwrap();
+        assert!(line.ends_with(&format!("claude --resume {conv}'")), "{line}");
+        // The new terminal gets the "back to tms" key and button.
+        assert!(f.shell.lines().iter().any(|l| l == &format!("tmux set -t ={name}: @tms 1")));
+        assert_eq!(f.w.store.session(&name).unwrap(), before, "the session record is untouched");
+
+        // With its work tree gone it is refused and nothing is created: watch it instead.
+        f.shell.end_all();
+        let dir = before.workdir.clone().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let gone = f.with(|l| l.reopen(&name)).unwrap_err();
+        assert!(gone.to_string().contains("--watch"), "{gone}");
+        assert!(!Path::new(&dir).exists());
+        assert_eq!(starts(&f), 2);
+
+        // A runner with no way to open a past conversation is refused.
+        let mut f = f;
+        f.shell.end_all();
+        f.cfg.runners.get_mut("claude").unwrap().reopen = None;
+        assert_eq!(f.with(|l| l.reopen(&name)).unwrap_err().exit_code(), 4);
+        assert_eq!(f.with(|l| l.reopen("ghost")).unwrap_err().exit_code(), 3);
+    }
+
+    #[test]
     fn resume_reuses_the_name_host_and_conversation() {
         let f = fixture(&["tmux", "claude"]);
         let t = f.task(Stack::FullStack);
@@ -1370,7 +1476,7 @@ pub(crate) mod tests {
 
         // Resume an idle agent whose terminal is still open: the terminal ends and its own
         // conversation resumes with the feedback as the prompt. Nothing is typed into a terminal.
-        assert!(!lines.iter().any(|l| l.contains("send-keys")), "{lines:#?}");
+        assert!(!lines.iter().any(|l| l.contains("send-keys -t")), "{lines:#?}");
         assert_resumed_with_feedback(&lines, be);
         let be_now = f.w.store.session(&be.name).unwrap();
         assert_eq!((be_now.state, &be_now.conversation), (SessionState::Starting, &be.conversation));
@@ -1429,7 +1535,7 @@ pub(crate) mod tests {
         assert_eq!(d.targets[0].outcome.as_deref(), Some(format!("resumed {}", be.name).as_str()));
         let lines = f.shell.lines()[before..].to_vec();
         assert_resumed_with_feedback(&lines, &be);
-        assert!(!lines.iter().any(|l| l.contains("send-keys")), "{lines:#?}");
+        assert!(!lines.iter().any(|l| l.contains("send-keys -t")), "{lines:#?}");
         assert_eq!(f.w.store.task(t.id).unwrap().stage, Stage::InProgress);
         assert_eq!(f.w.store.session(&be.name).unwrap().state, SessionState::Starting);
         assert_eq!(review::open_dispatch(&f.w.ctx(), t.id).unwrap(), None);

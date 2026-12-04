@@ -115,6 +115,69 @@ pub fn read(root: &Path, conversation: &str) -> Result<Vec<UsageRecord>> {
     Ok(by_id.into_values().collect())
 }
 
+/// One conversation as readable lines, read-only: what each side said and
+/// the tools the agent called. Thinking, tool output and bookkeeping lines
+/// are left out. Unindented lines head each turn (`You`, `Agent`).
+pub fn conversation(root: &Path, conversation: &str) -> Result<Vec<String>> {
+    let name = format!("{conversation}.jsonl");
+    let Some(file) = find_files(root, conversation).into_iter().find(|f| f.file_name().is_some_and(|n| *n == *name))
+    else {
+        return Ok(Vec::new());
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut last = "";
+    for v in
+        String::from_utf8_lossy(&std::fs::read(&file)?).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok())
+    {
+        let who = match v.get("type").and_then(Value::as_str) {
+            Some("user") if v.get("isMeta").and_then(Value::as_bool) != Some(true) => "You",
+            Some("assistant") => "Agent",
+            _ => continue,
+        };
+        let content = v.pointer("/message/content");
+        let blocks: Vec<&Value> = match content {
+            Some(Value::Array(a)) => a.iter().collect(),
+            Some(c @ Value::String(_)) => vec![c],
+            _ => continue,
+        };
+        let mut said: Vec<String> = Vec::new();
+        for b in blocks {
+            match (b.as_str(), b.get("type").and_then(Value::as_str)) {
+                (Some(text), _) => said.extend(text.lines().map(|l| format!("  {l}"))),
+                (None, Some("text")) => said.extend(
+                    b.get("text").and_then(Value::as_str).unwrap_or_default().lines().map(|l| format!("  {l}")),
+                ),
+                (None, Some("tool_use")) => {
+                    said.push(format!("  › {} {}", b["name"].as_str().unwrap_or("tool"), tool_input(&b["input"])))
+                }
+                _ => {}
+            }
+        }
+        if said.is_empty() {
+            continue;
+        }
+        if who != last {
+            if !out.is_empty() {
+                out.push(String::new());
+            }
+            out.push(who.to_string());
+            last = who;
+        }
+        out.extend(said);
+    }
+    Ok(out)
+}
+
+/// The telling part of a tool call's input, on one line.
+fn tool_input(input: &Value) -> String {
+    let main = ["command", "file_path", "pattern", "url", "description"].iter().find_map(|k| input.get(*k)?.as_str());
+    let text = main.map_or_else(|| input.to_string(), str::to_string).replace('\n', " ");
+    match text.char_indices().nth(120) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -216,5 +279,43 @@ pub(crate) mod tests {
         assert_eq!(expand_home("~", None), PathBuf::from("~"));
         assert_eq!(expand_home("/abs/path", Some("/home/me")), PathBuf::from("/abs/path"));
         assert_eq!(expand_home("~/x", None), PathBuf::from("~/x"));
+    }
+
+    #[test]
+    fn renders_a_conversation_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("-srv-shop");
+        std::fs::create_dir_all(project.join("c1")).unwrap();
+        let lines = [
+            r#"{"type":"user","message":{"content":"Fix the bug"}}"#,
+            r#"{"type":"user","isMeta":true,"message":{"content":"<hidden>"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hmm"},{"type":"text","text":"On it.\nReading."}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cargo test"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}"#,
+            r#"{"type":"cost-state","totalCostUSD":1}"#,
+            "not json",
+            r#"{"type":"user","message":{"content":[{"type":"text","text":"Thanks"}]}}"#,
+        ];
+        std::fs::write(project.join("c1.jsonl"), lines.join("\n")).unwrap();
+        std::fs::write(project.join("c1/sub.jsonl"), lines[0]).unwrap();
+        let before = std::fs::read(project.join("c1.jsonl")).unwrap();
+        assert_eq!(
+            conversation(dir.path(), "c1").unwrap(),
+            vec![
+                "You",
+                "  Fix the bug",
+                "",
+                "Agent",
+                "  On it.",
+                "  Reading.",
+                "  › Bash cargo test",
+                "",
+                "You",
+                "  Thanks"
+            ]
+        );
+        assert_eq!(std::fs::read(project.join("c1.jsonl")).unwrap(), before);
+        assert!(conversation(dir.path(), "missing").unwrap().is_empty());
+        assert!(tool_input(&serde_json::json!({"x": "y".repeat(200)})).ends_with('…'));
     }
 }
