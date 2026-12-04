@@ -1,7 +1,7 @@
-//! Starting, resuming, attaching to and stopping agents in a session host.
+//! Starting, resuming, attaching to and stopping agents in tmux.
 //!
-//! tms does not bundle a terminal multiplexer or an agent. Both are command
-//! templates in the configuration; this module fills them in and runs them.
+//! Agents run in tmux sessions; the agent program is a command template in
+//! the configuration. This module fills the templates in and runs them.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -14,15 +14,46 @@ use serde::Serialize;
 const STARTING_GRACE_SECS: i64 = 30;
 use super::agents::{self, ClaimRequest, LaunchInfo};
 use super::review::Checkout;
-use super::template::{fill_text, render, sanitize, shell_quote};
+use super::template::{fill_text, render, shell_quote};
 use super::{brief, review, Ctx};
-use crate::config::{Config, HostConfig, RunnerConfig};
+use crate::config::{Config, RunnerConfig};
 use crate::domain::{
     AgentSpec, AgentStack, Dispatch, DispatchStatus, FeedbackAction, FeedbackTarget, NoteKind, Project, Session,
     SessionState, Task, TaskId,
 };
 use crate::error::{Error, Result};
 use crate::ports::{Git, Shell};
+
+/// The tmux command lines tms runs. {session} is a tmux session name, {dir}
+/// the agent's work tree, {command} one shell word, {text} typed input.
+mod tmux {
+    pub const START: &str = "tmux new-session -d -s {session} -c {dir} {command}";
+    /// Inside tmux, switch the current client instead of nesting a second one.
+    pub const ATTACH: &str =
+        "if test -n \"$TMUX\"; then tmux switch-client -t ={session}; else tmux attach-session -t ={session}; fi";
+    pub const ALIVE: &str = "tmux has-session -t ={session}";
+    pub const STOP: &str = "tmux kill-session -t ={session}";
+    /// A view session whose first pane runs {command}; `SPLIT_ADD` adds the others.
+    pub const SPLIT_START: &str = "tmux new-session -d -s {session} -x 240 -y 60 {command}";
+    pub const SPLIT_ADD: &str =
+        "tmux split-window -h -t ={session}: {command} && tmux select-layout -t ={session}: even-horizontal";
+    pub const SEND: &str =
+        "tmux send-keys -t ={session}: -l {text} && sleep 0.3 && tmux send-keys -t ={session}: Enter";
+    /// Run after a session starts; {session} is filled in as one shell word.
+    /// Back to tms from an agent: Ctrl-q, or click the button in the status
+    /// bar. It switches back to the session tms runs in, or detaches when tms
+    /// is not inside tmux. The bindings act only in sessions tms marked
+    /// (@tms); anywhere else Ctrl-q reaches the program and a status click
+    /// selects the window.
+    pub const SETUP: &[&str] = &[
+        "tmux set -t ={session}: @tms 1",
+        "tmux set -t ={session}: mouse on",
+        "tmux set -t ={session}: status-right-length 60",
+        "tmux set -t ={session}: status-right '#[range=user|tms-back,reverse] ⏎ back to tms: Ctrl-q or click #[norange default] '",
+        r##"tmux bind -n C-q if -F '#{@tms}' 'if -F "#{client_last_session}" "switch-client -l" detach-client' 'send-keys C-q'"##,
+        r##"tmux bind -n MouseDown1Status if -F '#{==:#{mouse_status_range},tms-back}' 'if -F "#{client_last_session}" "switch-client -l" detach-client' 'switch-client -t ='"##,
+    ];
+}
 
 /// Everything the launcher needs besides the service context.
 pub struct Launcher<'a> {
@@ -42,8 +73,6 @@ pub struct Launcher<'a> {
 pub struct StartRequest {
     pub task: TaskId,
     pub agents: Vec<AgentSpec>,
-    /// Falls back to the task's saved host, then the configured default.
-    pub host: Option<String>,
     pub runner: Option<String>,
     /// Entry of `[prompts]` the agents start with; falls back to
     /// `agent.default_prompt`.
@@ -59,46 +88,16 @@ pub struct Launched {
     pub brief: String,
 }
 
-/// A configured session host and whether it can be used right now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct HostStatus {
-    pub name: String,
-    pub installed: bool,
-    pub untested: bool,
-}
-
 impl<'a> Launcher<'a> {
-    /// Every configured host, installed ones first.
-    pub fn hosts(&self) -> Vec<HostStatus> {
-        let mut all: Vec<HostStatus> = self
-            .cfg
-            .hosts
-            .iter()
-            .map(|(name, h)| HostStatus { name: name.clone(), installed: self.shell.has(&h.bin), untested: h.untested })
-            .collect();
-        all.sort_by_key(|h| (!h.installed, h.name.clone()));
-        all
-    }
-
-    /// Checks that the host is installed; explains what to do when it is not.
-    pub fn require_host(&self, name: &str) -> Result<&'a HostConfig> {
-        let host = self.cfg.host(name)?;
-        if self.shell.has(&host.bin) {
-            return Ok(host);
+    /// Checks that tmux is installed; explains what to do when it is not.
+    pub fn require_tmux(&self) -> Result<()> {
+        if self.shell.has("tmux") {
+            return Ok(());
         }
-        let installed: Vec<String> = self.hosts().into_iter().filter(|h| h.installed).map(|h| h.name).collect();
-        let mut msg =
-            format!("Session host '{name}' is not installed: the `{}` command was not found on your PATH.", host.bin);
-        if !host.install_hint.is_empty() {
-            msg.push_str(&format!("\n  To install it: {}", host.install_hint));
-        }
-        if installed.is_empty() {
-            msg.push_str("\n  No other configured session host is installed either.");
-        } else {
-            msg.push_str(&format!("\n  Or pick a host you already have: {}", installed.join(", ")));
-        }
-        msg.push_str("\n  Nothing was started.");
-        Err(Error::MissingTool(msg))
+        Err(Error::MissingTool(format!(
+            "tmux is not installed and could not be installed automatically.\n  To install it: {}\n  Nothing was started.",
+            crate::infra::shell::TMUX_INSTALL_HINT
+        )))
     }
 
     /// Checks that the agent runner is installed.
@@ -116,28 +115,28 @@ impl<'a> Launcher<'a> {
         Err(Error::MissingTool(msg))
     }
 
-    fn host_session(&self, host: &HostConfig, name: &str) -> String {
-        sanitize(name, &host.replace)
+    /// tmux takes neither `.` nor `:` in a session name.
+    fn tmux_vars(&self, name: &str) -> BTreeMap<&'static str, String> {
+        BTreeMap::from([("session", name.replace(['.', ':'], "_"))])
     }
 
-    fn host_vars(&self, host: &HostConfig, name: &str) -> BTreeMap<&'static str, String> {
-        BTreeMap::from([("session", self.host_session(host, name))])
+    /// Runs a tmux command line for the session `name`.
+    fn tmux(&self, template: &str, name: &str) -> Result<crate::ports::CmdOutput> {
+        self.shell.run(&render(template, &self.tmux_vars(name))?, None, &BTreeMap::new())
     }
 
-    /// Runs the host's `setup` commands for a session it just opened. They
-    /// only add conveniences, so a failing one does not stop the agent.
-    fn setup(&self, host: &HostConfig, name: &str) {
-        let session = shell_quote(&self.host_session(host, name));
-        for cmd in &host.setup {
+    /// Runs `tmux::SETUP` for a session tms just opened. The commands only
+    /// add conveniences, so a failing one does not stop the agent.
+    fn setup(&self, name: &str) {
+        let session = shell_quote(&self.tmux_vars(name)["session"]);
+        for cmd in tmux::SETUP {
             let _ = self.shell.run(&cmd.replace("{session}", &session), None, &BTreeMap::new());
         }
     }
 
-    /// Whether the host still has the session. `None` when the host cannot say.
-    fn alive(&self, host: &HostConfig, name: &str) -> Result<Option<bool>> {
-        let Some(template) = &host.alive else { return Ok(None) };
-        let line = render(template, &self.host_vars(host, name))?;
-        Ok(Some(self.shell.run(&line, None, &BTreeMap::new())?.ok()))
+    /// Whether tmux still has the session.
+    fn alive(&self, name: &str) -> Result<bool> {
+        Ok(self.tmux(tmux::ALIVE, name)?.ok())
     }
 
     fn write_brief(&self, task: &Task, session: &str) -> Result<String> {
@@ -148,12 +147,11 @@ impl<'a> Launcher<'a> {
         Ok(file.display().to_string())
     }
 
-    /// Runs the runner inside the host. `start_prompt` is the template a new
+    /// Runs the runner inside tmux. `start_prompt` is the template a new
     /// agent starts with; `None` resumes, with the runner's resume template
     /// when it has one.
     fn spawn(
         &self,
-        host: &HostConfig,
         runner: &RunnerConfig,
         task: &Task,
         session: &Session,
@@ -204,22 +202,22 @@ impl<'a> Launcher<'a> {
         let command = format!("env {} {}", env_prefix.join(" "), render(template, &vars)?);
 
         let dir = session.workdir.clone().unwrap_or_else(|| ".".to_string());
-        let mut host_vars = self.host_vars(host, &session.name);
-        host_vars.insert("dir", dir);
-        host_vars.insert("command", command);
-        let line = render(&host.start, &host_vars)?;
+        let mut vars = self.tmux_vars(&session.name);
+        vars.insert("dir", dir);
+        vars.insert("command", command);
+        let line = render(tmux::START, &vars)?;
         let out = self.shell.run(&line, None, &BTreeMap::new())?;
         if !out.ok() {
             let why = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
             return Err(Error::Io(std::io::Error::other(format!(
-                "the session host refused to start '{}' (exit {}): {why}\n  command: {line}",
+                "tmux refused to start '{}' (exit {}): {why}\n  command: {line}",
                 session.name, out.code
             ))));
         }
-        self.setup(host, &session.name);
+        self.setup(&session.name);
         Ok(Launched {
             session: session.clone(),
-            attach: render(&host.attach, &self.host_vars(host, &session.name))?,
+            attach: render(tmux::ATTACH, &self.tmux_vars(&session.name))?,
             brief: brief_file,
         })
     }
@@ -257,7 +255,7 @@ impl<'a> Launcher<'a> {
 
     /// Starts one agent per spec: gives the task branch a work tree in each
     /// repository, registers the session, writes the brief and launches the
-    /// runner inside the host with the chosen starting prompt.
+    /// runner inside tmux with the chosen starting prompt.
     pub fn start(&self, actor: &str, req: StartRequest) -> Result<Vec<Launched>> {
         let ctx = self.ctx;
         let task = ctx.store.task(req.task)?;
@@ -275,9 +273,8 @@ impl<'a> Launcher<'a> {
                 )));
             }
         }
-        let host_name = req.host.or(task.host.clone()).unwrap_or_else(|| self.cfg.agent.default_host.clone());
         let runner_name = req.runner.or(task.runner.clone()).unwrap_or_else(|| self.cfg.agent.default_runner.clone());
-        let host = self.require_host(&host_name)?;
+        self.require_tmux()?;
         let runner = self.require_runner(&runner_name)?;
         // Every agent's prompt is checked before anything starts.
         let run_prompt = req.prompt.as_deref().unwrap_or(&self.cfg.agent.default_prompt);
@@ -296,11 +293,10 @@ impl<'a> Launcher<'a> {
         // Remember the choice on the task so resume, attach and stop use it.
         ctx.store.tx(|s| {
             let mut t = s.task(task.id)?;
-            if t.host.as_deref() != Some(&host_name) || t.runner.as_deref() != Some(&runner_name) {
-                t.host = Some(host_name.clone());
+            if t.runner.as_deref() != Some(&runner_name) {
                 t.runner = Some(runner_name.clone());
                 s.update_task(&t)?;
-                ctx.audit(Some(t.id), actor, "task.host", format!("host {host_name}, runner {runner_name}"))?;
+                ctx.audit(Some(t.id), actor, "task.runner", format!("runner {runner_name}"))?;
             }
             Ok(())
         })?;
@@ -309,7 +305,6 @@ impl<'a> Launcher<'a> {
         let mut sessions = Vec::new();
         for spec in &req.agents {
             let info = LaunchInfo {
-                host: Some(host_name.clone()),
                 runner: Some(runner_name.clone()),
                 conversation: Some(uuid::Uuid::new_v4().to_string()),
                 workdir: workdir(spec.stack),
@@ -332,7 +327,7 @@ impl<'a> Launcher<'a> {
         }
         let mut started: Vec<Launched> = Vec::new();
         for (i, ((session, prompt), spec)) in sessions.iter().zip(prompts).zip(&req.agents).enumerate() {
-            match self.spawn(host, runner, &task, session, Some(prompt), spec.extra.as_deref().unwrap_or("")) {
+            match self.spawn(runner, &task, session, Some(prompt), spec.extra.as_deref().unwrap_or("")) {
                 Ok(l) => started.push(l),
                 Err(e) => {
                     for s in &sessions[i..] {
@@ -357,8 +352,8 @@ impl<'a> Launcher<'a> {
         Ok(self.ctx.store.sessions_for(task)?.into_iter().filter(|s| s.can_resume(now, self.ctx.lease)).collect())
     }
 
-    /// Restarts stopped, released or stale sessions with their saved host,
-    /// runner and conversation. With no names, resumes every resumable one.
+    /// Restarts stopped, released or stale sessions with their saved runner
+    /// and conversation. With no names, resumes every resumable one.
     /// `extra` holds text typed for one agent, by session name, added after its prompt.
     pub fn resume(
         &self,
@@ -403,24 +398,22 @@ impl<'a> Launcher<'a> {
             .collect()
     }
 
-    /// The host and runner a session ran with, falling back to the task's
-    /// and then the configured defaults.
-    fn host_runner_of(&self, task: &Task, s: &Session) -> (String, String) {
-        let host = s.host.clone().or(task.host.clone()).unwrap_or_else(|| self.cfg.agent.default_host.clone());
-        let runner = s.runner.clone().or(task.runner.clone()).unwrap_or_else(|| self.cfg.agent.default_runner.clone());
-        (host, runner)
+    /// The runner a session ran with, falling back to the task's and then
+    /// the configured default.
+    fn runner_of(&self, task: &Task, s: &Session) -> String {
+        s.runner.clone().or(task.runner.clone()).unwrap_or_else(|| self.cfg.agent.default_runner.clone())
     }
 
     /// Starts a stopped session again under its own name. It keeps its
     /// conversation when the runner can resume it, unless `fresh`.
     fn relaunch(&self, actor: &str, task: &Task, old: &Session, fresh: bool, extra: &str) -> Result<Launched> {
         let ctx = self.ctx;
-        let (host_name, runner_name) = self.host_runner_of(task, old);
-        let host = self.require_host(&host_name)?;
+        let runner_name = self.runner_of(task, old);
+        self.require_tmux()?;
         let runner = self.require_runner(&runner_name)?;
-        if self.alive(host, &old.name)? == Some(true) {
+        if self.alive(&old.name)? {
             return Err(Error::NotAllowed(format!(
-                "'{}' is still running in {host_name}; attach to it instead (tms attach '{}')",
+                "'{}' is still running in tmux; attach to it instead (tms attach '{}')",
                 old.name, old.name
             )));
         }
@@ -429,7 +422,6 @@ impl<'a> Launcher<'a> {
         // Keep the conversation when the runner can resume it; otherwise start a fresh one.
         let keep = !fresh && runner.resume.is_some() && old.conversation.is_some();
         let info = LaunchInfo {
-            host: Some(host_name),
             runner: Some(runner_name),
             conversation: if keep { old.conversation.clone() } else { Some(uuid::Uuid::new_v4().to_string()) },
             workdir: trees.into_iter().next().and_then(|r| r.worktree),
@@ -438,7 +430,7 @@ impl<'a> Launcher<'a> {
         let session = agents::register_launch(ctx, actor, task.id, claim, info)?;
         // A fresh conversation is a new agent: it gets the default starting prompt.
         let start = if keep { None } else { Some(self.cfg.prompt(&self.cfg.agent.default_prompt)?) };
-        self.spawn(host, runner, task, &session, start, extra).inspect_err(|_| {
+        self.spawn(runner, task, &session, start, extra).inspect_err(|_| {
             let _ = agents::stop(ctx, "system", &session.name, "failed to resume");
         })
     }
@@ -467,27 +459,18 @@ impl<'a> Launcher<'a> {
         if old.task_id != task.id {
             return Err(Error::Invalid(format!("session '{}' does not belong to {}", old.name, task.key())));
         }
-        let (host_name, _) = self.host_runner_of(task, &old);
-        let host = self.require_host(&host_name)?;
-        let running = self.alive(host, &old.name)? == Some(true);
+        self.require_tmux()?;
+        let running = self.alive(&old.name)?;
         // Typing into a terminal cannot be confirmed (a dialog or half-typed input eats it), so it is
-        // only used for an agent that is mid-work, or when the host cannot end the terminal. An idle
-        // agent (submitted or stopped) is resumed instead: the feedback becomes its prompt.
+        // only used for an agent that is mid-work. An idle agent (submitted or stopped) is resumed
+        // instead: the feedback becomes its prompt.
         let busy = old.is_live(self.ctx.now(), self.ctx.lease);
-        if running && target.action == FeedbackAction::Resume && (busy || host.stop.is_none()) {
-            if let Some(send) = &host.send {
-                return self.send_feedback(actor, task, &old, host, send);
-            }
+        if running && target.action == FeedbackAction::Resume && busy {
+            return self.send_feedback(actor, task, &old);
         }
         if running {
-            // Restart, an idle agent, or a host that cannot type into the session: end it first.
-            let stop = host.stop.as_ref().ok_or_else(|| {
-                Error::NotAllowed(format!(
-                    "'{}' is still running and {host_name} cannot stop it; stop it by hand",
-                    old.name
-                ))
-            })?;
-            self.shell.run(&render(stop, &self.host_vars(host, &old.name))?, None, &BTreeMap::new())?;
+            // Restart or an idle agent: end its terminal first.
+            self.tmux(tmux::STOP, &old.name)?;
         }
         if old.state.holds_claim() {
             agents::stop(self.ctx, actor, &old.name, "restarted with review feedback")?;
@@ -500,7 +483,7 @@ impl<'a> Launcher<'a> {
 
     /// Types the feedback into an agent's open terminal and registers the
     /// session as starting again, so its next `tms agent claim` takes over.
-    fn send_feedback(&self, actor: &str, task: &Task, old: &Session, host: &HostConfig, send: &str) -> Result<String> {
+    fn send_feedback(&self, actor: &str, task: &Task, old: &Session) -> Result<String> {
         let key = task.key();
         let feedback = self.open_feedback(task.id)?.unwrap_or_default();
         let text = format!(
@@ -509,7 +492,6 @@ impl<'a> Launcher<'a> {
         );
         if !old.is_live(self.ctx.now(), self.ctx.lease) {
             let info = LaunchInfo {
-                host: old.host.clone(),
                 runner: old.runner.clone(),
                 conversation: old.conversation.clone(),
                 workdir: old.workdir.clone(),
@@ -517,9 +499,9 @@ impl<'a> Launcher<'a> {
             let claim = ClaimRequest { name: Some(old.name.clone()), ..Default::default() };
             agents::register_launch(self.ctx, actor, task.id, claim, info)?;
         }
-        let mut vars = self.host_vars(host, &old.name);
+        let mut vars = self.tmux_vars(&old.name);
         vars.insert("text", text);
-        let line = render(send, &vars)?;
+        let line = render(tmux::SEND, &vars)?;
         let out = self.shell.run(&line, None, &BTreeMap::new())?;
         if !out.ok() {
             let why = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
@@ -567,83 +549,59 @@ impl<'a> Launcher<'a> {
     }
 
     /// Attaches to several running agents at once: a view session of the
-    /// host with one pane per agent, each pane a nested attach. One name is a
+    /// tmux with one pane per agent, each pane a nested attach. One name is a
     /// plain attach. Returns the command that attaches to the view.
     pub fn attach_split(&self, names: &[String]) -> Result<String> {
         let [first, rest @ ..] = names else { return Err(Error::invalid("name at least one agent to attach to")) };
         if rest.is_empty() {
             return self.attach_command(first);
         }
-        let mut host_name: Option<String> = None;
         for name in names {
             let s = self.ctx.store.session(name)?;
-            let h = s.host.ok_or_else(|| {
-                Error::NotAllowed(format!(
+            if !s.launched() {
+                return Err(Error::NotAllowed(format!(
                     "'{name}' was not started by tms, so there is no terminal session to attach to"
-                ))
-            })?;
-            match &host_name {
-                Some(other) if *other != h => {
-                    return Err(Error::NotAllowed(format!(
-                        "the agents run in different session hosts ({other} and {h}); attach to them one at a time"
-                    )))
-                }
-                _ => host_name = Some(h),
+                )));
             }
         }
-        let host_name = host_name.unwrap_or_default();
-        let host = self.require_host(&host_name)?;
-        let (Some(start), Some(add)) = (&host.split_start, &host.split_add) else {
-            return Err(Error::NotAllowed(format!(
-                "session host '{host_name}' cannot show agents side by side (it has no split_start/split_add); attach to them one at a time"
-            )));
-        };
+        self.require_tmux()?;
         for name in names {
-            if self.alive(host, name)? == Some(false) {
-                return Err(Error::NotAllowed(format!("'{name}' is not running in {host_name}")));
+            if !self.alive(name)? {
+                return Err(Error::NotAllowed(format!("'{name}' is not running in tmux")));
             }
         }
         const VIEW: &str = "tms-view";
         // A view left over from last time is replaced; ending it only ends nested clients.
-        if let Some(stop) = &host.stop {
-            let _ = self.shell.run(&render(stop, &self.host_vars(host, VIEW))?, None, &BTreeMap::new());
-        }
+        let _ = self.tmux(tmux::STOP, VIEW);
         for (i, name) in names.iter().enumerate() {
             // Unset the outer client's variable so the pane attaches instead of switching.
-            let pane =
-                format!("env -u TMUX sh -c {}", shell_quote(&render(&host.attach, &self.host_vars(host, name))?));
-            let mut vars = self.host_vars(host, VIEW);
+            let pane = format!("env -u TMUX sh -c {}", shell_quote(&render(tmux::ATTACH, &self.tmux_vars(name))?));
+            let mut vars = self.tmux_vars(VIEW);
             vars.insert("command", pane);
-            let line = render(if i == 0 { start } else { add }, &vars)?;
+            let line = render(if i == 0 { tmux::SPLIT_START } else { tmux::SPLIT_ADD }, &vars)?;
             let out = self.shell.run(&line, None, &BTreeMap::new())?;
             if !out.ok() {
                 let why = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
                 return Err(Error::Io(std::io::Error::other(format!(
-                    "{host_name} could not open a pane for '{name}' (exit {}): {why}\n  command: {line}",
+                    "tmux could not open a pane for '{name}' (exit {}): {why}\n  command: {line}",
                     out.code
                 ))));
             }
         }
-        self.setup(host, VIEW);
-        render(&host.attach, &self.host_vars(host, VIEW))
+        self.setup(VIEW);
+        render(tmux::ATTACH, &self.tmux_vars(VIEW))
     }
 
     /// Agents of a task that a terminal can attach to: started by tms and
     /// with their terminal still open, whatever their state (working,
-    /// submitted or stopped). A host that cannot tell is trusted for agents
-    /// that still count towards the task.
+    /// submitted or stopped).
     pub fn attachable(&self, task: TaskId) -> Result<Vec<Session>> {
         let mut out = Vec::new();
+        if !self.shell.has("tmux") {
+            return Ok(out);
+        }
         for s in self.ctx.store.sessions_for(task)? {
-            let Some(host) = s.host.as_deref().and_then(|h| self.cfg.hosts.get(h)) else { continue };
-            if !self.shell.has(&host.bin) {
-                continue;
-            }
-            let open = match self.alive(host, &s.name)? {
-                Some(alive) => alive,
-                None => s.state.is_engaged(),
-            };
-            if open {
+            if s.launched() && self.alive(&s.name)? {
                 out.push(s);
             }
         }
@@ -653,19 +611,21 @@ impl<'a> Launcher<'a> {
     /// The command that attaches a terminal to a running agent.
     pub fn attach_command(&self, name: &str) -> Result<String> {
         let session = self.ctx.store.session(name)?;
-        let host_name = session.host.clone().ok_or_else(|| {
-            Error::NotAllowed(format!("'{name}' was not started by tms, so there is no terminal session to attach to"))
-        })?;
-        let host = self.require_host(&host_name)?;
-        if self.alive(host, name)? == Some(false) {
+        if !session.launched() {
             return Err(Error::NotAllowed(format!(
-                "'{name}' is not running in {host_name}; resume it with `tms resume T-{}`",
+                "'{name}' was not started by tms, so there is no terminal session to attach to"
+            )));
+        }
+        self.require_tmux()?;
+        if !self.alive(name)? {
+            return Err(Error::NotAllowed(format!(
+                "'{name}' is not running in tmux; resume it with `tms resume T-{}`",
                 session.task_id
             )));
         }
         // Agents started before `setup` existed get the "back to tms" key too.
-        self.setup(host, name);
-        render(&host.attach, &self.host_vars(host, name))
+        self.setup(name);
+        render(tmux::ATTACH, &self.tmux_vars(name))
     }
 
     /// Opens any past agent's conversation, whatever its state or its task's
@@ -675,17 +635,17 @@ impl<'a> Launcher<'a> {
     /// stay as they are; the agent is not claimed or given a prompt.
     pub fn reopen(&self, name: &str) -> Result<String> {
         let session = self.ctx.store.session(name)?;
-        if session.host.is_none() {
+        if !session.launched() {
             return Err(Error::NotAllowed(format!(
                 "'{name}' was not started by tms, so there is no terminal or conversation to open"
             )));
         }
         let task = self.ctx.store.task(session.task_id)?;
-        let (host_name, runner_name) = self.host_runner_of(&task, &session);
-        let host = self.require_host(&host_name)?;
-        if self.alive(host, name)? == Some(true) {
-            self.setup(host, name);
-            return render(&host.attach, &self.host_vars(host, name));
+        let runner_name = self.runner_of(&task, &session);
+        self.require_tmux()?;
+        if self.alive(name)? {
+            self.setup(name);
+            return render(tmux::ATTACH, &self.tmux_vars(name));
         }
         let runner = self.require_runner(&runner_name)?;
         let Some(template) = &runner.reopen else {
@@ -704,34 +664,31 @@ impl<'a> Launcher<'a> {
             )));
         }
         let command = render(template, &BTreeMap::from([("conversation", conversation.clone())]))?;
-        let mut vars = self.host_vars(host, name);
+        let mut vars = self.tmux_vars(name);
         vars.insert("dir", dir);
         vars.insert("command", command);
-        let line = render(&host.start, &vars)?;
+        let line = render(tmux::START, &vars)?;
         let out = self.shell.run(&line, None, &BTreeMap::new())?;
         if !out.ok() {
             let why = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
             return Err(Error::Io(std::io::Error::other(format!(
-                "the session host refused to reopen '{name}' (exit {}): {why}\n  command: {line}",
+                "tmux refused to reopen '{name}' (exit {}): {why}\n  command: {line}",
                 out.code
             ))));
         }
-        self.setup(host, name);
-        render(&host.attach, &self.host_vars(host, name))
+        self.setup(name);
+        render(tmux::ATTACH, &self.tmux_vars(name))
     }
 
-    /// Stops an agent: ends its terminal session (when the host can) and
+    /// Stops an agent: ends its tmux session (when it has one) and
     /// marks it stopped so it can be resumed later.
     pub fn stop(&self, actor: &str, name: &str, why: &str) -> Result<Task> {
         let session = self.ctx.store.session(name)?;
         if !session.state.holds_claim() {
             return Err(Error::NotAllowed(format!("session '{name}' is already {}", session.state)));
         }
-        if let Some(host) = session.host.as_deref().and_then(|h| self.cfg.hosts.get(h)) {
-            if let (true, Some(template)) = (self.shell.has(&host.bin), &host.stop) {
-                let line = render(template, &self.host_vars(host, name))?;
-                let _ = self.shell.run(&line, None, &BTreeMap::new());
-            }
+        if session.launched() && self.shell.has("tmux") {
+            let _ = self.tmux(tmux::STOP, name);
         }
         agents::stop(self.ctx, actor, name, why)
     }
@@ -740,6 +697,10 @@ impl<'a> Launcher<'a> {
     /// the names that changed.
     pub fn sync(&self) -> Result<Vec<String>> {
         let mut ended = Vec::new();
+        // Without tmux, tms cannot ask; it changes nothing.
+        if !self.shell.has("tmux") {
+            return Ok(ended);
+        }
         let now = self.ctx.now();
         for session in self.ctx.store.sessions()? {
             if !session.state.holds_claim() {
@@ -751,11 +712,8 @@ impl<'a> Launcher<'a> {
             {
                 continue;
             }
-            let Some(host) = session.host.as_deref().and_then(|h| self.cfg.hosts.get(h)) else { continue };
-            if !self.shell.has(&host.bin) {
-                continue;
-            }
-            if self.alive(host, &session.name)? == Some(false)
+            if session.launched()
+                && !self.alive(&session.name)?
                 && agents::stop(self.ctx, "system", &session.name, "terminal session ended").is_ok()
             {
                 ended.push(session.name);
@@ -785,7 +743,7 @@ pub(crate) mod tests {
     use tempfile::TempDir;
 
     /// A shell that records what it is asked to run and pretends to be a
-    /// session host: `has-session` succeeds only for sessions it "started".
+    /// tmux server: `has-session` succeeds only for sessions it "started".
     #[derive(Default)]
     pub(crate) struct FakeShell {
         bins: BTreeSet<String>,
@@ -806,7 +764,7 @@ pub(crate) mod tests {
         pub(crate) fn lines(&self) -> Vec<String> {
             self.lines.borrow().clone()
         }
-        /// Every terminal session ends, as if the host was restarted.
+        /// Every terminal session ends, as if tmux was restarted.
         pub(crate) fn end_all(&self) {
             self.sessions.borrow_mut().clear();
         }
@@ -970,8 +928,8 @@ pub(crate) mod tests {
         // The session is registered, waiting for the agent to check in.
         let s = &launched[0].session;
         assert_eq!(
-            (s.state, s.host.as_deref(), s.runner.as_deref(), s.model.as_deref()),
-            (SessionState::Starting, Some("tmux"), Some("claude"), Some("opus"))
+            (s.state, s.runner.as_deref(), s.model.as_deref()),
+            (SessionState::Starting, Some("claude"), Some("opus"))
         );
         assert!(be_line.contains(s.conversation.as_deref().unwrap()));
         assert_eq!(launched[0].attach, "if test -n \"$TMUX\"; then tmux switch-client -t =dev@feat/t-1-coupon-codes-be; else tmux attach-session -t =dev@feat/t-1-coupon-codes-be; fi");
@@ -982,17 +940,14 @@ pub(crate) mod tests {
         assert!(launched[0].brief.ends_with("briefs/T-1-dev_feat_t-1-coupon-codes-be.md"));
         assert_eq!(f.with(|l| l.brief_dir()), f.data.path().join("briefs"));
 
-        // The host and runner are saved on the task and audited.
+        // The runner is saved on the task and audited.
         let t = f.w.store.task(t.id).unwrap();
-        assert_eq!(
-            (t.stage, t.host.as_deref(), t.runner.as_deref()),
-            (Stage::InProgress, Some("tmux"), Some("claude"))
-        );
+        assert_eq!((t.stage, t.runner.as_deref()), (Stage::InProgress, Some("claude")));
         let kinds = f.w.kinds(t.id);
-        assert!(kinds.contains(&"task.host".to_string()) && kinds.contains(&"branch.created".to_string()));
+        assert!(kinds.contains(&"task.runner".to_string()) && kinds.contains(&"branch.created".to_string()));
         assert_eq!(kinds.iter().filter(|k| *k == "worktree.created").count(), 2, "one per repository");
         assert_eq!(kinds.iter().filter(|k| *k == "agent.started").count(), 3);
-        assert_eq!(kinds.iter().filter(|k| *k == "task.host").count(), 1);
+        assert_eq!(kinds.iter().filter(|k| *k == "task.runner").count(), 1);
     }
 
     #[test]
@@ -1138,87 +1093,35 @@ pub(crate) mod tests {
             view[2]
         );
         assert!(view[1].contains("env -u TMUX sh -c"));
-        // One name is a plain attach; a host without split templates says so.
+        // One name is a plain attach.
         assert!(f.with(|l| l.attach_split(&names[..1])).unwrap().contains(&names[0]));
         assert_eq!(f.with(|l| l.attach_split(&[])).unwrap_err().exit_code(), 2);
-        let mut cfg = f.cfg.clone();
-        cfg.hosts.get_mut("tmux").unwrap().split_add = None;
-        cfg.hosts.get_mut("tmux").unwrap().split_start = None;
-        let ctx = f.w.ctx();
-        let plain = Launcher { cfg: &cfg, ..launcher(&f, &ctx) };
-        assert!(plain.attach_split(&names).unwrap_err().to_string().contains("cannot show agents side by side"));
-    }
-
-    fn launcher<'a>(f: &'a Fixture, ctx: &'a Ctx<'a>) -> Launcher<'a> {
-        Launcher {
-            ctx,
-            cfg: &f.cfg,
-            shell: &f.shell,
-            git: &GitCli,
-            data_dir: f.data.path().to_path_buf(),
-            db_file: f.data.path().join("tms.db"),
-            config_file: None,
-        }
     }
 
     #[test]
-    fn a_missing_host_is_explained_and_nothing_starts() {
-        let f = fixture(&["tmux", "claude"]);
+    fn missing_tmux_is_explained_and_nothing_starts() {
+        let f = fixture(&["claude"]);
         let t = f.task(Stack::Backend);
-        let agents = vec![AgentSpec::parse("dev:be").unwrap()];
-        let err = f
-            .with(|l| {
-                l.start(
-                    ME,
-                    StartRequest {
-                        task: t.id,
-                        agents: agents.clone(),
-                        host: Some("herdr".into()),
-                        runner: None,
-                        prompt: None,
-                    },
-                )
-            })
-            .unwrap_err();
+        let err = f.start(t.id, &["dev:be"]).unwrap_err();
         assert_eq!(err.exit_code(), 6);
         let msg = err.to_string();
-        for part in [
-            "Session host 'herdr' is not installed",
-            "`herdr` command was not found on your PATH",
-            "To install it: curl -fsSL https://herdr.dev/install.sh",
-            "Or pick a host you already have: tmux",
-            "Nothing was started.",
-        ] {
+        for part in ["tmux is not installed", "brew install tmux", "Nothing was started."] {
             assert!(msg.contains(part), "{part:?} missing in:\n{msg}");
         }
         assert!(f.shell.lines().is_empty());
         assert!(f.w.store.sessions().unwrap().is_empty());
         assert_eq!(f.w.store.task(t.id).unwrap().stage, Stage::Ready);
         assert_eq!(GitCli.current_branch(f.be.path()).unwrap(), "main");
-
-        let unknown = f.with(|l| {
-            l.start(ME, StartRequest { task: t.id, agents, host: Some("screen".into()), runner: None, prompt: None })
-        });
-        assert_eq!(unknown.unwrap_err().exit_code(), 2);
     }
 
     #[test]
-    fn missing_everything_and_missing_runner() {
-        let none = fixture(&[]);
-        let t = none.task(Stack::Backend);
-        let msg = none.start(t.id, &["dev:be"]).unwrap_err().to_string();
-        assert!(msg.contains("No other configured session host is installed either."), "{msg}");
-        assert!(none.with(|l| l.hosts()).iter().all(|h| !h.installed));
-
+    fn missing_runner() {
         let f = fixture(&["tmux"]);
         let t = f.task(Stack::Backend);
         let err = f.start(t.id, &["dev:be"]).unwrap_err();
         assert_eq!(err.exit_code(), 6);
         assert!(err.to_string().contains("Agent runner 'claude' is not installed"));
         assert!(err.to_string().contains("npm install -g @anthropic-ai/claude-code"));
-        let hosts = f.with(|l| l.hosts());
-        assert_eq!((hosts[0].name.as_str(), hosts[0].installed, hosts[0].untested), ("tmux", true, false));
-        assert!(hosts[1..].iter().all(|h| !h.installed && h.untested));
     }
 
     #[test]
@@ -1234,7 +1137,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_host_failure_stops_that_session_and_reports_the_rest() {
+    fn a_tmux_failure_stops_that_session_and_reports_the_rest() {
         let f = fixture(&["tmux", "claude"]);
         let t = f.task(Stack::FullStack);
         *f.shell.fail_start.borrow_mut() = Some("coupon-codes-fe".into());
@@ -1256,19 +1159,19 @@ pub(crate) mod tests {
         *f.shell.fail_start.borrow_mut() = Some("coupon-codes-be".into());
         let err = f.start(t.id, &["dev:be"]).unwrap_err().to_string();
         assert!(err.contains("refused to start") && !err.contains("Already running"), "{err}");
-        // Starting again on the same host does not record the host a second time.
+        // Starting again with the same runner does not record it a second time.
         *f.shell.fail_start.borrow_mut() = None;
         f.start(t.id, &["qa:be"]).unwrap();
-        let hosts = f.w.kinds(t.id).iter().filter(|k| *k == "task.host").count();
-        assert_eq!(hosts, 1);
+        let saved = f.w.kinds(t.id).iter().filter(|k| *k == "task.runner").count();
+        assert_eq!(saved, 1);
     }
 
     #[test]
-    fn sync_leaves_sessions_alone_when_their_host_is_gone() {
+    fn sync_leaves_sessions_alone_when_tmux_is_gone() {
         let mut f = fixture(&["tmux", "claude"]);
         let t = f.task(Stack::Backend);
         f.start(t.id, &["dev:be"]).unwrap();
-        // The host was uninstalled: tms cannot ask it, so it changes nothing.
+        // tmux was uninstalled: tms cannot ask it, so it changes nothing.
         f.shell = FakeShell::with(&["claude"]);
         assert!(f.with(|l| l.sync()).unwrap().is_empty());
         assert_eq!(f.w.store.sessions_for(t.id).unwrap()[0].state, SessionState::Starting);
@@ -1287,7 +1190,7 @@ pub(crate) mod tests {
         );
         assert!(f.with(|l| l.sync()).unwrap().is_empty(), "both sessions are alive");
 
-        // A person stops one: the host session is killed and the agent is resumable.
+        // A person stops one: the tmux session is killed and the agent is resumable.
         let after = f.with(|l| l.stop(ME, &be, "pausing")).unwrap();
         assert_eq!(after.stage, Stage::InProgress);
         assert!(f.shell.lines().iter().any(|l| l == &format!("tmux kill-session -t ={be}")));
@@ -1312,7 +1215,7 @@ pub(crate) mod tests {
         assert!(f.with(|l| l.sync()).unwrap().is_empty());
         f.with(|l| l.stop(ME, &manual, "")).unwrap();
 
-        // Stopping twice is refused before the host is asked to kill anything.
+        // Stopping twice is refused before tmux is asked to kill anything.
         let kills = f.shell.lines().len();
         assert_eq!(f.with(|l| l.stop(ME, &be, "")).unwrap_err().exit_code(), 4);
         assert_eq!(f.shell.lines().len(), kills);
@@ -1362,7 +1265,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn resume_reuses_the_name_host_and_conversation() {
+    fn resume_reuses_the_name_and_conversation() {
         let f = fixture(&["tmux", "claude"]);
         let t = f.task(Stack::FullStack);
         let l = f.start(t.id, &["dev:be:opus", "dev:fe"]).unwrap();
@@ -1734,37 +1637,5 @@ pub(crate) mod tests {
             self.shell.end_all();
             assert!(self.with(|l| l.attachable(task)).unwrap().is_empty());
         }
-    }
-
-    #[test]
-    fn attachable_without_a_liveness_check_trusts_engaged_agents() {
-        let mut f = fixture(&["tmux", "claude"]);
-        f.cfg.hosts.get_mut("tmux").unwrap().alive = None;
-        let t = f.task(Stack::Backend);
-        let name = f.start(t.id, &["dev:be"]).unwrap().remove(0).session.name;
-        f.submit_all(t.id);
-        assert_eq!(f.with(|l| l.attachable(t.id)).unwrap().len(), 1, "submitted counts");
-        review::request_changes(&f.w.ctx(), ME, t.id, "Again").unwrap();
-        assert!(f.with(|l| l.attachable(t.id)).unwrap().is_empty(), "{name} stopped: cannot tell, so not offered");
-    }
-
-    #[test]
-    fn hosts_without_a_liveness_check_are_trusted() {
-        let mut f = fixture(&["tmux", "claude"]);
-        let tmux = f.cfg.hosts.get_mut("tmux").unwrap();
-        tmux.alive = None;
-        tmux.stop = None;
-        tmux.replace = BTreeMap::from([("/".to_string(), "_".to_string())]);
-        let t = f.task(Stack::Backend);
-        let l = f.start(t.id, &["dev:be"]).unwrap().remove(0);
-        assert_eq!(
-            l.attach, "if test -n \"$TMUX\"; then tmux switch-client -t =dev@feat_t-1-coupon-codes-be; else tmux attach-session -t =dev@feat_t-1-coupon-codes-be; fi",
-            "session name is sanitised for the host"
-        );
-        assert!(f.with(|l| l.sync()).unwrap().is_empty());
-        assert!(f.with(|la| la.attach_command(&l.session.name)).is_ok());
-        f.with(|la| la.stop(ME, &l.session.name, "")).unwrap();
-        assert!(!f.shell.lines().iter().any(|l| l.contains("kill-session")));
-        let _ = f.w.clock.now();
     }
 }

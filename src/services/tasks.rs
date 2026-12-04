@@ -147,7 +147,6 @@ pub fn create(ctx: &Ctx, actor: &str, input: TaskInput) -> Result<Task> {
             link,
             branch: custom_branch.clone().unwrap_or_else(|| "pending".to_string()),
             branch_locked: false,
-            host: None,
             runner: None,
             description: input.description.trim().to_string(),
             goal: input.goal.trim().to_string(),

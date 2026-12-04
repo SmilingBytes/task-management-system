@@ -8,7 +8,7 @@ use clap_complete::Shell as CompletionShell;
     name = "tms",
     version,
     about = "Task management for humans and AI agents",
-    long_about = "Task management for humans and AI agents.\n\nRun without a command to open the TUI. Every command accepts --json.\n\nExit status: 0 ok · 1 failure · 2 bad input · 3 not found · 4 not allowed in the current state · 5 claim conflict or claim lost · 6 session host or agent runner not installed"
+    long_about = "Task management for humans and AI agents.\n\nRun without a command to open the TUI. Every command accepts --json.\n\nExit status: 0 ok · 1 failure · 2 bad input · 3 not found · 4 not allowed in the current state · 5 claim conflict or claim lost · 6 tmux or agent runner not installed"
 )]
 pub struct Cli {
     /// Print machine-readable JSON instead of text
@@ -34,7 +34,7 @@ pub enum Command {
     /// Manage tasks
     #[command(subcommand)]
     Task(TaskCmd),
-    /// Start agents on a task inside a session host
+    /// Start agents on a task inside tmux
     Run(RunArgs),
     /// Resume stopped or stale agents of a task
     Resume {
@@ -71,8 +71,6 @@ pub enum Command {
         #[arg(long)]
         task: Option<String>,
     },
-    /// List configured session hosts and whether they are installed
-    Hosts,
     /// List the starting prompts new agents can be given
     Prompts,
     /// Show what a task's branch changes
@@ -359,9 +357,6 @@ pub struct RunArgs {
     /// Agent to start as role:stack[:model][#prompt], repeatable (e.g. dev:be:opus#tests-first)
     #[arg(short, long = "agent", value_name = "ROLE:STACK[:MODEL][#PROMPT]")]
     pub agents: Vec<String>,
-    /// Session host (default: the task's saved host, then agent.default_host)
-    #[arg(long)]
-    pub host: Option<String>,
     /// Agent runner (default: the task's saved runner, then agent.default_runner)
     #[arg(long)]
     pub runner: Option<String>,

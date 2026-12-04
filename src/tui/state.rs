@@ -161,18 +161,16 @@ pub enum AgentGroup {
     None,
     Task,
     Status,
-    Host,
 }
 
 impl AgentGroup {
-    pub const ALL: [AgentGroup; 4] = [AgentGroup::None, AgentGroup::Task, AgentGroup::Status, AgentGroup::Host];
+    pub const ALL: [AgentGroup; 3] = [AgentGroup::None, AgentGroup::Task, AgentGroup::Status];
 
     pub fn label(self) -> &'static str {
         match self {
             AgentGroup::None => "no grouping",
             AgentGroup::Task => "task",
             AgentGroup::Status => "status",
-            AgentGroup::Host => "host",
         }
     }
 }
@@ -340,7 +338,7 @@ pub struct Data {
     pub preview: Option<Preview>,
 }
 
-/// How many ticks pass between checks of the session hosts and transcripts.
+/// How many ticks pass between checks of tmux and the transcripts.
 const SYNC_EVERY: u64 = 10;
 const TOAST_TICKS: u8 = 8;
 
@@ -580,7 +578,7 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// Checks the session hosts and reads token usage of running agents.
+    /// Checks tmux and reads token usage of running agents.
     fn sync(&mut self) {
         let app = self.app;
         let ctx = app.ctx();
@@ -674,14 +672,7 @@ impl<'a> Ui<'a> {
             .iter()
             .filter(|s| {
                 let Some(task) = self.data.tasks.iter().find(|t| t.id == s.task_id) else { return false };
-                let text = [
-                    &s.name,
-                    &task.key(),
-                    &task.title,
-                    &s.role,
-                    s.host.as_deref().unwrap_or(""),
-                    s.model.as_deref().unwrap_or(""),
-                ];
+                let text = [&s.name, &task.key(), &task.title, &s.role, s.model.as_deref().unwrap_or("")];
                 self.agent_status.is_none_or(|st| s.status(now, ctx.lease) == st)
                     && self.agent_task.is_none_or(|id| s.task_id == id)
                     && (q.is_empty() || text.iter().any(|t| t.to_lowercase().contains(&q)))
@@ -718,7 +709,6 @@ impl<'a> Ui<'a> {
             AgentGroup::None => String::new(),
             AgentGroup::Task => format_id(s.task_id),
             AgentGroup::Status => s.status(ctx.now(), ctx.lease).as_str().to_string(),
-            AgentGroup::Host => s.host.clone().unwrap_or_else(|| "-".into()),
         }
     }
 
@@ -1142,7 +1132,7 @@ impl<'a> Ui<'a> {
             }
             Search if self.in_agents() => {
                 let field = Field::text("q", "Search", &self.agent_search)
-                    .hint("Matches session, task id or title, role, host or model. Empty clears it.");
+                    .hint("Matches session, task id or title, role or model. Empty clears it.");
                 self.form(FormPurpose::AgentSearch, Form::new("Search agents", vec![field]));
             }
             Filter if self.in_agents() => {
@@ -1363,7 +1353,7 @@ impl<'a> Ui<'a> {
                             )
                         })
                         .collect();
-                    let form = self.start_form(&t, None, None, &rows, 0);
+                    let form = self.start_form(&t, None, &rows, 0);
                     self.form(FormPurpose::Start(t.id), form);
                 }
             }
@@ -1379,7 +1369,7 @@ impl<'a> Ui<'a> {
                         Ok(list) => self
                             .sessions_of(t.id)
                             .into_iter()
-                            .filter(|s| s.host.is_some() && s.conversation.is_some() && !s.state.holds_claim())
+                            .filter(|s| s.launched() && s.conversation.is_some() && !s.state.holds_claim())
                             .filter(|s| !list.iter().any(|r| r.name == s.name))
                             .map(|s| s.name.clone())
                             .collect(),
@@ -1915,29 +1905,11 @@ impl<'a> Ui<'a> {
         form
     }
 
-    /// Builds the start dialog: host, runner and one row of fields per agent.
-    fn start_form(
-        &self,
-        task: &Task,
-        host: Option<&str>,
-        runner: Option<&str>,
-        rows: &[StartRow],
-        focus: usize,
-    ) -> Form {
+    /// Builds the start dialog: runner and one row of fields per agent.
+    fn start_form(&self, task: &Task, runner: Option<&str>, rows: &[StartRow], focus: usize) -> Form {
         let cfg = &self.app.cfg;
-        let app = self.app;
-        let hosts: Vec<(String, String)> = app
-            .launcher(&app.ctx())
-            .hosts()
-            .into_iter()
-            .map(|h| {
-                let label = if h.installed { h.name.clone() } else { format!("{} (not installed)", h.name) };
-                (h.name, label)
-            })
-            .collect();
         let runners: Vec<(String, String)> = cfg.runners.keys().map(|r| (r.clone(), r.clone())).collect();
         let prompts: Vec<&str> = cfg.prompts.keys().map(String::as_str).collect();
-        let host = host.or(task.host.as_deref()).unwrap_or(&cfg.agent.default_host);
         let runner = runner.or(task.runner.as_deref()).unwrap_or(&cfg.agent.default_runner);
         let models = cfg.runners.get(runner).map(|r| r.models.join(", ")).filter(|m| !m.is_empty());
         let model_hint = match models {
@@ -1945,11 +1917,8 @@ impl<'a> Ui<'a> {
             None => "Optional model id".to_string(),
         };
         let sides: Vec<&str> = task.stack.agent_stacks().iter().map(|s| s.as_str()).collect();
-        let mut fields = vec![
-            Field::choice("host", "Session host", hosts, host)
-                .hint("Where the agents run. Saved on the task. h/l changes it"),
-            Field::choice("runner", "Agent runner", runners, runner).hint("The agent program. Saved on the task"),
-        ];
+        let mut fields = vec![Field::choice("runner", "Agent runner", runners, runner)
+            .hint("The agent program. Saved on the task. h/l changes it")];
         debug_assert_eq!(fields.len(), START_HEAD);
         for (i, (role, side, model, prompt, extra)) in rows.iter().enumerate() {
             let n = i + 1;
@@ -2096,7 +2065,7 @@ impl<'a> Ui<'a> {
         self.view == View::Agents && self.detail.is_none()
     }
 
-    /// Opens several agents side by side in one window of their host.
+    /// Opens several agents side by side in one tmux window.
     fn attach_many(&mut self, names: &[String]) -> Option<Effect> {
         let app = self.app;
         match app.launcher(&app.ctx()).attach_split(names) {
@@ -2124,7 +2093,7 @@ impl<'a> Ui<'a> {
                 Ok(command) => return Some(Effect::Attach(command)),
                 Err(e) => match app.store.session(name) {
                     // A past agent whose terminal is gone: watch it, or resume its conversation.
-                    Ok(s) if s.host.is_some() && s.conversation.is_some() => {
+                    Ok(s) if s.launched() && s.conversation.is_some() => {
                         let mut items = vec![PickItem::new("Watch conversation", "no tokens", format!("watch:{name}"))];
                         if s.workdir.as_deref().is_none_or(|d| Path::new(d).is_dir()) {
                             items.push(PickItem::new("Resume conversation", "prompt it", format!("resume:{name}")));
@@ -2306,8 +2275,8 @@ impl<'a> Ui<'a> {
             }
             _ => return None,
         };
-        let (host, runner) = (form.get("host"), form.get("runner"));
-        Some(self.start_form(task, Some(&host), Some(&runner), &rows, focus))
+        let runner = form.get("runner");
+        Some(self.start_form(task, Some(&runner), &rows, focus))
     }
 
     /// Has the rewrite agent turn the form's free text into the five task
@@ -2542,13 +2511,7 @@ impl<'a> Ui<'a> {
                         Ok(AgentSpec { role: role.trim().to_string(), stack: side.parse()?, model, prompt, extra })
                     })
                     .collect::<Result<Vec<_>>>()?;
-                let request = StartRequest {
-                    task: *id,
-                    agents,
-                    host: form.opt("host"),
-                    runner: form.opt("runner"),
-                    prompt: None,
-                };
+                let request = StartRequest { task: *id, agents, runner: form.opt("runner"), prompt: None };
                 let started = app.launcher(&ctx).start(&me, request)?;
                 format!("Started {}", started.iter().map(|l| l.session.name.as_str()).collect::<Vec<_>>().join(", "))
             }
@@ -2726,8 +2689,8 @@ impl<'a> Ui<'a> {
     }
 }
 
-/// Fields before the agent rows in the start dialog: host, runner.
-const START_HEAD: usize = 2;
+/// Fields before the agent rows in the start dialog: runner.
+const START_HEAD: usize = 1;
 /// Fields per agent row: role, side, model, prompt.
 const START_ROW: usize = 5;
 /// One agent row of the start dialog: role, side, model, prompt.

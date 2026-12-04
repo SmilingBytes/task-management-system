@@ -65,7 +65,7 @@ CREATE TABLE tasks (
     link               TEXT,
     branch             TEXT NOT NULL,
     branch_locked      INTEGER NOT NULL DEFAULT 0,
-    host               TEXT,
+    host               TEXT, -- unused: tmux is the only host
     runner             TEXT,
     description        TEXT NOT NULL DEFAULT '',
     goal               TEXT NOT NULL DEFAULT '',
@@ -98,7 +98,7 @@ CREATE TABLE sessions (
     stack        TEXT NOT NULL,
     seq          INTEGER NOT NULL DEFAULT 1,
     model        TEXT,
-    host         TEXT,
+    host         TEXT, -- unused: tmux is the only host
     runner       TEXT,
     conversation TEXT,
     workdir      TEXT,
@@ -248,8 +248,8 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
 }
 
 const TASK_COLS: &str = "id, project_id, title, kind, stage, priority, stack, progress, blocked, blocked_reason, \
-     model, link, branch, branch_locked, host, runner, description, goal, constraints, definition_of_done, \
-     archived, created_at, updated_at, parent_id";
+     model, link, branch, branch_locked, runner, description, goal, constraints, definition_of_done, archived, \
+     created_at, updated_at, parent_id";
 
 fn task_row(row: &Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
@@ -267,20 +267,19 @@ fn task_row(row: &Row<'_>) -> rusqlite::Result<Task> {
         link: row.get(11)?,
         branch: row.get(12)?,
         branch_locked: row.get(13)?,
-        host: row.get(14)?,
-        runner: row.get(15)?,
-        description: row.get(16)?,
-        goal: row.get(17)?,
-        constraints: row.get(18)?,
-        definition_of_done: row.get(19)?,
-        archived: row.get(20)?,
-        created_at: get_ts(row, 21)?,
-        updated_at: get_ts(row, 22)?,
-        parent_id: row.get(23)?,
+        runner: row.get(14)?,
+        description: row.get(15)?,
+        goal: row.get(16)?,
+        constraints: row.get(17)?,
+        definition_of_done: row.get(18)?,
+        archived: row.get(19)?,
+        created_at: get_ts(row, 20)?,
+        updated_at: get_ts(row, 21)?,
+        parent_id: row.get(22)?,
     })
 }
 
-const SESSION_COLS: &str = "id, task_id, name, role, stack, seq, model, host, runner, conversation, workdir, state, \
+const SESSION_COLS: &str = "id, task_id, name, role, stack, seq, model, runner, conversation, workdir, state, \
      progress, note, created_at, claimed_at, heartbeat_at, ended_at";
 
 fn session_row(row: &Row<'_>) -> rusqlite::Result<Session> {
@@ -292,17 +291,16 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<Session> {
         stack: get_enum::<AgentStack>(row, 4)?,
         seq: row.get(5)?,
         model: row.get(6)?,
-        host: row.get(7)?,
-        runner: row.get(8)?,
-        conversation: row.get(9)?,
-        workdir: row.get(10)?,
-        state: get_enum(row, 11)?,
-        progress: get_pct(row, 12)?,
-        note: row.get(13)?,
-        created_at: get_ts(row, 14)?,
-        claimed_at: get_opt_ts(row, 15)?,
-        heartbeat_at: get_opt_ts(row, 16)?,
-        ended_at: get_opt_ts(row, 17)?,
+        runner: row.get(7)?,
+        conversation: row.get(8)?,
+        workdir: row.get(9)?,
+        state: get_enum(row, 10)?,
+        progress: get_pct(row, 11)?,
+        note: row.get(12)?,
+        created_at: get_ts(row, 13)?,
+        claimed_at: get_opt_ts(row, 14)?,
+        heartbeat_at: get_opt_ts(row, 15)?,
+        ended_at: get_opt_ts(row, 16)?,
     })
 }
 
@@ -505,9 +503,9 @@ impl Store {
     pub fn insert_task(&self, t: &Task) -> Result<TaskId> {
         self.conn.execute(
             "INSERT INTO tasks (project_id, title, kind, stage, priority, stack, progress, blocked, blocked_reason,
-             model, link, branch, branch_locked, host, runner, description, goal, constraints, definition_of_done,
+             model, link, branch, branch_locked, runner, description, goal, constraints, definition_of_done,
              archived, created_at, updated_at, parent_id)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
             params![
                 t.project_id,
                 t.title,
@@ -522,7 +520,6 @@ impl Store {
                 t.link,
                 t.branch,
                 t.branch_locked,
-                t.host,
                 t.runner,
                 t.description,
                 t.goal,
@@ -540,9 +537,9 @@ impl Store {
     pub fn update_task(&self, t: &Task) -> Result<()> {
         let n = self.conn.execute(
             "UPDATE tasks SET project_id=?1, title=?2, kind=?3, stage=?4, priority=?5, stack=?6, progress=?7,
-             blocked=?8, blocked_reason=?9, model=?10, link=?11, branch=?12, branch_locked=?13, host=?14,
-             runner=?15, description=?16, goal=?17, constraints=?18, definition_of_done=?19, archived=?20,
-             updated_at=?21 WHERE id=?22",
+             blocked=?8, blocked_reason=?9, model=?10, link=?11, branch=?12, branch_locked=?13,
+             runner=?14, description=?15, goal=?16, constraints=?17, definition_of_done=?18, archived=?19,
+             updated_at=?20 WHERE id=?21",
             params![
                 t.project_id,
                 t.title,
@@ -557,7 +554,6 @@ impl Store {
                 t.link,
                 t.branch,
                 t.branch_locked,
-                t.host,
                 t.runner,
                 t.description,
                 t.goal,
@@ -674,9 +670,9 @@ impl Store {
     /// Inserts a session and returns its id. `s.id` is ignored.
     pub fn insert_session(&self, s: &Session) -> Result<i64> {
         let res = self.conn.execute(
-            "INSERT INTO sessions (task_id, name, role, stack, seq, model, host, runner, conversation, workdir, state,
+            "INSERT INTO sessions (task_id, name, role, stack, seq, model, runner, conversation, workdir, state,
              progress, note, created_at, claimed_at, heartbeat_at, ended_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
             params![
                 s.task_id,
                 s.name,
@@ -684,7 +680,6 @@ impl Store {
                 s.stack.as_str(),
                 s.seq,
                 s.model,
-                s.host,
                 s.runner,
                 s.conversation,
                 s.workdir,
@@ -708,11 +703,10 @@ impl Store {
 
     pub fn update_session(&self, s: &Session) -> Result<()> {
         self.conn.execute(
-            "UPDATE sessions SET model=?1, host=?2, runner=?3, conversation=?4, workdir=?5, state=?6, progress=?7,
-             note=?8, claimed_at=?9, heartbeat_at=?10, ended_at=?11 WHERE id=?12",
+            "UPDATE sessions SET model=?1, runner=?2, conversation=?3, workdir=?4, state=?5, progress=?6,
+             note=?7, claimed_at=?8, heartbeat_at=?9, ended_at=?10 WHERE id=?11",
             params![
                 s.model,
-                s.host,
                 s.runner,
                 s.conversation,
                 s.workdir,
@@ -1048,7 +1042,6 @@ pub(crate) mod tests {
             link: None,
             branch: format!("feat/{}", title.to_lowercase().replace(' ', "-")),
             branch_locked: false,
-            host: None,
             runner: None,
             description: String::new(),
             goal: "goal".into(),
@@ -1070,8 +1063,7 @@ pub(crate) mod tests {
             stack: AgentStack::Be,
             seq: 1,
             model: None,
-            host: Some("tmux".into()),
-            runner: None,
+            runner: Some("claude".into()),
             conversation: Some("c-1".into()),
             workdir: None,
             state: SessionState::Active,
@@ -1132,7 +1124,7 @@ pub(crate) mod tests {
         t.blocked = true;
         t.blocked_reason = Some("waiting".into());
         t.progress = 55;
-        t.host = Some("tmux".into());
+        t.runner = Some("claude".into());
         t.branch_locked = true;
         s.update_task(&t).unwrap();
         assert_eq!(s.task(tid).unwrap(), t);

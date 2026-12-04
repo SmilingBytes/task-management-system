@@ -64,7 +64,7 @@ impl CmdOutput {
     }
 }
 
-/// Runs shell command lines. Session hosts and agent runners are plain
+/// Runs shell command lines. tmux and agent runners are plain
 /// command templates, so this is the only door to them.
 pub trait Shell {
     /// Whether an executable with this name is on `PATH`.

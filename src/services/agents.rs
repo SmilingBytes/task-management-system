@@ -33,7 +33,6 @@ pub struct ClaimRequest {
 /// Where a launched session runs. Filled in by the launcher.
 #[derive(Debug, Clone, Default)]
 pub struct LaunchInfo {
-    pub host: Option<String>,
     pub runner: Option<String>,
     pub conversation: Option<String>,
     pub workdir: Option<String>,
@@ -200,7 +199,6 @@ fn engage(
                 stack: name.stack,
                 seq: name.seq,
                 model: req.model.clone().or_else(|| task.model.clone()),
-                host: None,
                 runner: None,
                 conversation: None,
                 workdir: None,
@@ -213,7 +211,7 @@ fn engage(
                 ended_at: None,
             };
             if let Some(l) = launch {
-                (new.host, new.runner) = (l.host.clone(), l.runner.clone());
+                new.runner = l.runner.clone();
                 (new.conversation, new.workdir) = (l.conversation.clone(), l.workdir.clone());
             }
             new.id = s.insert_session(&new)?;
@@ -257,7 +255,7 @@ fn engage(
                 old.model = req.model.clone();
             }
             if let Some(l) = launch {
-                (old.host, old.runner) = (l.host.clone(), l.runner.clone());
+                old.runner = l.runner.clone().or(old.runner);
                 old.conversation = l.conversation.clone().or(old.conversation);
                 old.workdir = l.workdir.clone().or(old.workdir);
             }
@@ -753,14 +751,16 @@ mod tests {
         let w = World::new();
         let t = w.task("Coupon codes", Stack::Backend, Stage::Ready);
         let info = LaunchInfo {
-            host: Some("tmux".into()),
             runner: Some("claude".into()),
             conversation: Some("conv-1".into()),
             workdir: Some("/srv/shop-api".into()),
         };
         let s = register_launch(&w.ctx(), ME, t.id, by_role("dev", None), info.clone()).unwrap();
         assert_eq!(s.state, SessionState::Starting);
-        assert_eq!((s.host.as_deref(), s.conversation.as_deref(), s.claimed_at), (Some("tmux"), Some("conv-1"), None));
+        assert_eq!(
+            (s.runner.as_deref(), s.conversation.as_deref(), s.claimed_at),
+            (Some("claude"), Some("conv-1"), None)
+        );
         assert_eq!(w.store.task(t.id).unwrap().stage, Stage::InProgress);
         let ev = &w.store.events(t.id).unwrap()[2];
         assert_eq!((ev.kind.as_str(), ev.actor.as_str()), ("agent.started", ME));
@@ -777,14 +777,7 @@ mod tests {
 
         // Resume after a stop keeps the conversation and records it as a resume.
         stop(&w.ctx(), ME, &s.name, "lunch").unwrap();
-        let resumed = register_launch(
-            &w.ctx(),
-            ME,
-            t.id,
-            by_name(&s.name),
-            LaunchInfo { host: Some("tmux".into()), ..Default::default() },
-        )
-        .unwrap();
+        let resumed = register_launch(&w.ctx(), ME, t.id, by_name(&s.name), LaunchInfo::default()).unwrap();
         assert_eq!(resumed.state, SessionState::Starting);
         assert_eq!(resumed.conversation.as_deref(), Some("conv-1"));
         assert_eq!(resumed.workdir.as_deref(), Some("/srv/shop-api"));

@@ -143,11 +143,15 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
     let mut p = Printer { out, json: cli.json };
     let ctx = app.ctx();
     let me = human_actor();
-    match cli.command.unwrap_or(Command::Tui) {
+    let command = cli.command.unwrap_or(Command::Tui);
+    if matches!(command, Command::Tui | Command::Run(_) | Command::Resume { .. } | Command::Attach { .. }) {
+        crate::infra::shell::ensure_tmux(app.shell)?;
+    }
+    match command {
         Command::Tui => return Ok(Outcome::Tui),
         Command::Project(cmd) => project(cmd, app, &ctx, &me, &mut p)?,
         Command::Task(cmd) => task(cmd, app, &ctx, &me, &mut p)?,
-        Command::Run(RunArgs { task, agents: specs, host, runner, prompt }) => {
+        Command::Run(RunArgs { task, agents: specs, runner, prompt }) => {
             let id = parse_id(&task)?;
             let t = app.store.task(id)?;
             let specs: Vec<AgentSpec> = if specs.is_empty() {
@@ -166,8 +170,7 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
             } else {
                 specs.iter().map(|s| AgentSpec::parse(s)).collect::<Result<_>>()?
             };
-            let launched =
-                app.launcher(&ctx).start(&me, StartRequest { task: id, agents: specs, host, runner, prompt })?;
+            let launched = app.launcher(&ctx).start(&me, StartRequest { task: id, agents: specs, runner, prompt })?;
             p.emit(&launched, |l| render::launched(l, "Started"))?;
         }
         Command::Resume { task, sessions } => {
@@ -209,10 +212,6 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
                 .map(|s| json!({"session": s, "status": s.status(now, ctx.lease), "task": format_id(s.task_id)}))
                 .collect();
             p.emit(&rows, |_| render::agents(&sessions, now, ctx.lease))?;
-        }
-        Command::Hosts => {
-            let hosts = app.launcher(&ctx).hosts();
-            p.emit(&hosts, |h| render::hosts(h, &app.cfg))?;
         }
         Command::Prompts => {
             let list: Vec<render::PromptInfo> = app

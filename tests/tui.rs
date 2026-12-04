@@ -172,7 +172,7 @@ fn the_tui_runs_in_a_real_terminal() {
     // This pane has no tmux client, so switching to the agent's session fails;
     // the UI comes back and says so instead of dying.
     pane.keys(&["A"]);
-    pane.wait("The session host ended");
+    pane.wait("tmux ended with");
 
     // A change made by another process shows up without a key press.
     pane.tms(&["task", "add", "Made elsewhere", "-p", "shop"]);

@@ -23,7 +23,7 @@ pub enum Error {
     /// Another agent holds the claim, or this agent's claim is gone.
     #[error("{0}")]
     Conflict(String),
-    /// A session host or agent runner is not installed.
+    /// tmux or an agent runner is not installed.
     #[error("{0}")]
     MissingTool(String),
     /// A git command failed.

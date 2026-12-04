@@ -78,7 +78,6 @@ pub const TABLE: &[(&str, &str, &str, &str)] = &[
     ("ui", "\u{f1fc}", "◐", "%"),
     ("time", "\u{f017}", "◷", "@"),
     ("rewrite", "\u{f0d0}", "✦", "+"),
-    ("hosts", "\u{f120}", "▭", "#"),
     ("runners", "\u{f135}", "➤", ">"),
     ("keys", "\u{f11c}", "⊞", "k"),
     ("icons", "\u{f03e}", "◇", "*"),

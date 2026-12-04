@@ -12,8 +12,7 @@ use crate::tui::keymap::Keymap;
 
 /// Categories of settings, in the order they are listed. Theme colours are
 /// left to the file: there are too many to list one by one.
-pub const GROUPS: &[&str] =
-    &["ui", "time", "agent", "rewrite", "hosts", "runners", "keys", "icons", "prompts", "pricing"];
+pub const GROUPS: &[&str] = &["ui", "time", "agent", "rewrite", "runners", "keys", "icons", "prompts", "pricing"];
 
 /// What the plain settings mean.
 const ABOUT: &[(&str, &str)] = &[
@@ -23,7 +22,6 @@ const ABOUT: &[(&str, &str)] = &[
     ("agent.lease_secs", "Seconds without a heartbeat before an agent is stale (at least 10)"),
     ("agent.require_evidence", "Agents must attach evidence before they submit"),
     ("agent.default_role", "Role of a newly started agent"),
-    ("agent.default_host", "Session host a new agent runs in"),
     ("agent.default_runner", "Agent program a new agent runs"),
     ("agent.default_prompt", "Starting prompt template a new agent gets"),
     ("rewrite.runner", "Agent program that rewrites task details (its `print` command runs)"),
@@ -32,18 +30,10 @@ const ABOUT: &[(&str, &str)] = &[
     ("time.date_format", "strftime date pattern: %Y-%m-%d, %d/%m/%Y, %m/%d/%Y, %d %b %Y"),
     ("time.time_format", "24h (14:05) or 12h (2:05 PM)"),
     ("time.timezone", "IANA timezone: UTC, Europe/Berlin, America/New_York, Asia/Dhaka"),
-    // Fields of every host, runner and price, by their last name.
+    // Fields of every runner and price, by their last name.
     ("bin", "Program looked up on PATH"),
-    ("start", "Command that starts it: {session} {dir} {command} / {model} {prompt} …"),
-    ("attach", "Command that attaches to {session}"),
-    ("alive", "Command that checks {session} still runs"),
-    ("stop", "Command that stops {session}"),
-    ("split_start", "Opens a side-by-side view running {command}"),
-    ("split_add", "Adds a pane running {command} to the view"),
-    ("send", "Types {text} into a running {session} (review feedback)"),
-    ("setup", "Commands run after a session starts, as written except {session}"),
+    ("start", "Command that starts it: {model} {prompt} {conversation} …"),
     ("install_hint", "Shown when the program is missing"),
-    ("untested", "Preset not yet run against the real tool"),
     ("models", "Models offered when starting (comma separated)"),
     ("resume", "Command that resumes {conversation}"),
     ("reopen", "Command that opens a past {conversation} with no new prompt"),
@@ -83,12 +73,8 @@ fn text(v: &toml::Value) -> String {
 
 fn about(path: &[&str]) -> String {
     let full = path.join(".");
-    let field = if path[0] == "hosts" && path.get(2) == Some(&"replace") { "replace" } else { path[path.len() - 1] };
-    match ABOUT.iter().find(|(k, _)| *k == full || *k == field) {
-        Some((_, a)) => a.to_string(),
-        None if field == "replace" => "Replaces this character in session names".to_string(),
-        None => String::new(),
-    }
+    let field = path[path.len() - 1];
+    ABOUT.iter().find(|(k, _)| *k == full || *k == field).map(|(_, a)| a.to_string()).unwrap_or_default()
 }
 
 /// Adds a row per leaf value under `value`.
@@ -156,7 +142,6 @@ impl Config {
         match key {
             "ui.theme" => keys(self.themes.keys().collect()),
             "ui.icons" => fixed(&["auto", "nerd", "unicode", "ascii"]),
-            "agent.default_host" => keys(self.hosts.keys().collect()),
             "agent.default_runner" | "rewrite.runner" => keys(self.runners.keys().collect()),
             "agent.default_prompt" => keys(self.prompts.keys().collect()),
             "time.time_format" => fixed(&["24h", "12h"]),
@@ -194,7 +179,7 @@ fn default_type(path: &[String]) -> Option<toml::Value> {
     match path[0].as_str() {
         "keys" => Some(toml::Value::Array(vec![])),
         "pricing" => Some(toml::Value::Float(0.0)),
-        "hosts" | "runners" => all.get(&path[0])?.as_table()?.values().find_map(|t| t.get(field)).cloned(),
+        "runners" => all.get(&path[0])?.as_table()?.values().find_map(|t| t.get(field)).cloned(),
         _ => None,
     }
 }
@@ -334,7 +319,7 @@ mod tests {
             ("agent.require_evidence", "maybe", "true or false"),
             ("ui.theme", "nope", "theme 'nope'"),
             ("agent.default_prompt", "gone", "default_prompt"),
-            ("hosts.tmux", "x", "invalid type"),
+            ("runners.claude", "x", "invalid type"),
             ("prompts.\"bad name\"", "x", "letters, digits"),
             ("prompts.x", "{tsk}", "unknown placeholder"),
             ("prompts.x", "  ", "must not be empty"),
@@ -380,15 +365,14 @@ mod tests {
         assert_eq!(get("ui.theme"), "tokyo-night");
         assert_eq!(get("keys.down"), "j, down");
         assert_eq!(get("icons.done"), "", "no override");
-        assert_eq!(get("hosts.tmux.bin"), "tmux");
-        assert_eq!(get("hosts.tmux.replace.\".\""), "_");
+        assert_eq!(get("runners.claude.bin"), "claude");
         assert_eq!(get("runners.claude.models"), "sonnet, opus, haiku, fable");
         assert!(get("prompts.default").contains("{brief}"), "templates are whole");
         let price = all.iter().find(|s| s.group == "pricing").unwrap();
         assert!(price.key.starts_with("pricing.") && price.about.contains("USD"), "{price:?}");
         let silent: Vec<&str> = all.iter().filter(|s| s.about.is_empty()).map(|s| s.key.as_str()).collect();
         assert!(silent.is_empty(), "every row says what it is: {silent:?}");
-        assert_eq!(c.choices("hosts.herdr.untested").unwrap(), vec!["true", "false"]);
+        assert_eq!(c.choices("agent.require_evidence").unwrap(), vec!["true", "false"]);
     }
 
     #[test]
@@ -397,7 +381,7 @@ mod tests {
         let c = set(&p, "keys.quit", "ctrl-c, Z Z").unwrap();
         assert_eq!(c.keys["quit"], vec!["ctrl-c", "Z Z"]);
         set(&p, "icons.done", "D").unwrap();
-        set(&p, "hosts.tmux.install_hint", "ask ops").unwrap();
+        set(&p, "runners.claude.install_hint", "ask ops").unwrap();
         // A model id with a dot needs quotes, as in TOML.
         std::fs::write(
             &p.config_file,
@@ -406,13 +390,13 @@ mod tests {
         )
         .unwrap();
         let c = set(&p, "pricing.\"my-model-4.5\".output", "10").unwrap();
-        assert_eq!((c.icons["done"].as_str(), c.hosts["tmux"].install_hint.as_str()), ("D", "ask ops"));
+        assert_eq!((c.icons["done"].as_str(), c.runners["claude"].install_hint.as_str()), ("D", "ask ops"));
         assert_eq!((c.pricing["my-model-4.5"].input, c.pricing["my-model-4.5"].output), (1.0, 10.0));
         assert!(c.get("pricing.\"my-model-4.5\".output").is_some());
-        assert!(c.hosts["tmux"].start.contains("new-session"), "the rest of the preset stays");
+        assert!(c.runners["claude"].start.contains("--session-id"), "the rest of the preset stays");
         let text = std::fs::read_to_string(&p.config_file).unwrap();
-        assert!(text.contains("[pricing.\"my-model-4.5\"]") && text.contains("[hosts.tmux]"), "{text}");
-        assert!(!text.contains("[pricing]\n") && !text.contains("[hosts]\n"), "parents stay implicit: {text}");
+        assert!(text.contains("[pricing.\"my-model-4.5\"]") && text.contains("[runners.claude]"), "{text}");
+        assert!(!text.contains("[pricing]\n") && !text.contains("[runners]\n"), "parents stay implicit: {text}");
         assert!(set(&p, "keys.quit", "ctrl-q").unwrap().get("keys.quit").unwrap() == "ctrl-q");
         let c = set(&p, "keys.quit", "").unwrap();
         assert!(!c.keys.contains_key("quit") && c.get("keys.quit").unwrap() == "ctrl-c", "back to the default");
@@ -420,7 +404,6 @@ mod tests {
             ("keys.fly", "x", "keys.fly is not an action"),
             ("icons.sparkle", "*", "icons.sparkle"),
             ("pricing.m.input", "cheap", "must be a number"),
-            ("hosts.tmux.untested", "maybe", "true or false"),
             ("themes.mine.accent", "#fff", "cannot be set here"),
             ("ui", "x", "cannot be set here"),
             ("ui..theme", "x", "not a setting name"),

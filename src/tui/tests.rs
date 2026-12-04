@@ -769,47 +769,30 @@ fn detail_view_scrolls_and_follows_the_log() {
 }
 
 #[test]
-fn start_dialog_launches_agents_in_the_chosen_host() {
+fn start_dialog_launches_agents_in_tmux() {
     let fx = Fx::seeded();
     let mut ui = fx.ui();
     press(&mut ui, "l s");
     assert_eq!(ui.selected_task_id(), Some(1));
     let s = screen(&ui);
-    for part in [
-        "Start agents on T-1",
-        "session host",
-        "tmux",
-        "agent runner",
-        "EXTRA PROMPT",
-        "PROMPT",
-        "ROLE",
-        "SESSION NAME",
-        "ctrl-a  add agent",
-    ] {
+    for part in
+        ["Start agents on T-1", "agent runner", "EXTRA PROMPT", "PROMPT", "ROLE", "SESSION NAME", "ctrl-a  add agent"]
+    {
         assert!(s.contains(part), "start dialog lacks {part:?}:\n{s}");
     }
-    // Hosts that are not installed are labelled as such.
-    press(&mut ui, "l");
-    assert!(screen(&ui).contains("(not installed)"));
-    press(&mut ui, "enter");
-    let err = form_error(&ui);
-    assert!(err.contains("not installed") && err.contains("herdr"), "{err}");
-    assert!(fx.shell.lines().iter().all(|l| !l.contains("new-session")), "nothing was started");
-    press(&mut ui, "h");
-
     // Add a third agent, give it a role and a model, then remove the second.
     press(&mut ui, "ctrl-a");
-    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 17 && form.focus == 12));
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 16 && form.focus == 11));
     press(&mut ui, "ctrl-u");
     type_text(&mut ui, "qa");
     press(&mut ui, "tab tab");
     type_text(&mut ui, "opus");
     press(&mut ui, "shift-tab shift-tab shift-tab ctrl-x");
     assert!(
-        matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 12 && form.get("role.1") == "qa" && form.get("model.1") == "opus")
+        matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 11 && form.get("role.1") == "qa" && form.get("model.1") == "opus")
     );
     press(&mut ui, "ctrl-x ctrl-x");
-    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 7), "the last agent stays");
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 6), "the last agent stays");
     // Each agent can get its own extra prompt.
     press(&mut ui, "ctrl-a tab tab tab tab");
     type_text(&mut ui, "Focus on the API");
@@ -821,18 +804,12 @@ fn start_dialog_launches_agents_in_the_chosen_host() {
     assert_eq!(starts.len(), 2, "{lines:#?}");
     assert!(!starts[0].contains("Focus on the API") && starts[1].contains("Focus on the API"), "{starts:#?}");
     let t = fx.app.store.task(1).unwrap();
-    assert_eq!((t.host.as_deref(), t.runner.as_deref(), t.stage), (Some("tmux"), Some("claude"), Stage::InProgress));
+    assert_eq!((t.runner.as_deref(), t.stage), (Some("claude"), Stage::InProgress));
 
     // The agents view lists them; the footer shows what can be done.
     press(&mut ui, "4");
     let s = screen(&ui);
-    assert!(
-        s.contains("dev@feat/t-1-coupon-codes-be")
-            && s.contains("starting")
-            && s.contains("A  attach")
-            && s.contains("tmux"),
-        "{s}"
-    );
+    assert!(s.contains("dev@feat/t-1-coupon-codes-be") && s.contains("starting") && s.contains("A  attach"), "{s}");
     assert_eq!(ui.selected_task_id(), Some(1));
     let attach = press(&mut ui, "A");
     assert!(matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("tmux attach-session -t =")), "{attach:?}");
@@ -1098,7 +1075,7 @@ fn missing_runner_is_explained_in_the_dialog() {
     // An invalid role is caught before anything starts.
     let fx = Fx::seeded();
     let mut ui = fx.ui();
-    press(&mut ui, "l s tab tab ctrl-u");
+    press(&mut ui, "l s tab ctrl-u");
     type_text(&mut ui, "Bad Role");
     press(&mut ui, "enter");
     assert!(form_error(&ui).contains("role"), "{}", form_error(&ui));
@@ -1957,8 +1934,7 @@ fn config_view_validates_and_saves_settings_and_templates() {
         }
         // h and l jump between categories.
         let group = |ui: &Ui| ui.config_rows()[ui.config_row].group;
-        for g in ["time", "agent", "rewrite", "hosts", "runners", "keys", "icons", "prompts", "pricing", "file", "file"]
-        {
+        for g in ["time", "agent", "rewrite", "runners", "keys", "icons", "prompts", "pricing", "file", "file"] {
             press(&mut ui, "l");
             assert_eq!(group(&ui), g);
         }
@@ -2127,21 +2103,21 @@ fn agents_view_sorts_both_ways_and_keeps_groups_first() {
     press(&mut ui, "4");
     let names = |ui: &Ui| ui.agent_rows().iter().map(|s| s.name.clone()).collect::<Vec<_>>();
     assert!(screen(&ui).contains("activity desc"), "{}", screen(&ui));
-    // The picker: four groupings, then each order desc and asc (session and task asc first).
+    // The picker: three groupings, then each order desc and asc (session and task asc first).
     press(&mut ui, "S");
     let s = screen(&ui);
     assert!(s.contains("group: task") && s.contains("sort: progress desc") && s.contains("a to z"), "{s}");
-    press(&mut ui, "j j j j j j j j enter");
+    press(&mut ui, "j j j j j j j enter");
     assert_eq!((ui.agent_sort, ui.agent_sort_desc), (AgentSort::Progress, true));
     assert_eq!(names(&ui), vec![fe.clone(), other.clone(), be.clone()]);
     assert!(screen(&ui).contains("progress desc"));
-    press(&mut ui, "S g g j j j j j j j j j enter");
+    press(&mut ui, "S g g j j j j j j j j enter");
     assert_eq!(names(&ui), vec![be.clone(), other.clone(), fe.clone()], "progress asc");
     // Grouped by task, the order applies inside each group.
     press(&mut ui, "S g g j enter");
     assert_eq!(ui.agent_group, AgentGroup::Task);
     assert_eq!(names(&ui), vec![be.clone(), fe.clone(), other.clone()]);
-    press(&mut ui, "S g g j j j j j j j j j j j j j j enter");
+    press(&mut ui, "S g g j j j j j j j j j j j j j enter");
     assert_eq!((ui.agent_sort, ui.agent_sort_desc), (AgentSort::Name, false));
     assert_eq!(names(&ui), vec![be, fe, other]);
 }

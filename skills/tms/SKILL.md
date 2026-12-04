@@ -117,7 +117,7 @@ tms agent usage --model <model-id> --input 1200 --output 300 --cache-read 45000 
 | 3 | not found | check the task id or session name |
 | 4 | not allowed in the current state | read the message, e.g. attach evidence before submitting |
 | 5 | claim conflict or claim lost | you do not hold the task: stop, then claim again if it is still yours |
-| 6 | session host or agent runner not installed | tell the person; the message has the install command |
+| 6 | tmux or agent runner not installed (tms tries to install tmux itself first) | tell the person; the message has the install command |
 | 1 | git, database or I/O failure | report the message; do not retry blindly |
 
 Add `--json` to any command for machine-readable output; errors then arrive on
