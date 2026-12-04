@@ -70,7 +70,9 @@ words.
 
 **Attach files** (optional): press `enter` or click it to open the file
 chooser (zenity, or kdialog) and pick one or more files. Each pick adds to the
-list; `backspace` removes the last file, `ctrl-u` all of them. Any format but
+list; `backspace` removes the last file, `ctrl-u` all of them. Without a
+desktop (on a server, over ssh), press `ctrl-e` instead: the list opens in
+`$EDITOR`, one path per line, and is checked when you save. Any format but
 `.exe` and `.deb`. The agent reads the files while it writes the task.
 
 In the start-agents dialog, **Attach files** is off by default. Switch it on

@@ -2299,8 +2299,8 @@ impl<'a> Ui<'a> {
                         list.clear();
                         true
                     }
-                    // Typed text and ctrl-e do nothing: paths come from the chooser.
-                    (KeyCode::Char(_), false) | (KeyCode::Char('e' | 'w' | 'h'), true) => true,
+                    // Typed text does nothing: paths come from the chooser, or ctrl-e's editor.
+                    (KeyCode::Char(_), false) | (KeyCode::Char('w' | 'h'), true) => true,
                     _ => false,
                 };
                 if handled {
@@ -2508,11 +2508,18 @@ impl<'a> Ui<'a> {
     /// Adds the files chosen in the file chooser (one path per line) to the
     /// focused attach field, after those already there; `.exe` and `.deb` are left out and named.
     pub fn files_picked(&mut self, chosen: &str) {
+        self.set_files(chosen, false);
+    }
+
+    /// Puts `paths` in the focused attach field, in place of its files when `replace`,
+    /// else after them; each path is checked as [`Ui::files_picked`] does.
+    fn set_files(&mut self, paths: &str, replace: bool) {
         let Some(Dialog::Form { form, .. }) = &mut self.dialog else { return };
         let Some(key) = form.focused().map(|f| f.key.clone()).filter(|k| is_files(k)) else { return };
-        let mut list: Vec<String> = form.get(&key).lines().map(str::to_string).collect();
+        let mut list: Vec<String> =
+            if replace { Vec::new() } else { form.get(&key).lines().map(str::to_string).collect() };
         let mut refused = Vec::new();
-        for path in chosen.lines().map(str::trim).filter(|p| !p.is_empty()) {
+        for path in paths.lines().map(str::trim).filter(|p| !p.is_empty()) {
             match files::check(path) {
                 Ok(ok) if list.contains(&ok[0]) => {}
                 Ok(ok) => list.extend(ok),
@@ -2525,6 +2532,12 @@ impl<'a> Ui<'a> {
 
     /// The text that came back from `$EDITOR` goes into the focused field.
     pub fn editor_done(&mut self, text: &str) {
+        // An attach field's list is replaced by the edited one, checked path by path.
+        if let Some(Dialog::Form { form, .. }) = &self.dialog {
+            if form.focused().is_some_and(|f| is_files(&f.key)) {
+                return self.set_files(text, true);
+            }
+        }
         if let Some(Dialog::Form { form, .. }) = &mut self.dialog {
             if let Some(key) = form.focused().map(|f| f.key.clone()) {
                 form.set(&key, text.trim_end_matches('\n'));
@@ -3150,7 +3163,7 @@ const START_ROW: usize = 7;
 /// One agent row of the start dialog: role, side, runner, model, prompt, extra, files.
 type StartRow = (String, String, String, String, String, String, String);
 
-const FILES_HINT: &str = "Optional. enter or click chooses files and adds them to the list · backspace removes the last, ctrl-u all · any format but .exe and .deb";
+const FILES_HINT: &str = "Optional. enter or click chooses files and adds them · ctrl-e writes paths in your editor, one per line · backspace removes the last, ctrl-u all · not .exe or .deb";
 
 const EXTRA_HINT: &str =
     "Optional. Added after this agent's prompt, or typed into it when it is still running. ctrl-e opens your editor";

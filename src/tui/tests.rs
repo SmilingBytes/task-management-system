@@ -2630,6 +2630,13 @@ fn rewrite_mode_has_the_agent_write_the_sections_and_creates_the_task() {
     assert!(form_get(&ui, "files").ends_with("spec.pdf") && form_get(&ui, "files").lines().count() == 1);
     ui.files_picked("");
     assert_eq!(form_get(&ui, "files").lines().count(), 1, "a cancelled chooser changes nothing");
+    // Without a desktop (a server), ctrl-e edits the list as text; it is checked the same way.
+    assert!(matches!(press(&mut ui, "ctrl-e"), Some(Effect::Editor(t)) if t.ends_with("spec.pdf")));
+    ui.editor_done(&format!("{}\n~/nope/missing.txt\n{}\n", spec.display(), notes.display()));
+    assert!(form_error(&ui).contains("missing.txt"), "{}", form_error(&ui));
+    let list = form_get(&ui, "files");
+    assert!(list.lines().count() == 2 && list.ends_with("notes.md"), "edited list replaces: {list}");
+    press(&mut ui, "backspace");
     press(&mut ui, "shift-tab");
     let at = find(&screen(&ui), "spec.pdf");
     let down = mouse(&mut ui, MouseEventKind::Down(MouseButton::Left), at);

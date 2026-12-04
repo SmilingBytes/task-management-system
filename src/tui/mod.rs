@@ -191,13 +191,17 @@ fn perform(terminal: &mut DefaultTerminal, ui: &mut Ui, effect: Effect) -> Resul
 /// Runs the desktop file chooser (zenity, else kdialog) and returns the chosen
 /// paths, one per line; empty when it was cancelled.
 fn pick_files() -> std::result::Result<String, String> {
+    const TYPE: &str = "press ctrl-e to write the paths in your editor";
+    if ["DISPLAY", "WAYLAND_DISPLAY"].iter().all(|v| std::env::var_os(v).is_none_or(|x| x.is_empty())) {
+        return Err(format!("No desktop here to open a file chooser: {TYPE}"));
+    }
     let path = std::env::var("PATH").unwrap_or_default();
     let (bin, args): (&str, &[&str]) = if crate::infra::shell::on_path("zenity", &path) {
         ("zenity", &["--file-selection", "--multiple", "--separator=\n", "--title=Attach files"])
     } else if crate::infra::shell::on_path("kdialog", &path) {
         ("kdialog", &["--getopenfilename", ".", "--multiple", "--separate-output", "--title", "Attach files"])
     } else {
-        return Err("No file chooser found: install zenity (or kdialog) to attach files".to_string());
+        return Err(format!("No file chooser found (zenity or kdialog): {TYPE}"));
     };
     let out = Command::new(bin)
         .args(args)
