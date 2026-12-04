@@ -42,9 +42,7 @@ pub struct Transcript {
     /// The agent was starting or working when last looked at; live refresh
     /// stops when that ends.
     pub working: bool,
-    /// Thinking and tool output are shown.
-    pub details: bool,
-    /// Kinds the filter hides.
+    /// Kinds the filter hides; at first the details.
     pub hidden: BTreeSet<Kind>,
     /// The filter shows only entries that match the search.
     pub only_matches: bool,
@@ -59,7 +57,10 @@ pub struct Transcript {
 }
 
 /// What the rows depend on: the entries' count and generation, details, the filter and the search.
-type RowsKey = (usize, u64, bool, BTreeSet<Kind>, bool, String);
+type RowsKey = (usize, u64, BTreeSet<Kind>, bool, String);
+
+/// What the details toggle shows and hides, hidden at first: thinking, tool calls and their output.
+pub const DETAILS: [Kind; 3] = [Kind::Thinking, Kind::Tool, Kind::Output];
 
 impl Transcript {
     /// Opens at the last row: the latest turns are what one looks for.
@@ -70,8 +71,7 @@ impl Transcript {
             live: false,
             source: None,
             working: false,
-            details: false,
-            hidden: BTreeSet::new(),
+            hidden: DETAILS.into(),
             only_matches: false,
             query: String::new(),
             cursor: 0,
@@ -83,28 +83,36 @@ impl Transcript {
         t
     }
 
+    /// The details are all shown.
+    pub fn details(&self) -> bool {
+        DETAILS.iter().all(|k| !self.hidden.contains(k))
+    }
+
+    /// Shows the details, or hides them when they are all shown.
+    pub fn toggle_details(&mut self) {
+        let hide = self.details();
+        for k in DETAILS {
+            if hide {
+                self.hidden.insert(k);
+            } else {
+                self.hidden.remove(&k);
+            }
+        }
+    }
+
     pub fn matches(&self, entry: &Entry) -> bool {
         !self.query.is_empty() && entry.text.to_lowercase().contains(&self.query.to_lowercase())
     }
 
     pub fn shown(&self, i: usize) -> bool {
         let e = &self.entries[i];
-        (self.details || !matches!(e.kind, Kind::Thinking | Kind::Output))
-            && !self.hidden.contains(&e.kind)
-            && (!self.only_matches || self.query.is_empty() || self.matches(e))
+        !self.hidden.contains(&e.kind) && (!self.only_matches || self.query.is_empty() || self.matches(e))
     }
 
     /// What is on screen, one row per line of text before wrapping. Built
     /// once per change: moving and drawing reuse them.
     pub fn rows(&self) -> Rc<Vec<Row>> {
-        let key = (
-            self.entries.len(),
-            self.generation,
-            self.details,
-            self.hidden.clone(),
-            self.only_matches,
-            self.query.clone(),
-        );
+        let key = (self.entries.len(), self.generation, self.hidden.clone(), self.only_matches, self.query.clone());
         if let Some((k, rows)) = &*self.rows_cache.borrow() {
             if *k == key {
                 return rows.clone();
@@ -191,7 +199,6 @@ impl Transcript {
     /// details toggle or the filter hides it.
     pub fn reveal(&mut self, entry: usize) {
         if !self.shown(entry) {
-            self.details |= matches!(self.entries[entry].kind, Kind::Thinking | Kind::Output);
             self.hidden.remove(&self.entries[entry].kind);
             if !self.shown(entry) {
                 self.only_matches = false;
@@ -309,7 +316,6 @@ mod tests {
                 (Prompt, Part::Head),
                 (Prompt, Part::Body(true)),
                 (Text, Part::Body(true)),
-                (Tool, Part::Head),
                 (Summary, Part::Head),
                 (Summary, Part::Body(true)),
                 (Summary, Part::Body(false)),
@@ -319,9 +325,9 @@ mod tests {
             ]
         );
         assert_eq!(t.cursor, rows.len() - 1, "opens at the end");
-        t.details = true;
+        t.toggle_details();
         let rows = t.rows();
-        assert!(rows.iter().any(|r| r.kind == Thinking));
+        assert!(rows.iter().any(|r| r.kind == Thinking) && rows.iter().any(|r| r.kind == Tool));
         let output: Vec<&Row> = rows.iter().filter(|r| r.kind == Output).collect();
         assert_eq!(output.len(), OUTPUT_LINES);
         assert_eq!(output.last().unwrap().text, "… 9 more lines");
@@ -338,6 +344,7 @@ mod tests {
     #[test]
     fn turns_alternate_between_user_and_agent() {
         let mut t = sample();
+        t.hidden.remove(&Tool);
         assert_eq!(Transcript::turns(&t.rows()), [0, 2, 8]);
         t.cursor = 0;
         t.jump_turn(true);
@@ -356,6 +363,7 @@ mod tests {
     #[test]
     fn search_filter_and_reveal() {
         let mut t = sample();
+        t.hidden.remove(&Tool);
         t.query = "TEST".into();
         assert_eq!(t.found(), [3]);
         t.query = "20".into();
@@ -369,10 +377,10 @@ mod tests {
         assert!(t.rows().iter().all(|r| r.entry == 3));
         // Reaching a hidden entry shows it.
         t.reveal(4);
-        assert!(t.details && !t.only_matches && t.rows()[t.cursor].entry == 4);
+        assert!(!t.hidden.contains(&Output) && !t.only_matches && t.rows()[t.cursor].entry == 4);
         t.hidden.insert(Prompt);
         t.refit(Some(0));
-        assert_eq!(t.entry(), Some(1), "the nearest entry after a hidden one");
+        assert_eq!(t.entry(), Some(2), "the nearest entry after hidden ones");
         assert_eq!(t.outline(), [0, 3, 5, 6]);
     }
 

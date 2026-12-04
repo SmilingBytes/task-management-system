@@ -2640,9 +2640,9 @@ impl<'a> Ui<'a> {
             }
             Action::ToggleDetails => {
                 let entry = t.entry();
-                t.details = !t.details;
+                t.toggle_details();
                 t.refit(entry);
-                let shown = t.details;
+                let shown = t.details();
                 self.say(if shown { "Showing thinking and tool output" } else { "Hiding thinking and tool output" });
             }
             Action::Tree => {
@@ -2677,29 +2677,26 @@ impl<'a> Ui<'a> {
                 self.form(FormPurpose::TranscriptSearch, Form::new("Search the conversation", vec![field]));
             }
             Action::Filter => {
-                self.pick("Show in the conversation", PickPurpose::TranscriptFilter, self.filter_items(), 0, false)
+                let mut marks: BTreeSet<String> =
+                    Kind::ALL.iter().filter(|k| !t.hidden.contains(k)).map(|k| k.label().to_string()).collect();
+                if t.only_matches {
+                    marks.insert("matches".into());
+                }
+                self.pick("Show in the conversation", PickPurpose::TranscriptFilter, self.filter_items(), 0, false);
+                if let Some(Dialog::Picker(p)) = &mut self.dialog {
+                    p.marks = Some(marks);
+                }
             }
             _ => {}
         }
     }
 
-    /// The conversation's filter: each kind on or off, details, and matches only.
+    /// The conversation's filter: each kind, and matches only, marked when shown.
     fn filter_items(&self) -> Vec<PickItem> {
         let Some(t) = &self.transcript else { return Vec::new() };
-        let mark = |on: bool| if on { "✓" } else { " " };
-        let mut items = vec![PickItem::new("Everything", "clear the filter", "all")];
-        items.extend(
-            Kind::ALL
-                .iter()
-                .map(|k| PickItem::new(format!("{} {}", mark(!t.hidden.contains(k)), k.label()), "", k.label())),
-        );
-        items.push(PickItem::new(
-            format!("{} Thinking and tool output", mark(t.details)),
-            "the details toggle",
-            "details",
-        ));
+        let mut items: Vec<PickItem> = Kind::ALL.iter().map(|k| PickItem::new(k.label(), "", k.label())).collect();
         let q = if t.query.is_empty() { "search first".to_string() } else { format!("“{}”", t.query) };
-        items.push(PickItem::new(format!("{} Only matches", mark(t.only_matches)), q, "matches"));
+        items.push(PickItem::new("Only matches", q, "matches"));
         items
     }
 
@@ -2908,8 +2905,10 @@ impl<'a> Ui<'a> {
             self.say("A shell has no conversation to watch");
             return;
         }
+        let full = self.watch_full;
         self.close_live();
         self.watch_many(agents.clone());
+        self.watch_full = full;
         for _ in 0..agents.iter().position(|n| *n == focused).unwrap_or(0) {
             self.focus_pane(1);
         }
@@ -2922,7 +2921,9 @@ impl<'a> Ui<'a> {
         self.panes.clear();
         let names = std::mem::take(&mut self.from_live);
         let at = names.iter().position(|n| Some(n) == focused.as_ref()).unwrap_or(0);
+        let full = self.watch_full;
         self.open_live(names);
+        self.watch_full = full;
         if let Some(live) = &mut self.live {
             live.focus = at;
         }
@@ -3155,6 +3156,15 @@ impl<'a> Ui<'a> {
                     (KeyCode::Esc, _) => return None,
                     // In the leader menu ctrl-c is the listed quit key.
                     (KeyCode::Char('c'), true) if !leader => return None,
+                    (KeyCode::Enter, _) if p.purpose == PickPurpose::TranscriptFilter => {
+                        let shown = p.marks.unwrap_or_default();
+                        let t = self.transcript.as_mut()?;
+                        let entry = t.entry();
+                        t.hidden = Kind::ALL.into_iter().filter(|k| !shown.contains(k.label())).collect();
+                        t.only_matches = shown.contains("matches");
+                        t.refit(entry);
+                        return None;
+                    }
                     (KeyCode::Enter, _) if p.marks.as_ref().is_some_and(|m| !m.is_empty()) => {
                         let marks = p.marks.unwrap_or_default();
                         let names =
@@ -3192,7 +3202,7 @@ impl<'a> Ui<'a> {
                             };
                         }
                         Some(a) if leader && p.items.iter().any(|i| i.value == a.name()) => return self.act(a),
-                        Some(Action::ToggleCriterion) if p.marks.is_some() => {
+                        Some(Action::ToggleCriterion) | Some(Action::ToggleDetails) if p.marks.is_some() => {
                             if let (Some(marks), Some(v)) = (&mut p.marks, p.items.get(p.selected).map(|i| &i.value)) {
                                 if !marks.remove(v) {
                                     marks.insert(v.clone());
@@ -3802,29 +3812,8 @@ impl<'a> Ui<'a> {
                     t.reveal(i);
                 }
             }
-            PickPurpose::TranscriptFilter => {
-                let t = self.transcript.as_mut()?;
-                let entry = t.entry();
-                match value {
-                    "all" => {
-                        t.hidden.clear();
-                        t.only_matches = false;
-                    }
-                    "matches" => t.only_matches = !t.only_matches,
-                    "details" => t.details = !t.details,
-                    kind => {
-                        if let Some(k) = Kind::ALL.into_iter().find(|k| k.label() == kind) {
-                            if !t.hidden.remove(&k) {
-                                t.hidden.insert(k);
-                            }
-                        }
-                    }
-                }
-                t.refit(entry);
-                // Stays open so several kinds can be switched in a row.
-                let at = self.filter_items().iter().position(|i| i.value == value).unwrap_or(0);
-                self.pick("Show in the conversation", PickPurpose::TranscriptFilter, self.filter_items(), at, false);
-            }
+            // Applied from its marks on enter.
+            PickPurpose::TranscriptFilter => {}
             PickPurpose::Palette | PickPurpose::Leader => {
                 if let Some(action) = Action::from_name(value) {
                     return self.act(action);

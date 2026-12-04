@@ -2469,7 +2469,8 @@ impl Painter<'_, '_> {
         }
         let mark = self.ui.keymap.hint(Action::ToggleCriterion);
         let keys = if p.marks.is_some() {
-            format!("{mark} mark · enter open · esc cancel")
+            let go = if p.purpose == PickPurpose::TranscriptFilter { "apply" } else { "open" };
+            format!("{mark} mark · enter {go} · esc cancel")
         } else {
             "enter choose · esc cancel".into()
         };
@@ -2731,10 +2732,12 @@ impl Painter<'_, '_> {
         if tr.live {
             notes.push("● live".to_string());
         }
-        if tr.details {
+        if tr.details() {
             notes.push("details".to_string());
         }
-        if !tr.hidden.is_empty() || tr.only_matches {
+        // The details have their own note; hiding anything else is the filter.
+        let details = crate::tui::transcript::DETAILS;
+        if tr.only_matches || tr.hidden.iter().any(|k| !details.contains(k)) {
             notes.push("filtered".to_string());
         }
         if !tr.query.is_empty() {

@@ -3101,13 +3101,10 @@ fn watched_conversation_moves_jumps_toggles_outlines_searches_and_filters() {
     let cursor = |ui: &Ui| ui.transcript.as_ref().unwrap().cursor;
     let entry = |ui: &Ui| ui.transcript.as_ref().unwrap().entry();
 
-    // Each kind has its own mark; thinking and tool output start hidden.
+    // Each kind has its own mark; thinking, tool calls and their output start hidden.
     let s = screen(&ui);
-    assert!(
-        s.contains("❯ You") && s.contains("● On it.") && s.contains("▸ Bash cargo test") && s.contains("▍ Summary"),
-        "{s}"
-    );
-    assert!(!s.contains("pondering"), "{s}");
+    assert!(s.contains("❯ You") && s.contains("● On it.") && s.contains("▍ Summary"), "{s}");
+    assert!(!s.contains("pondering") && !s.contains("Bash cargo test"), "{s}");
 
     // j and k move a line; h and l jump between the user's and the agent's turns.
     press(&mut ui, "g g j");
@@ -3122,11 +3119,15 @@ fn watched_conversation_moves_jumps_toggles_outlines_searches_and_filters() {
     // x shows thinking and tool output, and hides them again.
     press(&mut ui, "x");
     let s = screen(&ui);
-    assert!(s.contains("✻ Thinking") && s.contains("pondering") && s.contains("⎿ ok"), "{s}");
+    assert!(
+        s.contains("✻ Thinking") && s.contains("pondering") && s.contains("▸ Bash cargo test") && s.contains("⎿ ok"),
+        "{s}"
+    );
     press(&mut ui, "x");
     assert!(!screen(&ui).contains("pondering"));
 
-    // T lists prompts, tool calls and summaries; enter jumps to one. The menu opens from it.
+    // T lists prompts, tool calls (hidden ones too) and summaries; enter jumps to one, showing it.
+    // The menu opens from it.
     press(&mut ui, "T");
     let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("no outline") };
     assert_eq!(p.purpose, PickPurpose::Outline);
@@ -3150,19 +3151,31 @@ fn watched_conversation_moves_jumps_toggles_outlines_searches_and_filters() {
     press(&mut ui, "N");
     assert_eq!(entry(&ui), Some(5));
 
-    // f hides kinds of entries and stays open; the menu opens from it.
+    // f marks the kinds shown: space or x toggles one, enter applies, esc leaves it as it was.
+    // The menu opens from it.
     press(&mut ui, "f ,");
     assert!(leader(&ui));
-    press(&mut ui, "esc f j enter");
-    assert!(matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.purpose == PickPurpose::TranscriptFilter));
-    press(&mut ui, "esc");
+    press(&mut ui, "esc f");
+    let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("no filter") };
+    assert_eq!(
+        p.marks.as_ref().unwrap().iter().collect::<Vec<_>>(),
+        ["Agent messages", "Prompts", "Summaries", "Tool calls"]
+    );
+    assert!(screen(&ui).contains("enter  apply"), "{}", screen(&ui));
+    press(&mut ui, "space esc");
+    assert!(ui.dialog.is_none() && ui.transcript.as_ref().unwrap().rows().iter().any(|r| r.kind == Prompt));
+    press(&mut ui, "f space enter");
+    assert!(ui.dialog.is_none());
     let t = ui.transcript.as_ref().unwrap();
     assert!(t.rows().iter().all(|r| r.kind != Prompt), "{:?}", t.rows());
     assert!(screen(&ui).contains("filtered"));
+    press(&mut ui, "f x enter");
+    assert!(ui.transcript.as_ref().unwrap().rows().iter().any(|r| r.kind == Prompt));
+    assert!(!screen(&ui).contains("filtered"));
 
     // The menu works over the conversation too, and runs its commands.
     press(&mut ui, ", x");
-    assert!(ui.transcript.as_ref().unwrap().details);
+    assert!(ui.transcript.as_ref().unwrap().details());
     press(&mut ui, "esc");
     assert!(ui.transcript.is_none());
 }
@@ -3283,7 +3296,7 @@ fn a_tasks_agents_are_watched_side_by_side_with_zoom_and_fullscreen() {
     press(&mut ui, "tab");
     assert_eq!(ui.transcript.as_ref().unwrap().agent, names[1]);
     press(&mut ui, "x");
-    assert!(ui.transcript.as_ref().unwrap().details && !ui.panes[0].details);
+    assert!(ui.transcript.as_ref().unwrap().details() && !ui.panes[0].details());
     press(&mut ui, "shift-tab");
     assert_eq!(ui.transcript.as_ref().unwrap().agent, names[0]);
 
@@ -3444,7 +3457,14 @@ fn attached_agents_run_live_in_panes_with_the_watch_views_keys_under_alt() {
     // esc in watch mode goes back to the terminals too.
     press(&mut ui, "alt-W esc");
     assert_eq!(live(&ui), names);
-    press(&mut ui, "ctrl-q");
+    // Fullscreen stays fullscreen both ways, and boxed stays boxed.
+    press(&mut ui, "alt-M alt-W");
+    assert!(ui.transcript.is_some() && ui.watch_full);
+    press(&mut ui, "W");
+    assert!(ui.live.is_some() && ui.watch_full);
+    press(&mut ui, "alt-M alt-W");
+    assert!(ui.transcript.is_some() && !ui.watch_full);
+    press(&mut ui, "W ctrl-q");
 
     // ctrl-q goes back, and the windows get their own size again.
     press(&mut ui, "A enter");

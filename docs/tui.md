@@ -70,7 +70,7 @@ before the total, e.g. `24h · 1.2M tokens`.
 
 On a task with several agents, `W` lists them all marked: `space` leaves one out or puts it back, and `enter` opens the marked ones in one window, each in its own pane, two to a row: a third pane sits below the first, a fourth below the second. In the Agents view, `W` opens the agents marked with `space` side by side straight away. `W` opens an agent's conversation read-only, at its latest turn, and, while the agent is starting or working, keeps it up to date (`● live` in the title): at the last line the view follows new turns, elsewhere it stays put. A submitted, released or stopped agent's conversation opens paused, and live refresh turns itself off when the agent submits, gives the task back or is stopped, after its last words are shown. Only what the agent appended is read on each refresh, and only the lines on screen are drawn, so long conversations stay quick. Prompts,
 the agent's messages, its turn summaries, tool calls, thinking and tool output
-each have their own mark and colour. Prompts, messages and summaries are rendered as Markdown (headings, lists, emphasis, code blocks, tables, links), and each prompt sits in a padded box with a faded accent background and rounded corners.
+each have their own mark and colour. Tool calls, thinking and tool output start hidden. Prompts, messages and summaries are rendered as Markdown (headings, lists, emphasis, code blocks, tables, links), and each prompt sits in a padded box with a faded accent background and rounded corners.
 
 | Keys | Action |
 |---|---|
@@ -80,10 +80,10 @@ each have their own mark and colour. Prompts, messages and summaries are rendere
 | `tab`, `shift-tab` | Side by side: focus the next or previous conversation; keys act on the focused one |
 | `z` | Side by side: the focused conversation alone, or back to all |
 | `M` | Fill the whole screen, or back to the window (the default) |
-| `x` | Show or hide thinking and tool output (long output shows its first lines) |
+| `x` | Show or hide tool calls, thinking and tool output (long output shows its first lines) |
 | `T` | Outline of prompts, tool calls and summaries; `enter` jumps to one |
 | `/` | Search, ignoring case; lists the matches, then `n`/`N` go to the next or previous one |
-| `f` | Filter: switch each kind of entry on or off, or show only search matches |
+| `f` | Filter: the kinds shown are marked; `space` or `x` marks or unmarks one (or *Only matches*), `enter` applies, `esc` leaves it as it was |
 | `,` | Leader menu, also from the outline, the matches and the filter |
 | `esc` | Close |
 
@@ -104,7 +104,7 @@ The view's own keys are `alt` with the watch view's key:
 | `alt-z` | The focused terminal alone, or back to all |
 | `alt-M` | Fill the whole screen, or back to the window |
 | `alt-,` | Leader menu |
-| `alt-W` | Watch mode: the agents' conversations in the watch view, to scroll back and search; `W` or `esc` there goes back to the terminals (shells have no conversation) |
+| `alt-W` | Watch mode: the agents' conversations in the watch view, to scroll back and search; `W` or `esc` there goes back to the terminals (shells have no conversation). Fullscreen or boxed stays as it was |
 | `alt-A` | Open the focused agent in a real tmux terminal (`ctrl-q` there comes back) |
 | `ctrl-q` | Detach, back to TMS; the agents and shells keep running |
 
