@@ -39,8 +39,12 @@ pub enum Command {
     /// Resume stopped or stale agents of a task
     Resume {
         task: String,
-        /// Sessions to resume (default: every resumable one)
+        /// Sessions to resume (default: every resumable or running one)
         sessions: Vec<String>,
+        /// Text for the agents: added to a restarted agent's prompt, typed
+        /// into a running one. A running agent is attached to afterwards.
+        #[arg(short, long)]
+        prompt: Option<String>,
     },
     /// Attach your terminal to a running agent; several open side by side
     Attach {

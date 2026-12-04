@@ -229,7 +229,7 @@ Add `--json` to any command that reports data, and run `tms <command> --help` fo
 - **Missing folder:** if the agent's folder was removed, resuming is refused and only watch is offered. tms never recreates the folder.
 - **TUI** (board, task details and Agents view):
   - `s` **Start agent**: new agents on the task.
-  - `R` **Resume conversation**: stopped or stale agents go back to work on the task with a prompt; finished agents (submitted, or the task is Done) continue in their own conversation. Either way it writes to their transcript.
+  - `R` **Resume conversation**: stopped or stale agents go back to work on the task with a prompt; finished agents (submitted, or the task is Done) continue in their own conversation. Either way it writes to their transcript. An agent still running in tmux is not restarted: with a prompt, the prompt is typed into its terminal; either way you are attached to it. The CLI does the same: `tms resume T-1 [session] -p "prompt"`.
   - `W` **Watch conversation**: read-only, from the stored transcript. No tokens, nothing created or changed.
   - `X` **Stop agent**: one, or all running, working and stale ones.
   - `A` on an agent whose terminal is gone asks **Watch conversation** or **Resume conversation**.

@@ -922,10 +922,27 @@ fn start_dialog_launches_agents_in_tmux() {
     press(&mut ui, "enter");
     assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-be");
     assert!(fx.shell.lines()[before..].iter().any(|l| l.contains("Rebase on main first")));
-    press(&mut ui, "R enter enter");
-    assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-fe");
+    // All: the stopped one restarts, the running one is attached to.
+    let attach = press(&mut ui, "R enter enter");
+    assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-fe, dev@feat/t-1-coupon-codes-be");
+    assert!(
+        matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("=dev@feat/t-1-coupon-codes-be")),
+        "{attach:?}"
+    );
+    // Both run now: R offers to attach, or to type a prompt into one.
     press(&mut ui, "R");
-    assert_eq!(toast(&ui), "T-1 has no agent to resume");
+    assert!(screen(&ui).contains("running: attach, or type a prompt"), "{}", screen(&ui));
+    press(&mut ui, "j enter");
+    type_text(&mut ui, "Check CI");
+    let before = fx.shell.lines().len();
+    let attach = press(&mut ui, "enter");
+    assert!(
+        matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("=dev@feat/t-1-coupon-codes-be")),
+        "{attach:?}"
+    );
+    let sent = &fx.shell.lines()[before..];
+    assert!(sent.iter().any(|l| l.contains("send-keys") && l.contains("Check CI")), "{sent:?}");
+    assert!(!sent.iter().any(|l| l.contains("new-session")), "nothing restarts: {sent:?}");
     // Stopping the selected agent from the agents view.
     press(&mut ui, "4 X y");
     assert!(toast(&ui).starts_with("Stopped dev@"));

@@ -1422,7 +1422,8 @@ impl<'a> Ui<'a> {
                     // A task that cannot be claimed (e.g. Done) has nothing to resume work on.
                     let claimable = t.check_claimable().is_ok();
                     let open = if claimable { review::open_dispatch(&app.ctx(), t.id).ok().flatten() } else { None };
-                    let resumable = if claimable { app.launcher(&app.ctx()).resumable(t.id) } else { Ok(Vec::new()) };
+                    let resumable =
+                        if claimable { app.launcher(&app.ctx()).resume_candidates(t.id) } else { Ok(Vec::new()) };
                     // The rest (submitted, or on a closed task) continue in their own conversation, unclaimed.
                     let past: Vec<String> = match &resumable {
                         Ok(list) => self
@@ -1442,7 +1443,7 @@ impl<'a> Ui<'a> {
                             }
                             _ if past.contains(&name) => self.reopen(&name),
                             _ => {
-                                self.say(format!("{name} is running; attach to it instead"));
+                                self.say(format!("{name} has no terminal tms can reach; nothing to resume"));
                                 None
                             }
                         };
@@ -1461,10 +1462,15 @@ impl<'a> Ui<'a> {
                             if !list.is_empty() {
                                 items.push(PickItem::new(format!("All {}", list.len()), "", "*"));
                             }
-                            items.extend(
-                                list.iter()
-                                    .map(|s| PickItem::new(&s.name, s.note.clone().unwrap_or_default(), &s.name)),
-                            );
+                            let live = app.launcher(&app.ctx()).attachable(t.id).unwrap_or_default();
+                            items.extend(list.iter().map(|s| {
+                                let detail = if live.iter().any(|l| l.name == s.name) {
+                                    "running: attach, or type a prompt into it".to_string()
+                                } else {
+                                    s.note.clone().unwrap_or_default()
+                                };
+                                PickItem::new(&s.name, detail, &s.name)
+                            }));
                             items.extend(past.iter().map(|n| {
                                 PickItem::new(n, "continue its conversation (not claimed)", format!("reopen:{n}"))
                             }));
@@ -2285,6 +2291,15 @@ impl<'a> Ui<'a> {
                     self.dialog = Some(Dialog::Form { purpose, form });
                     return run.then_some(Effect::Rewrite);
                 }
+                FormEvent::Submit if matches!(purpose, FormPurpose::Resume(..)) => {
+                    match self.resume_agents(&purpose, &form) {
+                        Ok(effect) => return effect,
+                        Err(e) => {
+                            form.error = Some(e.to_string());
+                            self.dialog = Some(Dialog::Form { purpose, form });
+                        }
+                    }
+                }
                 FormEvent::Submit => {
                     if let Err(e) = self.submit(&purpose, &form) {
                         form.error = Some(e.to_string());
@@ -2699,11 +2714,9 @@ impl<'a> Ui<'a> {
                 let started = app.launcher(&ctx).start(&me, request)?;
                 format!("Started {}", started.iter().map(|l| l.session.name.as_str()).collect::<Vec<_>>().join(", "))
             }
-            FormPurpose::Resume(id, names) => {
-                let extra =
-                    names.iter().enumerate().map(|(i, n)| (n.clone(), form.get(&format!("extra.{i}")))).collect();
-                let l = app.launcher(&ctx).resume(&me, *id, names, &extra)?;
-                format!("Resumed {}", l.iter().map(|x| x.session.name.as_str()).collect::<Vec<_>>().join(", "))
+            FormPurpose::Resume(..) => {
+                self.resume_agents(purpose, form)?;
+                return Ok(());
             }
             FormPurpose::Feedback(id) => {
                 let stage: Stage = form.get("stage").parse()?;
@@ -2738,6 +2751,19 @@ impl<'a> Ui<'a> {
         Ok(())
     }
 
+    /// Resumes the agents of a resume form; any that was still running is
+    /// attached to, its prompt (if any) typed into it.
+    fn resume_agents(&mut self, purpose: &FormPurpose, form: &Form) -> Result<Option<Effect>> {
+        let FormPurpose::Resume(id, names) = purpose else { return Ok(None) };
+        let app = self.app;
+        let extra = names.iter().enumerate().map(|(i, n)| (n.clone(), form.get(&format!("extra.{i}")))).collect();
+        let l = app.launcher(&app.ctx()).resume(&self.me, *id, names, &extra)?;
+        self.say(format!("Resumed {}", l.iter().map(|x| x.session.name.as_str()).collect::<Vec<_>>().join(", ")));
+        self.reload();
+        let running: Vec<String> = l.iter().filter(|x| x.running).map(|x| x.session.name.clone()).collect();
+        Ok(if running.is_empty() { None } else { self.attach_many(&running) })
+    }
+
     fn picked(&mut self, purpose: PickPurpose, value: &str) -> Option<Effect> {
         let app = self.app;
         match purpose {
@@ -2764,7 +2790,9 @@ impl<'a> Ui<'a> {
             PickPurpose::Resume(id) => {
                 // Ask for an optional extra prompt per agent before resuming.
                 let names: Vec<String> = match value {
-                    "*" => app.launcher(&app.ctx()).resumable(id).map(|l| l.into_iter().map(|s| s.name).collect()),
+                    "*" => {
+                        app.launcher(&app.ctx()).resume_candidates(id).map(|l| l.into_iter().map(|s| s.name).collect())
+                    }
                     one => Ok(vec![one.to_string()]),
                 }
                 .unwrap_or_default();
@@ -2896,7 +2924,7 @@ const START_ROW: usize = 6;
 type StartRow = (String, String, String, String, String, String);
 
 const EXTRA_HINT: &str =
-    "Optional. Added after this agent's prompt: what to focus on, who to talk to. ctrl-e opens your editor";
+    "Optional. Added after this agent's prompt, or typed into it when it is still running. ctrl-e opens your editor";
 
 fn project_form(title: &str, p: Option<&Project>, wt_installed: bool) -> Form {
     let meta = p
