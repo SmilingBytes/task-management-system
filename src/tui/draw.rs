@@ -2178,7 +2178,8 @@ impl Painter<'_, '_> {
                     let style = Style::new().fg(t.text).bg(if focused { t.selection } else { t.panel });
                     match &field.kind {
                         FieldKind::Choice { options, .. } => {
-                            let mark = if options.len() > 1 { " ▾" } else { "" };
+                            // Always marked: a select with one option today gets more from the config view.
+                            let mark = " ▾";
                             let text = if focused && options.len() > 1 {
                                 format!("‹ {} ›", field.display())
                             } else {

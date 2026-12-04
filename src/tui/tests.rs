@@ -827,8 +827,8 @@ fn start_dialog_launches_agents_in_tmux() {
     assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 18 && form.focus == 12));
     press(&mut ui, "ctrl-u");
     type_text(&mut ui, "qa");
-    press(&mut ui, "tab tab tab");
-    type_text(&mut ui, "opus");
+    // The model is picked from the runner's configured models.
+    press(&mut ui, "tab tab tab l l");
     press(&mut ui, "shift-tab shift-tab shift-tab shift-tab ctrl-x");
     assert!(
         matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 12 && form.get("role.1") == "qa" && form.get("model.1") == "opus")
@@ -1119,7 +1119,7 @@ fn each_agent_row_picks_its_own_runner() {
         usage: None,
         ..claude.clone()
     };
-    fx.app.cfg.runners.insert("pi".into(), other("pi"));
+    fx.app.cfg.runners.insert("pi".into(), crate::config::RunnerConfig { models: vec!["fast".into()], ..other("pi") });
     fx.app.cfg.runners.insert("zed".into(), other("zed"));
     let mut ui = fx.ui();
     press(&mut ui, "s");
@@ -1132,8 +1132,20 @@ fn each_agent_row_picks_its_own_runner() {
         let labels: Vec<&str> = options.iter().map(|(_, l)| l.as_str()).collect();
         assert_eq!(labels, ["claude", "pi", "zed (not installed)"]);
     }
-    // The second row (fe) switches to pi.
+    // The second row (fe) switches to pi; its model choices follow the runner.
     press(&mut ui, "tab tab tab tab tab tab tab tab l");
+    {
+        let Some(Dialog::Form { form, .. }) = &ui.dialog else { panic!("expected the start dialog") };
+        let model = |k: &str| match &form.fields.iter().find(|f| f.key == k).unwrap().kind {
+            super::form::FieldKind::Choice { options, .. } => {
+                options.iter().map(|(v, _)| v.clone()).collect::<Vec<_>>()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(model("model.1"), ["", "fast"]);
+        assert!(model("model.0").contains(&"opus".to_string()));
+        assert_eq!(form.focused().unwrap().key, "runner.1", "the focus stays on the runner");
+    }
     press(&mut ui, "enter");
     assert!(toast(&ui).starts_with("Started "), "{}", toast(&ui));
     let sessions = fx.app.store.sessions().unwrap();
@@ -2096,7 +2108,7 @@ fn config_view_adds_edits_and_removes_runners() {
     {
         let mut ui = fx.ui();
         press(&mut ui, "6");
-        config_row(&mut ui, "runners.claude.bin");
+        config_row(&mut ui, "runners.claude");
         assert!(screen(&ui).contains("new runner"), "{}", screen(&ui));
         press(&mut ui, "n");
         assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::Runner(None), .. })));
@@ -2119,14 +2131,14 @@ fn config_view_adds_edits_and_removes_runners() {
     {
         let mut ui = fx.ui();
         press(&mut ui, "6");
-        config_row(&mut ui, "runners.pi.bin");
+        config_row(&mut ui, "runners.pi");
         press(&mut ui, "e");
         assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::Runner(Some(n)), .. }) if n == "pi"));
         press(&mut ui, "tab tab tab tab tab");
         type_text(&mut ui, "fast, slow");
         assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved runner pi".into())));
         // Editing a built-in runner writes only the field that changed.
-        config_row(&mut ui, "runners.claude.bin");
+        config_row(&mut ui, "runners.claude");
         press(&mut ui, "e tab tab tab tab tab tab ctrl-u");
         type_text(&mut ui, "ask ops");
         assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved runner claude".into())));
@@ -2147,11 +2159,11 @@ fn config_view_adds_edits_and_removes_runners() {
             "{runner:?}"
         );
         press(&mut ui, "esc 6");
-        config_row(&mut ui, "runners.pi.bin");
+        config_row(&mut ui, "runners.pi");
         press(&mut ui, "d d");
         assert!(matches!(&ui.dialog, Some(Dialog::Confirm(c)) if c.title == "Remove runner pi?"), "{:?}", ui.dialog);
         assert_eq!(press(&mut ui, "y"), Some(Effect::Reload("Removed runner pi".into())));
-        config_row(&mut ui, "runners.claude.bin");
+        config_row(&mut ui, "runners.claude");
         press(&mut ui, "d d");
         let r = press(&mut ui, "y");
         assert_eq!(r, Some(Effect::Reload("claude is built in; its settings are back to the defaults".into())));

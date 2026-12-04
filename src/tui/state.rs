@@ -1971,10 +1971,11 @@ impl<'a> Ui<'a> {
         debug_assert_eq!(fields.len(), START_HEAD);
         for (i, (role, side, runner, model, prompt, extra)) in rows.iter().enumerate() {
             let n = i + 1;
-            let model_hint = match cfg.runners.get(runner).map(|r| r.models.join(", ")).filter(|m| !m.is_empty()) {
-                Some(m) => format!("Optional. {runner} knows: {m}"),
-                None => "Optional model id".to_string(),
-            };
+            // The runner's configured models; the task's model stays offered even when it is not listed.
+            let mut models = vec![(String::new(), "default".to_string())];
+            let known = cfg.runners.get(runner).map(|r| r.models.clone()).unwrap_or_default();
+            let extra_model = (!model.is_empty() && !known.contains(model)).then(|| model.clone());
+            models.extend(known.into_iter().chain(extra_model).map(|m| (m.clone(), m)));
             fields.push(
                 Field::text(&format!("role.{i}"), &format!("Agent {n} role"), role)
                     .hint("Names the session <role>@<branch>-<side>. ctrl-a adds an agent, ctrl-x removes this one"),
@@ -1987,7 +1988,10 @@ impl<'a> Ui<'a> {
                 Field::choice(&format!("runner.{i}"), &format!("Agent {n} runner"), runners.clone(), runner)
                     .hint("The agent program this agent runs. h/l changes it; the config view (6) adds runners"),
             );
-            fields.push(Field::text(&format!("model.{i}"), &format!("Agent {n} model"), model).hint(&model_hint));
+            fields.push(
+                Field::choice(&format!("model.{i}"), &format!("Agent {n} model"), models, model)
+                    .hint("default: the runner's own. Add models to the runner in the config view (6)"),
+            );
             fields.push(Field::pick(&format!("prompt.{i}"), &format!("Agent {n} prompt"), &prompts, prompt).hint(
                 "The first message this agent gets: a template from templates/ or [prompts]. `tms prompts` lists them",
             ));
@@ -2207,6 +2211,13 @@ impl<'a> Ui<'a> {
                 FormEvent::Cancel => {}
                 FormEvent::Handled => {
                     sync_form(&mut form, &self.data.projects);
+                    // A new runner on a start row brings its own models.
+                    let runner_row = form.focused().is_some_and(|f| f.key.starts_with("runner."));
+                    if let (FormPurpose::Start(id), true) = (&purpose, runner_row) {
+                        if let Some(task) = self.task(*id) {
+                            form = self.start_form(task, &Ui::start_rows(&form), form.focus);
+                        }
+                    }
                     self.dialog = Some(Dialog::Form { purpose, form });
                 }
                 FormEvent::Editor => {
@@ -2386,6 +2397,16 @@ impl<'a> Ui<'a> {
         let cfg = &self.app.cfg;
         let now = self.app.clock.now();
         let mut rows = cfg.settings();
+        // One row per runner: its fields are edited together in the runner form.
+        let at = rows.iter().position(|r| r.group == "runners").unwrap_or(rows.len());
+        rows.retain(|r| r.group != "runners");
+        let runners = cfg.runners.iter().map(|(name, r)| Setting {
+            group: "runners",
+            key: format!("runners.{}", toml_edit::Key::new(name).display_repr()),
+            value: r.bin.clone(),
+            about: format!("{} · enter edits, n adds a runner, d d removes", r.start),
+        });
+        rows.splice(at..at, runners);
         for r in rows.iter_mut().filter(|r| r.group == "time") {
             r.about = format!("now {} · {}", cfg.time.stamp(now), r.about);
         }
