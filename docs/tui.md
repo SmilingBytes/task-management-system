@@ -94,8 +94,8 @@ terminals inside TMS, and `t` opens a shell per side of the task (backend and
 frontend side by side on a full-stack task) in the folders where its branch is
 checked out. Each shell runs in its own tmux session (`shell-T-1-be`):
 `ctrl-q` detaches from it, and `t` later, even hours later, finds the same
-shell as you left it. All of them open, in the same frame as the watch view: boxed by default,
-two to a row. Everything you type goes to the focused agent, `esc` included.
+shell as you left it. All of them open in the same frame as the watch view: boxed by default,
+two to a row. Everything you type goes to the focused terminal, `esc` included.
 The view's own keys are `alt` with the watch view's key:
 
 | Keys | Action |
