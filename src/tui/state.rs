@@ -1317,7 +1317,7 @@ impl<'a> Ui<'a> {
             (Resume, Some(View::Agents)) => "Resume the selected agent, or continue its conversation",
             (Attach, Some(View::Agents)) => "Attach to the agent's terminal (marked agents side by side)",
             (StopAgent, Some(View::Agents)) => "Stop the selected agent",
-            (WatchAgent, Some(View::Agents)) => "Watch the agent's conversation read-only",
+            (WatchAgent, Some(View::Agents)) => "Watch the agent's conversation read-only (marked agents side by side)",
             (Resume, _) => "Resume the task's agents, or continue their conversations",
             (Attach, _) => "Attach to an agent's terminal",
             (StopAgent, _) => "Stop one of the task's agents, or all of them",
@@ -1739,7 +1739,17 @@ impl<'a> Ui<'a> {
             Attach => return self.session_action(PickPurpose::Attach, "Attach to"),
             StopAgent => return self.session_action(PickPurpose::Stop, "Stop"),
             WatchAgent => {
-                let names: Vec<String> = if self.in_agents() {
+                let names: Vec<String> = if self.in_agents() && !self.agent_marks.is_empty() {
+                    // Marked agents are already chosen: side by side, in the list's order.
+                    let rows = self.agent_rows();
+                    let marked = rows.iter().filter(|s| self.agent_marks.contains(&s.name) && s.conversation.is_some());
+                    let names: Vec<String> = marked.map(|s| s.name.clone()).collect();
+                    if names.is_empty() {
+                        self.say("No marked agent has a conversation to watch");
+                    }
+                    self.watch_many(names);
+                    return None;
+                } else if self.in_agents() {
                     self.agent_rows().get(self.agent_row).map(|s| vec![s.name.clone()]).unwrap_or_default()
                 } else {
                     let id = self.selected_task_id()?;

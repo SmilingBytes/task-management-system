@@ -3242,6 +3242,17 @@ fn a_tasks_agents_are_watched_side_by_side_with_zoom_and_fullscreen() {
     press(&mut ui, "esc esc");
     assert!(ui.transcript.is_none() && ui.panes.is_empty());
 
+    // In the agents view, marked agents open side by side straight away.
+    press(&mut ui, "4 g g space j space W");
+    assert_eq!(ui.panes.len(), 1, "{:?}", ui.dialog);
+    let mut both = vec![ui.transcript.as_ref().unwrap().agent.clone(), ui.panes[0].agent.clone()];
+    both.sort();
+    let mut want = names.clone();
+    want.sort();
+    assert_eq!(both, want);
+    press(&mut ui, "esc 1");
+    ui.agent_marks.clear();
+
     // Space leaves one out.
     press(&mut ui, "W space enter");
     assert_eq!((ui.transcript.as_ref().unwrap().agent.as_str(), ui.panes.len()), (names[1].as_str(), 0));
