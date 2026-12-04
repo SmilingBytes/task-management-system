@@ -53,7 +53,7 @@ fn short_model(model: &str) -> String {
 }
 
 fn is_agent_cell(key: &str) -> bool {
-    ["role.", "side.", "model.", "prompt.", "extra."].iter().any(|p| key.starts_with(p))
+    ["role.", "side.", "runner.", "model.", "prompt.", "extra."].iter().any(|p| key.starts_with(p))
 }
 
 /// A rectangle of at most `w` × `h` in the middle of `area`.
@@ -535,6 +535,9 @@ impl Painter<'_, '_> {
             ],
             View::Projects => {
                 &[(New, "new"), (Edit, "edit"), (Open, "open board"), (Archive, "archive"), (Help, "help")]
+            }
+            View::Config if self.ui.config_rows().get(self.ui.config_row).is_some_and(|r| r.group == "runners") => {
+                &[(Edit, "edit runner"), (New, "new runner"), (Archive, "remove runner"), (Help, "help")]
             }
             View::Config => &[(Edit, "edit"), (New, "new template"), (Help, "help")],
         }));
@@ -2131,13 +2134,14 @@ impl Painter<'_, '_> {
         // Agents as one table: role, side, model and the session name that follows.
         if table {
             y += 1;
-            let cols = [4u16, 12, 8, 14, 16, 22];
+            let cols = [4u16, 12, 6, 12, 12, 14, 18];
             let head = Line::from(Span::styled(
                 format!(
-                    " {:<c0$}{:<c1$}{:<c2$}{:<c3$}{:<c4$}{:<c5$}SESSION NAME",
+                    " {:<c0$}{:<c1$}{:<c2$}{:<c3$}{:<c4$}{:<c5$}{:<c6$}SESSION NAME",
                     "#",
                     "ROLE",
                     "SIDE",
+                    "RUNNER",
                     "MODEL",
                     "PROMPT",
                     "EXTRA PROMPT",
@@ -2146,7 +2150,8 @@ impl Painter<'_, '_> {
                     c2 = cols[2] as usize,
                     c3 = cols[3] as usize,
                     c4 = cols[4] as usize,
-                    c5 = cols[5] as usize
+                    c5 = cols[5] as usize,
+                    c6 = cols[6] as usize
                 ),
                 Style::new().fg(t.faint).add_modifier(Modifier::BOLD),
             ));
@@ -2162,7 +2167,7 @@ impl Painter<'_, '_> {
                     Rect { x, width: cols[0], ..row_rect(ry) },
                 );
                 x += cols[0];
-                for (k, key) in ["role", "side", "model", "prompt", "extra"].iter().enumerate() {
+                for (k, key) in ["role", "side", "runner", "model", "prompt", "extra"].iter().enumerate() {
                     let id = format!("{key}.{n}");
                     let Some(index) = form.fields.iter().position(|x| x.key == id) else { continue };
                     let field = &form.fields[index];

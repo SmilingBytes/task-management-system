@@ -106,8 +106,8 @@ pub enum Command {
         /// Earlier agent session to restart with a fresh conversation; repeatable
         #[arg(long, value_name = "SESSION")]
         restart: Vec<String>,
-        /// New agent to start with the feedback, as role:stack[:model][#prompt]; repeatable
-        #[arg(long = "new", value_name = "ROLE:STACK[:MODEL][#PROMPT]")]
+        /// New agent to start with the feedback, as role:stack[:model][@runner][#prompt]; repeatable
+        #[arg(long = "new", value_name = "ROLE:STACK[:MODEL][@RUNNER][#PROMPT]")]
         new_agents: Vec<String>,
     },
     /// Show review feedback dispatches of a task, or run the open one
@@ -366,10 +366,10 @@ pub enum CriterionCmd {
 #[derive(Debug, Args)]
 pub struct RunArgs {
     pub task: String,
-    /// Agent to start as role:stack[:model][#prompt], repeatable (e.g. dev:be:opus#tests-first)
-    #[arg(short, long = "agent", value_name = "ROLE:STACK[:MODEL][#PROMPT]")]
+    /// Agent to start as role:stack[:model][@runner][#prompt], repeatable (e.g. dev:be:opus@claude#tests-first)
+    #[arg(short, long = "agent", value_name = "ROLE:STACK[:MODEL][@RUNNER][#PROMPT]")]
     pub agents: Vec<String>,
-    /// Agent runner (default: the task's saved runner, then agent.default_runner)
+    /// Agent runner for agents that do not name one with @runner (default: the task's saved runner, then agent.default_runner)
     #[arg(long)]
     pub runner: Option<String>,
     /// Starting prompt for agents that do not name one with #prompt (default: agent.default_prompt); `tms prompts` lists them

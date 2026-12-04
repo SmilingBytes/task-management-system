@@ -148,6 +148,8 @@ pub enum FormPurpose {
     Setting(String),
     /// A starting prompt template: a new one, or the named one.
     Template(Option<String>),
+    /// An agent runner: a new one, or the named one.
+    Runner(Option<String>),
     /// The whole configuration file.
     ConfigFile,
     /// Resume these sessions, each with an optional extra prompt.
@@ -237,6 +239,7 @@ pub enum ConfirmPurpose {
     Stop(String),
     StopAll(Vec<String>),
     ArchiveProject(String),
+    RemoveRunner(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1348,7 +1351,15 @@ impl<'a> Ui<'a> {
                 }
             }
             Archive => {
-                if self.view == View::Projects && self.detail.is_none() {
+                if self.view == View::Config && self.detail.is_none() {
+                    if let Some(name) = self.config_runner() {
+                        let lines = vec![
+                            "It is taken out of the config file; agents it runs keep running.".to_string(),
+                            "A built-in runner goes back to its defaults instead.".to_string(),
+                        ];
+                        self.confirm(&format!("Remove runner {name}?"), lines, ConfirmPurpose::RemoveRunner(name));
+                    }
+                } else if self.view == View::Projects && self.detail.is_none() {
                     if let Some(p) = self.selected_project().cloned() {
                         self.confirm(
                             &format!("Archive project {}?", p.name),
@@ -1363,6 +1374,7 @@ impl<'a> Ui<'a> {
             }
             StartAgents => {
                 if let Some(t) = self.selected_task() {
+                    let runner = self.default_runner(&t);
                     let rows: Vec<StartRow> = t
                         .stack
                         .agent_stacks()
@@ -1371,13 +1383,14 @@ impl<'a> Ui<'a> {
                             (
                                 self.app.cfg.agent.default_role.clone(),
                                 s.as_str().to_string(),
+                                runner.clone(),
                                 t.model.clone().unwrap_or_default(),
                                 self.app.cfg.agent.default_prompt.clone(),
                                 String::new(),
                             )
                         })
                         .collect();
-                    let form = self.start_form(&t, None, &rows, 0);
+                    let form = self.start_form(&t, &rows, 0);
                     self.form(FormPurpose::Start(t.id), form);
                 }
             }
@@ -1761,6 +1774,8 @@ impl<'a> Ui<'a> {
             self.form(FormPurpose::Note(id), Form::new(&title, vec![field]));
         } else if self.view == View::Projects && self.detail.is_none() {
             self.form(FormPurpose::NewProject, project_form("New project", None, self.app.shell.has("wt")));
+        } else if self.view == View::Config && self.detail.is_none() && self.config_runner().is_some() {
+            self.form(FormPurpose::Runner(None), self.runner_form(None));
         } else if self.view == View::Config && self.detail.is_none() {
             let cfg = &self.app.cfg;
             let start = cfg.prompt(&cfg.agent.default_prompt).unwrap_or_default();
@@ -1785,7 +1800,9 @@ impl<'a> Ui<'a> {
     }
 
     fn edit_item(&mut self) {
-        if self.view == View::Config && self.detail.is_none() {
+        if let Some(name) = self.config_runner().filter(|_| self.view == View::Config && self.detail.is_none()) {
+            self.form(FormPurpose::Runner(Some(name.clone())), self.runner_form(Some(&name)));
+        } else if self.view == View::Config && self.detail.is_none() {
             self.edit_setting();
         } else if self.view == View::Projects && self.detail.is_none() {
             if let Some(p) = self.selected_project().cloned() {
@@ -1929,23 +1946,35 @@ impl<'a> Ui<'a> {
         form
     }
 
-    /// Builds the start dialog: runner and one row of fields per agent.
-    fn start_form(&self, task: &Task, runner: Option<&str>, rows: &[StartRow], focus: usize) -> Form {
+    /// The runner a new agent row starts with: the task's while it is still
+    /// configured, else the default.
+    fn default_runner(&self, task: &Task) -> String {
         let cfg = &self.app.cfg;
-        let runners: Vec<(String, String)> = cfg.runners.keys().map(|r| (r.clone(), r.clone())).collect();
+        task.runner.clone().filter(|r| cfg.runners.contains_key(r)).unwrap_or_else(|| cfg.agent.default_runner.clone())
+    }
+
+    /// Builds the start dialog: one row of fields per agent.
+    fn start_form(&self, task: &Task, rows: &[StartRow], focus: usize) -> Form {
+        let cfg = &self.app.cfg;
+        // Every configured runner is offered; one missing from PATH says so.
+        let runners: Vec<(String, String)> = cfg
+            .runners
+            .iter()
+            .map(|(name, r)| {
+                let label = if self.app.shell.has(&r.bin) { name.clone() } else { format!("{name} (not installed)") };
+                (name.clone(), label)
+            })
+            .collect();
         let prompts: Vec<&str> = cfg.prompts.keys().map(String::as_str).collect();
-        let runner = runner.or(task.runner.as_deref()).unwrap_or(&cfg.agent.default_runner);
-        let models = cfg.runners.get(runner).map(|r| r.models.join(", ")).filter(|m| !m.is_empty());
-        let model_hint = match models {
-            Some(m) => format!("Optional. This runner knows: {m}"),
-            None => "Optional model id".to_string(),
-        };
         let sides: Vec<&str> = task.stack.agent_stacks().iter().map(|s| s.as_str()).collect();
-        let mut fields = vec![Field::choice("runner", "Agent runner", runners, runner)
-            .hint("The agent program. Saved on the task. h/l changes it")];
+        let mut fields = Vec::new();
         debug_assert_eq!(fields.len(), START_HEAD);
-        for (i, (role, side, model, prompt, extra)) in rows.iter().enumerate() {
+        for (i, (role, side, runner, model, prompt, extra)) in rows.iter().enumerate() {
             let n = i + 1;
+            let model_hint = match cfg.runners.get(runner).map(|r| r.models.join(", ")).filter(|m| !m.is_empty()) {
+                Some(m) => format!("Optional. {runner} knows: {m}"),
+                None => "Optional model id".to_string(),
+            };
             fields.push(
                 Field::text(&format!("role.{i}"), &format!("Agent {n} role"), role)
                     .hint("Names the session <role>@<branch>-<side>. ctrl-a adds an agent, ctrl-x removes this one"),
@@ -1953,6 +1982,10 @@ impl<'a> Ui<'a> {
             fields.push(
                 Field::pick(&format!("side.{i}"), &format!("Agent {n} side"), &sides, side)
                     .hint("be works in the backend repository, fe in the frontend one"),
+            );
+            fields.push(
+                Field::choice(&format!("runner.{i}"), &format!("Agent {n} runner"), runners.clone(), runner)
+                    .hint("The agent program this agent runs. h/l changes it; the config view (6) adds runners"),
             );
             fields.push(Field::text(&format!("model.{i}"), &format!("Agent {n} model"), model).hint(&model_hint));
             fields.push(Field::pick(&format!("prompt.{i}"), &format!("Agent {n} prompt"), &prompts, prompt).hint(
@@ -2031,7 +2064,7 @@ impl<'a> Ui<'a> {
             .take_while(|i| form.fields.iter().any(|f| f.key == format!("role.{i}")))
             .map(|i| {
                 let get = |k: &str| form.get(&format!("{k}.{i}"));
-                (get("role"), get("side"), get("model"), get("prompt"), get("extra"))
+                (get("role"), get("side"), get("runner"), get("model"), get("prompt"), get("extra"))
             })
             .collect()
     }
@@ -2192,7 +2225,10 @@ impl<'a> Ui<'a> {
                 FormEvent::Submit
                     if matches!(
                         purpose,
-                        FormPurpose::Setting(_) | FormPurpose::Template(_) | FormPurpose::ConfigFile
+                        FormPurpose::Setting(_)
+                            | FormPurpose::Template(_)
+                            | FormPurpose::Runner(_)
+                            | FormPurpose::ConfigFile
                     ) =>
                 {
                     match self.save_config(&purpose, &form) {
@@ -2247,7 +2283,7 @@ impl<'a> Ui<'a> {
                 self.dialog = Some(Dialog::Picker(p));
             }
             Dialog::Confirm(mut c) => match key.code {
-                KeyCode::Char('y') | KeyCode::Enter => self.confirmed(c),
+                KeyCode::Char('y') | KeyCode::Enter => return self.confirmed(c),
                 KeyCode::Char('m') if matches!(c.purpose, ConfirmPurpose::Approve(_)) => {
                     c.merge = !c.merge;
                     self.dialog = Some(Dialog::Confirm(c));
@@ -2282,10 +2318,11 @@ impl<'a> Ui<'a> {
             (KeyCode::Char('a'), true) => {
                 let side = task.stack.agent_stacks()[rows.len() % task.stack.agent_stacks().len()].as_str().to_string();
                 // A new row starts with the prompt of the row above it.
-                let prompt = rows.last().map_or_else(|| self.app.cfg.agent.default_prompt.clone(), |r| r.3.clone());
+                let prompt = rows.last().map_or_else(|| self.app.cfg.agent.default_prompt.clone(), |r| r.4.clone());
                 rows.push((
                     self.app.cfg.agent.default_role.clone(),
                     side,
+                    self.default_runner(task),
                     task.model.clone().unwrap_or_default(),
                     prompt,
                     String::new(),
@@ -2299,8 +2336,7 @@ impl<'a> Ui<'a> {
             }
             _ => return None,
         };
-        let runner = form.get("runner");
-        Some(self.start_form(task, Some(&runner), &rows, focus))
+        Some(self.start_form(task, &rows, focus))
     }
 
     /// Has the rewrite agent turn the form's free text into the five task
@@ -2362,6 +2398,32 @@ impl<'a> Ui<'a> {
         rows
     }
 
+    /// The runner the selected row of the configuration view belongs to.
+    fn config_runner(&self) -> Option<String> {
+        self.config_rows().into_iter().nth(self.config_row).and_then(|r| config_edit::runner_name(&r.key))
+    }
+
+    /// The form that adds a runner, or edits the named one.
+    fn runner_form(&self, name: Option<&str>) -> Form {
+        let cfg = &self.app.cfg;
+        let mut fields = Vec::new();
+        if name.is_none() {
+            fields
+                .push(Field::text("name", "Name", "").hint("Letters, digits, - and _; how the start dialog lists it"));
+        }
+        for f in RUNNER_FIELDS {
+            let value = name.and_then(|n| cfg.get(&format!("runners.{n}.{f}"))).unwrap_or_default();
+            let hint = config_edit::about(&["runners", "x", f]);
+            let required = if matches!(*f, "bin" | "start") { "Required. " } else { "Optional. " };
+            fields.push(Field::text(f, f, &value).hint(&format!("{required}{hint}")));
+        }
+        let title = name.map_or_else(|| "New agent runner".to_string(), |n| format!("Runner {n}"));
+        let mut form = Form::new(&title, fields);
+        form.button = Some("Save".to_string());
+        form.footer = "enter save · esc cancel · d d on a runner row removes it".to_string();
+        form
+    }
+
     /// Opens the editor for the selected row of the configuration view.
     fn edit_setting(&mut self) {
         let Some(row) = self.config_rows().into_iter().nth(self.config_row) else { return };
@@ -2416,6 +2478,31 @@ impl<'a> Ui<'a> {
                 config_edit::set(paths, &format!("prompts.{name}"), &form.get("text"))?;
                 format!("Saved template {name}")
             }
+            FormPurpose::Runner(old) => {
+                let cfg = &self.app.cfg;
+                let name = match old {
+                    Some(name) => name.clone(),
+                    None => {
+                        let name = form.get("name").trim().to_string();
+                        let ok =
+                            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
+                        if !ok || cfg.runners.contains_key(&name) {
+                            return Err(Error::Invalid(format!(
+                                "Give the runner a new name of letters, digits, - and _ ('{name}' is taken or not allowed)"
+                            )));
+                        }
+                        name
+                    }
+                };
+                // Only what changed is written, so a built-in runner keeps following its defaults.
+                let changes: Vec<(String, String)> = RUNNER_FIELDS
+                    .iter()
+                    .map(|f| (format!("runners.{name}.{f}"), form.get(f)))
+                    .filter(|(k, v)| cfg.get(k).unwrap_or_default() != v.trim())
+                    .collect();
+                config_edit::set_all(paths, &changes)?;
+                format!("{} runner {name}", if old.is_some() { "Saved" } else { "Added" })
+            }
             _ => {
                 config_edit::save(paths, &form.get("text"))?;
                 format!("Saved {}", paths.config_file.display())
@@ -2428,7 +2515,7 @@ impl<'a> Ui<'a> {
         let ctx = app.ctx();
         let me = self.me.clone();
         let message = match purpose {
-            FormPurpose::Setting(_) | FormPurpose::Template(_) | FormPurpose::ConfigFile => {
+            FormPurpose::Setting(_) | FormPurpose::Template(_) | FormPurpose::Runner(_) | FormPurpose::ConfigFile => {
                 self.save_config(purpose, form)?
             }
             FormPurpose::Search => {
@@ -2532,14 +2619,16 @@ impl<'a> Ui<'a> {
             FormPurpose::Start(id) => {
                 let agents = Ui::start_rows(form)
                     .into_iter()
-                    .map(|(role, side, model, prompt, extra)| {
+                    .map(|(role, side, runner, model, prompt, extra)| {
                         let model = Some(model.trim().to_string()).filter(|m| !m.is_empty());
+                        let runner = Some(runner).filter(|r| !r.is_empty());
                         let prompt = Some(prompt).filter(|p| !p.is_empty());
                         let extra = Some(extra).filter(|e| !e.trim().is_empty());
-                        Ok(AgentSpec { role: role.trim().to_string(), stack: side.parse()?, model, prompt, extra })
+                        let (role, stack) = (role.trim().to_string(), side.parse()?);
+                        Ok(AgentSpec { role, stack, model, runner, prompt, extra })
                     })
                     .collect::<Result<Vec<_>>>()?;
-                let request = StartRequest { task: *id, agents, runner: form.opt("runner"), prompt: None };
+                let request = StartRequest { task: *id, agents, runner: None, prompt: None };
                 let started = app.launcher(&ctx).start(&me, request)?;
                 format!("Started {}", started.iter().map(|l| l.session.name.as_str()).collect::<Vec<_>>().join(", "))
             }
@@ -2681,7 +2770,7 @@ impl<'a> Ui<'a> {
         None
     }
 
-    fn confirmed(&mut self, c: Confirm) {
+    fn confirmed(&mut self, c: Confirm) -> Option<Effect> {
         let app = self.app;
         let ctx = app.ctx();
         match c.purpose {
@@ -2713,16 +2802,27 @@ impl<'a> Ui<'a> {
                     projects::edit(&ctx, &self.me, &name, ProjectPatch { archived: Some(true), ..Default::default() });
                 self.change(r, |p| format!("Archived project {}", p.name));
             }
+            ConfirmPurpose::RemoveRunner(name) => match config_edit::set(&app.paths, &format!("runners.{name}"), "") {
+                Ok(cfg) if cfg.runners.contains_key(&name) => {
+                    return Some(Effect::Reload(format!("{name} is built in; its settings are back to the defaults")))
+                }
+                Ok(_) => return Some(Effect::Reload(format!("Removed runner {name}"))),
+                Err(e) => self.fail(e),
+            },
         }
+        None
     }
 }
 
-/// Fields before the agent rows in the start dialog: runner.
-const START_HEAD: usize = 1;
-/// Fields per agent row: role, side, model, prompt.
-const START_ROW: usize = 5;
-/// One agent row of the start dialog: role, side, model, prompt.
-type StartRow = (String, String, String, String, String);
+/// Fields of a runner the runner form edits; `usage` and `transcripts` stay in the file.
+const RUNNER_FIELDS: &[&str] = &["bin", "start", "resume", "reopen", "print", "models", "install_hint"];
+
+/// Fields before the agent rows in the start dialog.
+const START_HEAD: usize = 0;
+/// Fields per agent row: role, side, runner, model, prompt, extra.
+const START_ROW: usize = 6;
+/// One agent row of the start dialog: role, side, runner, model, prompt, extra.
+type StartRow = (String, String, String, String, String, String);
 
 const EXTRA_HINT: &str =
     "Optional. Added after this agent's prompt: what to focus on, who to talk to. ctrl-e opens your editor";

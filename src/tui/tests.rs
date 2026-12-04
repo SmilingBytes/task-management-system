@@ -818,26 +818,25 @@ fn start_dialog_launches_agents_in_tmux() {
     press(&mut ui, "l s");
     assert_eq!(ui.selected_task_id(), Some(1));
     let s = screen(&ui);
-    for part in
-        ["Start agents on T-1", "agent runner", "EXTRA PROMPT", "PROMPT", "ROLE", "SESSION NAME", "ctrl-a  add agent"]
+    for part in ["Start agents on T-1", "RUNNER", "EXTRA PROMPT", "PROMPT", "ROLE", "SESSION NAME", "ctrl-a  add agent"]
     {
         assert!(s.contains(part), "start dialog lacks {part:?}:\n{s}");
     }
     // Add a third agent, give it a role and a model, then remove the second.
     press(&mut ui, "ctrl-a");
-    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 16 && form.focus == 11));
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 18 && form.focus == 12));
     press(&mut ui, "ctrl-u");
     type_text(&mut ui, "qa");
-    press(&mut ui, "tab tab");
+    press(&mut ui, "tab tab tab");
     type_text(&mut ui, "opus");
-    press(&mut ui, "shift-tab shift-tab shift-tab ctrl-x");
+    press(&mut ui, "shift-tab shift-tab shift-tab shift-tab ctrl-x");
     assert!(
-        matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 11 && form.get("role.1") == "qa" && form.get("model.1") == "opus")
+        matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 12 && form.get("role.1") == "qa" && form.get("model.1") == "opus")
     );
     press(&mut ui, "ctrl-x ctrl-x");
     assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 6), "the last agent stays");
     // Each agent can get its own extra prompt.
-    press(&mut ui, "ctrl-a tab tab tab tab");
+    press(&mut ui, "ctrl-a tab tab tab tab tab");
     type_text(&mut ui, "Focus on the API");
     press(&mut ui, "enter");
     let started = toast(&ui);
@@ -1106,6 +1105,46 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
 }
 
 #[test]
+fn each_agent_row_picks_its_own_runner() {
+    let mut fx = Fx::empty(&["tmux", "claude", "pi"]);
+    fx.project("shop");
+    fx.task("Coupon codes", Stack::FullStack, Stage::Ready);
+    let claude = fx.app.cfg.runners["claude"].clone();
+    let other = |bin: &str| crate::config::RunnerConfig {
+        bin: bin.into(),
+        start: format!("{bin} {{prompt}}"),
+        resume: None,
+        reopen: None,
+        print: None,
+        usage: None,
+        ..claude.clone()
+    };
+    fx.app.cfg.runners.insert("pi".into(), other("pi"));
+    fx.app.cfg.runners.insert("zed".into(), other("zed"));
+    let mut ui = fx.ui();
+    press(&mut ui, "s");
+    {
+        let Some(Dialog::Form { form, .. }) = &ui.dialog else { panic!("expected the start dialog") };
+        // Every row starts on the default runner; every configured runner is offered.
+        assert_eq!((form.get("runner.0"), form.get("runner.1")), ("claude".into(), "claude".into()));
+        let runner = form.fields.iter().find(|f| f.key == "runner.1").unwrap();
+        let super::form::FieldKind::Choice { options, .. } = &runner.kind else { panic!("{runner:?}") };
+        let labels: Vec<&str> = options.iter().map(|(_, l)| l.as_str()).collect();
+        assert_eq!(labels, ["claude", "pi", "zed (not installed)"]);
+    }
+    // The second row (fe) switches to pi.
+    press(&mut ui, "tab tab tab tab tab tab tab tab l");
+    press(&mut ui, "enter");
+    assert!(toast(&ui).starts_with("Started "), "{}", toast(&ui));
+    let sessions = fx.app.store.sessions().unwrap();
+    let runners: Vec<(&str, Option<&str>)> =
+        sessions.iter().map(|s| (s.name.rsplit('-').next().unwrap(), s.runner.as_deref())).collect();
+    assert!(runners.contains(&("be", Some("claude"))) && runners.contains(&("fe", Some("pi"))), "{runners:?}");
+    let lines = fx.shell.lines();
+    assert!(lines.iter().any(|l| l.contains("tmux new-session") && l.contains(" pi ")), "{lines:#?}");
+}
+
+#[test]
 fn missing_runner_is_explained_in_the_dialog() {
     let fx = Fx::empty(&["tmux"]);
     fx.project("shop");
@@ -1118,7 +1157,7 @@ fn missing_runner_is_explained_in_the_dialog() {
     // An invalid role is caught before anything starts.
     let fx = Fx::seeded();
     let mut ui = fx.ui();
-    press(&mut ui, "l s tab ctrl-u");
+    press(&mut ui, "l s ctrl-u");
     type_text(&mut ui, "Bad Role");
     press(&mut ui, "enter");
     assert!(form_error(&ui).contains("role"), "{}", form_error(&ui));
@@ -2048,6 +2087,78 @@ fn config_view_validates_and_saves_settings_and_templates() {
     }
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("timezone = \"Asia/Tokyo\"") && text.contains("Hotfix {task} quickly"), "{text}");
+}
+
+#[test]
+fn config_view_adds_edits_and_removes_runners() {
+    let mut fx = Fx::seeded();
+    let file = fx.app.paths.config_file.clone();
+    {
+        let mut ui = fx.ui();
+        press(&mut ui, "6");
+        config_row(&mut ui, "runners.claude.bin");
+        assert!(screen(&ui).contains("new runner"), "{}", screen(&ui));
+        press(&mut ui, "n");
+        assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::Runner(None), .. })));
+        type_text(&mut ui, "claude");
+        press(&mut ui, "enter");
+        assert!(form_error(&ui).contains("taken"), "{}", form_error(&ui));
+        press(&mut ui, "ctrl-u");
+        type_text(&mut ui, "pi");
+        press(&mut ui, "tab");
+        type_text(&mut ui, "pi");
+        press(&mut ui, "enter");
+        assert!(form_error(&ui).contains("missing field `start`"), "{}", form_error(&ui));
+        assert!(!file.exists(), "nothing is written for an invalid runner");
+        press(&mut ui, "tab");
+        type_text(&mut ui, "pi {prompt}");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Added runner pi".into())));
+    }
+    fx.app.cfg = Config::load(&fx.app.paths).unwrap();
+    assert_eq!(fx.app.cfg.runners["pi"].start, "pi {prompt}");
+    {
+        let mut ui = fx.ui();
+        press(&mut ui, "6");
+        config_row(&mut ui, "runners.pi.bin");
+        press(&mut ui, "e");
+        assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::Runner(Some(n)), .. }) if n == "pi"));
+        press(&mut ui, "tab tab tab tab tab");
+        type_text(&mut ui, "fast, slow");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved runner pi".into())));
+        // Editing a built-in runner writes only the field that changed.
+        config_row(&mut ui, "runners.claude.bin");
+        press(&mut ui, "e tab tab tab tab tab tab ctrl-u");
+        type_text(&mut ui, "ask ops");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved runner claude".into())));
+    }
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("[runners.pi]") && text.contains("models = [\"fast\", \"slow\"]"), "{text}");
+    assert!(text.contains("install_hint = \"ask ops\"") && !text.contains("session-id"), "{text}");
+    // Restarting reads the runners back, and the start dialog offers the new one.
+    fx.app.cfg = Config::load(&fx.app.paths).unwrap();
+    assert_eq!(fx.app.cfg.runners["pi"].models, ["fast", "slow"]);
+    {
+        let mut ui = fx.ui();
+        press(&mut ui, "s");
+        let Some(Dialog::Form { form, .. }) = &ui.dialog else { panic!("expected the start dialog") };
+        let runner = form.fields.iter().find(|f| f.key == "runner.0").unwrap();
+        assert!(
+            matches!(&runner.kind, super::form::FieldKind::Choice { options, .. } if options.iter().any(|(v, _)| v == "pi")),
+            "{runner:?}"
+        );
+        press(&mut ui, "esc 6");
+        config_row(&mut ui, "runners.pi.bin");
+        press(&mut ui, "d d");
+        assert!(matches!(&ui.dialog, Some(Dialog::Confirm(c)) if c.title == "Remove runner pi?"), "{:?}", ui.dialog);
+        assert_eq!(press(&mut ui, "y"), Some(Effect::Reload("Removed runner pi".into())));
+        config_row(&mut ui, "runners.claude.bin");
+        press(&mut ui, "d d");
+        let r = press(&mut ui, "y");
+        assert_eq!(r, Some(Effect::Reload("claude is built in; its settings are back to the defaults".into())));
+    }
+    fx.app.cfg = Config::load(&fx.app.paths).unwrap();
+    assert!(!fx.app.cfg.runners.contains_key("pi"));
+    assert_eq!(fx.app.cfg.runners["claude"].install_hint, Config::defaults().runners["claude"].install_hint);
 }
 
 #[test]

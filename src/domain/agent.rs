@@ -165,6 +165,8 @@ pub struct AgentSpec {
     pub role: String,
     pub stack: AgentStack,
     pub model: Option<String>,
+    /// Entry of `[runners]`; `None` uses the run's, the task's or the configured default.
+    pub runner: Option<String>,
     /// Starting prompt template; `None` uses the run's or the configured default.
     pub prompt: Option<String>,
     /// Text typed for this agent alone, added after its prompt.
@@ -172,22 +174,27 @@ pub struct AgentSpec {
 }
 
 impl AgentSpec {
-    /// Parses `role:stack[:model][#prompt]`, e.g. `dev:be:sonnet#tests-first`.
+    /// Parses `role:stack[:model][@runner][#prompt]`, e.g. `dev:be:sonnet@claude#tests-first`.
     pub fn parse(s: &str) -> Result<Self> {
+        let part = |p: &str| Some(p.trim()).filter(|p| !p.is_empty()).map(str::to_string);
         let (s, prompt) = match s.rsplit_once('#') {
-            Some((head, p)) => (head, Some(p.trim()).filter(|p| !p.is_empty()).map(str::to_string)),
+            Some((head, p)) => (head, part(p)),
+            None => (s, None),
+        };
+        let (s, runner) = match s.rsplit_once('@') {
+            Some((head, r)) => (head, part(r)),
             None => (s, None),
         };
         let mut parts = s.splitn(3, ':');
         let role = parts.next().unwrap_or_default().trim();
         let stack = parts.next().ok_or_else(|| {
             Error::Invalid(format!(
-                "agent '{s}' must look like role:stack[:model][#prompt], e.g. dev:be:sonnet#tests-first"
+                "agent '{s}' must look like role:stack[:model][@runner][#prompt], e.g. dev:be:sonnet@claude#tests-first"
             ))
         })?;
         check_role(role)?;
         let model = parts.next().map(str::trim).filter(|m| !m.is_empty()).map(str::to_string);
-        Ok(AgentSpec { role: role.to_string(), stack: stack.parse()?, model, prompt, extra: None })
+        Ok(AgentSpec { role: role.to_string(), stack: stack.parse()?, model, runner, prompt, extra: None })
     }
 }
 
@@ -312,6 +319,13 @@ pub(crate) mod tests {
         assert_eq!((p.model.as_deref(), p.prompt.as_deref()), (Some("opus"), Some("tests-first")));
         assert_eq!(AgentSpec::parse("dev:be#bugfix").unwrap().prompt.as_deref(), Some("bugfix"));
         assert_eq!(AgentSpec::parse("dev:be#").unwrap().prompt, None);
+        let r = AgentSpec::parse("dev:fe:opus@pi#bugfix").unwrap();
+        assert_eq!(
+            (r.model.as_deref(), r.runner.as_deref(), r.prompt.as_deref()),
+            (Some("opus"), Some("pi"), Some("bugfix"))
+        );
+        assert_eq!(AgentSpec::parse("dev:be@omp").unwrap().runner.as_deref(), Some("omp"));
+        assert_eq!(AgentSpec::parse("dev:be:sonnet").unwrap().runner, None);
         assert!(AgentSpec::parse("dev").is_err());
         assert!(AgentSpec::parse("Dev:be").is_err());
         assert!(AgentSpec::parse("dev:xx").is_err());
