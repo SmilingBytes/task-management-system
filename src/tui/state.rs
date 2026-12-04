@@ -191,6 +191,8 @@ pub enum PickPurpose {
     Project,
     MoveTo(TaskId),
     Palette,
+    /// The leader menu: actions by key, run by their own key or enter.
+    Leader,
     Resume(TaskId),
     Attach,
     Terminal(TaskId),
@@ -1612,6 +1614,15 @@ impl<'a> Ui<'a> {
                     .collect();
                 self.pick("Run a command", PickPurpose::Palette, items, 0, true);
             }
+            Leader => {
+                // Move keys are left out: they move through the menu itself.
+                let items = Action::ALL
+                    .iter()
+                    .filter(|a| a.group() != "Move" && !matches!(a, Leader))
+                    .map(|a| PickItem::new(self.keymap.keys_for(*a).join(", "), a.description(), a.name()))
+                    .collect();
+                self.pick("Leader", PickPurpose::Leader, items, 0, false);
+            }
             Help => self.show_help(),
             CycleTheme => {
                 let names = self.app.cfg.theme_names();
@@ -2384,8 +2395,11 @@ impl<'a> Ui<'a> {
             Dialog::Picker(mut p) => {
                 let count = p.visible().len();
                 let typing = p.filter.is_some();
+                let leader = p.purpose == PickPurpose::Leader;
                 match (key.code, key.ctrl) {
-                    (KeyCode::Esc, _) | (KeyCode::Char('c'), true) => return None,
+                    (KeyCode::Esc, _) => return None,
+                    // In the leader menu ctrl-c is the listed quit key.
+                    (KeyCode::Char('c'), true) if !leader => return None,
                     (KeyCode::Enter, _) => {
                         let value = p.visible().get(p.selected).map(|i| i.value.clone())?;
                         return self.picked(p.purpose, &value);
@@ -2399,6 +2413,8 @@ impl<'a> Ui<'a> {
                     }
                     _ => match self.nav(key) {
                         Some(Action::Back) => return None,
+                        Some(Action::Leader) if leader => return None,
+                        Some(a) if leader && p.items.iter().any(|i| i.value == a.name()) => return self.act(a),
                         Some(a) => {
                             if let Some(by) = self.scroll_amount(a) {
                                 move_by(&mut p.selected, count, by);
@@ -2976,7 +2992,7 @@ impl<'a> Ui<'a> {
                     self.move_task(id, stage);
                 }
             }
-            PickPurpose::Palette => {
+            PickPurpose::Palette | PickPurpose::Leader => {
                 if let Some(action) = Action::from_name(value) {
                     return self.act(action);
                 }

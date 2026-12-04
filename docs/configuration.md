@@ -91,8 +91,12 @@ Every action can be rebound, key sequences included. Keys look like `j`, `G`,
 `ctrl-d`, `enter`, `space` or `g g` (a sequence); an empty list unbinds.
 `tms config --keys` lists every action with its current keys.
 
+`leader` (default `,`) opens the leader menu: every command with its key and
+help text.
+
 ```toml
 [keys]
+leader = ["\\"]
 quit = ["ctrl-c", "Z Z"]
 start-agents = ["s", "f5"]
 ```

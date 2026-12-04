@@ -91,6 +91,7 @@ actions! {
     Diff => ("diff", "Review", ["D"], "Show what the branch changes"),
 
     Palette => ("palette", "General", [":"], "Command palette"),
+    Leader => ("leader", "General", [","], "Leader menu: every command with its key"),
     Help => ("help", "General", ["?"], "Show this help"),
     CycleTheme => ("cycle-theme", "General", ["ctrl-t"], "Next colour theme"),
     Refresh => ("refresh", "General", ["ctrl-r"], "Reload and check agent sessions"),

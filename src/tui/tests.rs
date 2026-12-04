@@ -1359,6 +1359,48 @@ fn diff_of_a_task_without_a_branch_says_so() {
 }
 
 #[test]
+fn leader_menu_lists_actions_and_runs_them() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    press(&mut ui, ",");
+    let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("leader opens no menu") };
+    assert_eq!(p.purpose, PickPurpose::Leader);
+    assert!(p.items.iter().all(|i| i.value != "down" && i.value != "leader"), "move keys and itself are not listed");
+    let s = screen_sized(&ui, 130, 60);
+    // Key, action name and help text on one row.
+    assert!(s.lines().any(|l| l.contains(" : ") && l.contains("palette") && l.contains("Command palette")), "{s}");
+    assert!(s.contains("y b") && s.contains("Copy the branch name"), "{s}");
+
+    // j/k and arrows move, enter runs: the third item is the review queue.
+    press(&mut ui, "j k j down enter");
+    assert_eq!(ui.view, View::Review);
+    assert!(ui.dialog.is_none());
+    // A listed key runs its action, sequences included.
+    press(&mut ui, ", 2");
+    assert_eq!(ui.view, View::List);
+    assert!(ui.dialog.is_none());
+    press(&mut ui, ", ?");
+    assert!(screen(&ui).contains("Keys"));
+    press(&mut ui, "esc , d");
+    assert!(ui.dialog.is_some(), "waits for the rest of 'd d'");
+    // Esc, q and the leader again close it; ctrl-c is the listed quit.
+    for close in [", esc", ", q", ", ,"] {
+        press(&mut ui, close);
+        assert!(ui.dialog.is_none(), "{close}");
+    }
+    assert_eq!(press(&mut ui, ", ctrl-c"), Some(Effect::Quit));
+
+    // The leader key comes from the [keys] table.
+    let mut fx = Fx::seeded();
+    fx.app.cfg.keys.insert("leader".into(), vec!["\\".into()]);
+    let mut ui = fx.ui();
+    press(&mut ui, ",");
+    assert!(ui.dialog.is_none());
+    press(&mut ui, "\\");
+    assert!(matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.purpose == PickPurpose::Leader));
+}
+
+#[test]
 fn palette_help_theme_and_refresh() {
     let fx = Fx::seeded();
     let mut ui = fx.ui();

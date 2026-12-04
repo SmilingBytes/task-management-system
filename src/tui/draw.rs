@@ -15,7 +15,9 @@ use super::action::Action;
 use super::form::{FieldKind, Form};
 use super::keymap::Key;
 use super::markdown;
-use super::state::{is_files, Confirm, ConfirmPurpose, Detail, Dialog, Hit, Picker, Tab, TextView, Ui, View};
+use super::state::{
+    is_files, Confirm, ConfirmPurpose, Detail, Dialog, Hit, PickPurpose, Picker, Tab, TextView, Ui, View,
+};
 use crate::cli::render::ago;
 use crate::config::icons::IconSet;
 use crate::domain::agent::{combined_progress, is_paused};
@@ -540,6 +542,7 @@ impl Painter<'_, '_> {
                 (Attach, "attach"),
                 (New, "new"),
                 (StageNext, "advance"),
+                (Leader, "menu"),
                 (Palette, "commands"),
                 (Help, "help"),
             ],
@@ -2387,9 +2390,12 @@ impl Painter<'_, '_> {
         let t = &self.ui.theme;
         let items = p.visible();
         let extra = if p.filter.is_some() { 2 } else { 0 };
+        let leader = p.purpose == PickPurpose::Leader;
         let label_width = items.iter().map(|i| i.label.width()).max().unwrap_or(10);
         let detail_width = items.iter().map(|i| i.detail.width()).max().unwrap_or(0);
-        let width = ((label_width + detail_width + 10).max(p.title.width() + 6).max(36) as u16)
+        let name_width = if leader { items.iter().map(|i| i.value.width()).max().unwrap_or(0) + 3 } else { 0 };
+        let width = ((label_width + name_width + detail_width + 10).max(p.title.width() + 6).max(36) as u16)
+            .min(if leader { 96 } else { u16::MAX })
             .min(area.width.saturating_sub(4));
         let rows = (p.items.len() as u16).min(area.height.saturating_sub(8)).max(1);
         let inner = self.popup(f, area, &p.title, width, rows + extra + 3);
@@ -2411,6 +2417,22 @@ impl Painter<'_, '_> {
             let style = if selected { Style::new().bg(t.selection).add_modifier(Modifier::BOLD) } else { Style::new() };
             let marker = if selected { self.icon("selected") } else { " " };
             let room = (inner.width as usize).saturating_sub(3);
+            if leader {
+                // key cap · action name · faded help text
+                let cap = format!(" {:<label_width$} ", fit(&item.label, label_width));
+                let name = format!(" {:<w$}", item.value, w = name_width - 1);
+                let rest = room.saturating_sub(cap.width() + name.width());
+                let line = Line::from(vec![
+                    Span::styled(format!("{marker} "), Style::new().fg(t.accent)),
+                    Span::styled(cap, Style::new().fg(t.accent).bg(t.bg).add_modifier(Modifier::BOLD)),
+                    Span::styled(name, Style::new().fg(t.text)),
+                    Span::styled(fit(&item.detail, rest), Style::new().fg(t.faint).add_modifier(Modifier::ITALIC)),
+                ]);
+                let rect = Rect { y: y + row as u16, height: 1, ..inner };
+                self.ui.hit(rect, Hit::Item(row + offset));
+                f.render_widget(Paragraph::new(line).style(style), rect);
+                continue;
+            }
             let label = fit(&item.label, room);
             let gap = room.saturating_sub(label.width() + item.detail.width()).max(1);
             let line = Line::from(vec![
@@ -2429,7 +2451,11 @@ impl Painter<'_, '_> {
                 Rect { y, height: 1, ..inner },
             );
         }
-        self.keys_line(f, inner, "enter choose · esc cancel");
+        self.keys_line(
+            f,
+            inner,
+            if leader { "key run · j/k move · enter run · esc close" } else { "enter choose · esc cancel" },
+        );
     }
 
     fn confirm(&self, f: &mut Frame, area: Rect, c: &Confirm) {

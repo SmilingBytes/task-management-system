@@ -48,8 +48,13 @@ Run `tms` to open the board.
 | `/`, `f`, `S`, `p` | Search, filter, sort, project |
 | `space` | Agents view: mark an agent |
 | `ctrl-e`, `ctrl-s` | In forms: open `$EDITOR`, save |
-| `:`, `?` | Command palette, help |
+| `,`, `:`, `?` | Leader menu, command palette, help |
 | `ctrl-t`, `ctrl-r`, `ctrl-c` | Next theme, reload, quit |
+
+Press `,` (the leader key) in any view for a menu of every command with its
+key and a short description: press a listed key, or move with `j`/`k` or the
+arrows and press `enter`. `esc`, `q` or `,` again closes it. Rebind it with
+`leader = ["\\"]` under [`[keys]`](configuration.md#keys).
 
 Press `?` in any view for the full list, or run `tms config --keys`. Every key
 can be [rebound](configuration.md#keys).
