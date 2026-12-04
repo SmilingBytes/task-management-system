@@ -22,6 +22,12 @@ refresh_ms = 1000
 # length back from now such as "1h", "12h", "24h", "30d", "90m", "2w".
 # `U` in the TUI picks one and saves it here.
 usages = "today"
+# How agent terminals (attach, resume), the watch view and task shells open:
+# "fullscreen" or "boxed" in a window. M (alt-M in terminals) switches it there.
+attach_view = "fullscreen"
+resume_view = "fullscreen"
+watch_view = "fullscreen"
+shell_view = "fullscreen"
 
 [agent]
 # A claim without a heartbeat for this long is shown as stale and may be

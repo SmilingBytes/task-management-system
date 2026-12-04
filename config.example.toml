@@ -13,6 +13,7 @@ backdrop_effect = "frost"    # frost: tinted, text dissolved | tint: darkened | 
 backdrop_color = "#000000"  # laid over the screen behind popups and boxed views
 backdrop_opacity = 60       # 0 see-through .. 100 solid
 refresh_ms = 1000
+attach_view = "fullscreen" # fullscreen | boxed; also resume_view, watch_view, shell_view
 
 [agent]
 lease_secs = 900        # a claim without a heartbeat for this long is stale
