@@ -36,6 +36,27 @@ pub fn section(files: &[String]) -> String {
     format!("\n\n## Attached files\n\nRead these files; they are part of the request:\n{}\n", list.join("\n"))
 }
 
+/// Claude Code settings (for `--settings`) that let the agent read exactly
+/// these files without asking; empty without files. Each path is escaped so
+/// glob characters in a name match only that name.
+pub fn allow_read(files: &[String]) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+    let escape = |f: &String| {
+        f.chars().fold(String::new(), |mut s, c| {
+            if "*?[]\\".contains(c) {
+                s.push('\\');
+            }
+            s.push(c);
+            s
+        })
+    };
+    // `//` marks an absolute path in a permission rule.
+    let rules: Vec<String> = files.iter().map(|f| format!("Read(/{})", escape(f))).collect();
+    serde_json::json!({ "permissions": { "allow": rules } }).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,6 +82,14 @@ mod tests {
         assert!(check(&dir.path().join("nope.txt").display().to_string()).is_err());
         assert!(check(&dir.path().display().to_string()).unwrap_err().to_string().contains("not a file"));
         assert_eq!(check(" \n").unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn read_access_names_only_the_given_files() {
+        assert_eq!(allow_read(&[]), "");
+        let s: serde_json::Value =
+            serde_json::from_str(&allow_read(&["/a/b c.pdf".into(), "/d/x[1]*.md".into()])).unwrap();
+        assert_eq!(s["permissions"]["allow"], serde_json::json!(["Read(//a/b c.pdf)", r"Read(//d/x\[1\]\*.md)"]));
     }
 
     #[test]

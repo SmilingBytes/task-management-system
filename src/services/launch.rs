@@ -164,6 +164,7 @@ impl<'a> Launcher<'a> {
         extra: &str,
         files: &[String],
     ) -> Result<Launched> {
+        let allow_read = crate::services::files::allow_read(files);
         let files = crate::services::files::section(files);
         let resume = start_prompt.is_none();
         let brief_file = self.write_brief(task, &session.name)?;
@@ -194,6 +195,7 @@ impl<'a> Launcher<'a> {
             ("prompt", prompt),
             ("brief", brief_file.clone()),
             ("task", key.clone()),
+            ("allow_read", allow_read),
         ]);
         let template = match (&runner.resume, resume) {
             (Some(r), true) => r,
@@ -1231,6 +1233,11 @@ pub(crate) mod tests {
         let lines: Vec<String> = f.shell.lines().into_iter().filter(|l| l.contains("new-session")).collect();
         assert!(lines[0].contains("## Attached files") && lines[0].contains("- /docs/spec.pdf"), "{}", lines[0]);
         assert!(!lines[0].contains("a.png"), "each agent gets only its own files");
+        assert!(
+            lines[0].contains(r#"--settings '\''{"permissions":{"allow":["Read(//docs/spec.pdf)"]}}'\''"#),
+            "{}",
+            lines[0]
+        );
         assert!(
             lines[1].contains(r"-fe '\''## Attached files") && lines[1].contains("- /docs/a.png\n- /docs/b.md"),
             "{}",

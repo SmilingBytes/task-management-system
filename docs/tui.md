@@ -92,7 +92,9 @@ desktop (on a server, over ssh), press `ctrl-e` instead: the list opens in
 
 In the start-agents dialog, **Attach files** is off by default. Switch it on
 and each agent row gets a files column, filled the same way; that agent's first
-prompt lists them, whatever prompt it starts with, even an empty one.
+prompt lists them (by path), whatever prompt it starts with, even an empty one.
+A Claude agent may also read those files, and only those, without asking
+permission; writing to them still asks. Other runners keep their own rules.
 
 Switch it off to fill the fields yourself, then save with `ctrl-s`. Duplicates
 and follow-ups open with it off, since their fields are already filled.
