@@ -63,7 +63,7 @@ under [`[keys]`](configuration.md#keys).
 The footer's right end shows tokens used and their estimated cost. Press `U`
 (or click the total) to pick the time range it covers: all time, last hour,
 12 hours, 24 hours, today, 30 days, or a custom length such as `90m`, `3d` or
-`2w`. The choice is saved as [`ui.usage_range`](configuration.md) and shown
+`2w`. The choice is saved as [`ui.usages`](configuration.md) and shown
 before the total, e.g. `24h · 1.2M tokens`.
 
 ### Watching a conversation

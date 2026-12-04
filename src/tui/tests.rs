@@ -1152,7 +1152,7 @@ fn footer_usage_total_follows_the_saved_time_range() {
     {
         let ui = fx.ui();
         let footer = footer_line(&ui);
-        assert!(footer.contains("705.0k tokens") && !footer.contains("24h"), "{footer}");
+        assert!(footer.contains("today · 5.0k tokens"), "today by default: {footer}");
         // Every view's footer offers the leader menu.
         assert!(footer.contains(", ") && footer.contains("menu"), "{footer}");
     }
@@ -1160,11 +1160,11 @@ fn footer_usage_total_follows_the_saved_time_range() {
         let mut ui = fx.ui();
         press(&mut ui, "U");
         assert!(screen(&ui).contains("Token and cost total over"));
-        assert_eq!(press(&mut ui, "j j j enter"), Some(Effect::Reload("Usage total: Last 24 hours".into())));
+        assert_eq!(press(&mut ui, "k enter"), Some(Effect::Reload("Usage total: Last 24 hours".into())));
     }
     fx.app.cfg = Config::load(&fx.app.paths).unwrap();
-    assert_eq!(fx.app.cfg.ui.usage_range, "24h");
-    assert!(std::fs::read_to_string(&fx.app.paths.config_file).unwrap().contains("usage_range = \"24h\""));
+    assert_eq!(fx.app.cfg.ui.usages, "24h");
+    assert!(std::fs::read_to_string(&fx.app.paths.config_file).unwrap().contains("usages = \"24h\""));
     {
         let ui = fx.ui();
         let footer = footer_line(&ui);
@@ -1177,7 +1177,7 @@ fn footer_usage_total_follows_the_saved_time_range() {
         assert!(form_error(&ui).contains("must be all, today"), "{}", form_error(&ui));
         press(&mut ui, "ctrl-u");
         type_text(&mut ui, "3d");
-        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved ui.usage_range".into())));
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved ui.usages".into())));
     }
     fx.app.cfg = Config::load(&fx.app.paths).unwrap();
     let mut ui = fx.ui();

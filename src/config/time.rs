@@ -76,8 +76,7 @@ impl TimeConfig {
     /// Start of a usage time range: `all` (no start), `today` (local
     /// midnight) or a length back from `now` such as `90m`, `24h`, `30d`, `2w`.
     pub fn range_start(&self, range: &str, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>, String> {
-        let bad =
-            || format!("ui.usage_range = \"{range}\" must be all, today or a length such as 1h, 24h, 30d, 90m or 2w");
+        let bad = || format!("ui.usages = \"{range}\" must be all, today or a length such as 1h, 24h, 30d, 90m or 2w");
         match range.trim() {
             "all" => return Ok(None),
             "today" => {

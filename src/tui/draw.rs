@@ -655,7 +655,7 @@ impl Painter<'_, '_> {
         let ui = self.ui;
         let t = &ui.theme;
         let usage = &ui.data.usage_total;
-        let range = match ui.app.cfg.ui.usage_range.as_str() {
+        let range = match ui.app.cfg.ui.usages.as_str() {
             "all" => String::new(),
             "today" => "today · ".to_string(),
             r => format!("{r} · "),

@@ -47,7 +47,7 @@ pub struct UiConfig {
     pub backdrop_opacity: u8,
     pub refresh_ms: u64,
     /// Time range of the footer's token and cost total: `all`, `today`, `24h`, `30d` …
-    pub usage_range: String,
+    pub usages: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -211,6 +211,12 @@ impl Config {
             if let Some(agent) = t.get_mut("agent").and_then(toml::Value::as_table_mut) {
                 agent.remove("default_host");
             }
+            // ui.usages was renamed ui.usages.
+            if let Some(ui) = t.get_mut("ui").and_then(toml::Value::as_table_mut) {
+                if let Some(v) = ui.remove("usage_range") {
+                    ui.entry("usages").or_insert(v);
+                }
+            }
         }
         merge(&mut value, over);
         let mut cfg: Config = value.try_into().map_err(|e: toml::de::Error| Error::Config(e.to_string()))?;
@@ -297,7 +303,7 @@ impl Config {
             return bad("ui.refresh_ms must be at least 100".to_string());
         }
         self.time.validate().map_err(Error::Config)?;
-        self.time.range_start(&self.ui.usage_range, chrono::Utc::now()).map_err(Error::Config)?;
+        self.time.range_start(&self.ui.usages, chrono::Utc::now()).map_err(Error::Config)?;
         crate::domain::naming::check_role(&self.agent.default_role).map_err(|e| Error::Config(e.to_string()))?;
         for (name, r) in &self.runners {
             if r.bin.trim().is_empty() || r.start.trim().is_empty() {
@@ -405,6 +411,12 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_old_usage_range_name_still_loads() {
+        assert_eq!(Config::defaults().ui.usages, "today");
+        assert_eq!(Config::from_user_toml("[ui]\nusage_range = \"24h\"").unwrap().ui.usages, "24h");
+    }
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())

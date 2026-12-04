@@ -405,7 +405,7 @@ pub struct Data {
     pub counts: BTreeMap<i64, (usize, usize)>,
     pub sessions: Vec<Session>,
     pub usage: BTreeMap<TaskId, UsageSummary>,
-    /// Every task's usage within `ui.usage_range`, for the footer.
+    /// Every task's usage within `ui.usages`, for the footer.
     pub usage_total: UsageSummary,
     /// Criteria and evidence counts of the tasks in review.
     pub checks: BTreeMap<TaskId, Checks>,
@@ -657,7 +657,7 @@ impl<'a> Ui<'a> {
             );
         }
         self.data.usage = usage::by_task(&ctx, &app.cfg.pricing)?;
-        let since = app.cfg.time.range_start(&app.cfg.ui.usage_range, ctx.now()).map_err(Error::Config)?;
+        let since = app.cfg.time.range_start(&app.cfg.ui.usages, ctx.now()).map_err(Error::Config)?;
         self.data.usage_total = usage::total_since(&ctx, &app.cfg.pricing, since)?;
         self.data.detail = match &self.detail {
             Some(d) => match tasks::detail(&ctx, d.task) {
@@ -1912,7 +1912,7 @@ impl<'a> Ui<'a> {
                 self.pick(&format!("Leader · {here}"), PickPurpose::Leader, items, 0, false);
             }
             UsageRange => {
-                let current = self.app.cfg.ui.usage_range.clone();
+                let current = self.app.cfg.ui.usages.clone();
                 let mut items: Vec<PickItem> = USAGE_RANGES.iter().map(|(v, l)| PickItem::new(*l, "", *v)).collect();
                 let at = items.iter().position(|i| i.value == current).unwrap_or_else(|| {
                     items.push(PickItem::new(range_label(&current), "custom", current.clone()));
@@ -3793,12 +3793,12 @@ impl<'a> Ui<'a> {
                 }
             }
             PickPurpose::UsageRange if value == "custom" => {
-                let field = Field::text("value", "Range", &app.cfg.ui.usage_range)
+                let field = Field::text("value", "Range", &app.cfg.ui.usages)
                     .hint("A length back from now: 90m, 6h, 3d, 2w; or all, today");
-                self.form(FormPurpose::Setting("ui.usage_range".into()), Form::new("Custom time range", vec![field]));
+                self.form(FormPurpose::Setting("ui.usages".into()), Form::new("Custom time range", vec![field]));
             }
             PickPurpose::UsageRange => {
-                return match config_edit::set(&app.paths, "ui.usage_range", value) {
+                return match config_edit::set(&app.paths, "ui.usages", value) {
                     Ok(_) => Some(Effect::Reload(format!("Usage total: {}", range_label(value)))),
                     Err(e) => {
                         self.fail(e);
@@ -4053,7 +4053,7 @@ fn fuzzy(text: &str, query: &str) -> bool {
     query.chars().flat_map(char::to_lowercase).filter(|c| !c.is_whitespace()).all(|q| chars.any(|c| c == q))
 }
 
-/// The ranges the usage picker offers, as `(ui.usage_range, label)`.
+/// The ranges the usage picker offers, as `(ui.usages, label)`.
 pub const USAGE_RANGES: &[(&str, &str)] = &[
     ("all", "All time"),
     ("1h", "Last hour"),
@@ -4063,7 +4063,7 @@ pub const USAGE_RANGES: &[(&str, &str)] = &[
     ("30d", "Last 30 days"),
 ];
 
-/// How a `ui.usage_range` reads: `Last 24 hours`, or `Last 90m` for a custom one.
+/// How a `ui.usages` reads: `Last 24 hours`, or `Last 90m` for a custom one.
 pub fn range_label(range: &str) -> String {
     USAGE_RANGES.iter().find(|(v, _)| *v == range).map_or_else(|| format!("Last {range}"), |(_, l)| l.to_string())
 }
