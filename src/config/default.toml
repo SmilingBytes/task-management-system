@@ -71,7 +71,7 @@ timezone = "UTC"
 # Key bindings: action = ["key", "other key"]. Keys look like "j", "G",
 # "ctrl-d", "enter", "space", "g g" (a sequence). An empty list unbinds.
 # `tms config --keys` lists every action with its current keys.
-# `leader` (default ",") opens a menu of every action with its key.
+# `leader` (default ",") opens a menu of the actions that work in the current view.
 [keys]
 
 # Icon overrides: name = "glyph". `tms config --icons` lists the names.

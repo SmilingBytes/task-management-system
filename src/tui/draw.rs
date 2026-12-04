@@ -2387,15 +2387,15 @@ impl Painter<'_, '_> {
     }
 
     fn picker(&self, f: &mut Frame, area: Rect, p: &Picker) {
+        if p.purpose == PickPurpose::Leader {
+            return self.leader_menu(f, area, p);
+        }
         let t = &self.ui.theme;
         let items = p.visible();
         let extra = if p.filter.is_some() { 2 } else { 0 };
-        let leader = p.purpose == PickPurpose::Leader;
         let label_width = items.iter().map(|i| i.label.width()).max().unwrap_or(10);
         let detail_width = items.iter().map(|i| i.detail.width()).max().unwrap_or(0);
-        let name_width = if leader { items.iter().map(|i| i.value.width()).max().unwrap_or(0) + 3 } else { 0 };
-        let width = ((label_width + name_width + detail_width + 10).max(p.title.width() + 6).max(36) as u16)
-            .min(if leader { 96 } else { u16::MAX })
+        let width = ((label_width + detail_width + 10).max(p.title.width() + 6).max(36) as u16)
             .min(area.width.saturating_sub(4));
         let rows = (p.items.len() as u16).min(area.height.saturating_sub(8)).max(1);
         let inner = self.popup(f, area, &p.title, width, rows + extra + 3);
@@ -2417,22 +2417,6 @@ impl Painter<'_, '_> {
             let style = if selected { Style::new().bg(t.selection).add_modifier(Modifier::BOLD) } else { Style::new() };
             let marker = if selected { self.icon("selected") } else { " " };
             let room = (inner.width as usize).saturating_sub(3);
-            if leader {
-                // key cap · action name · faded help text
-                let cap = format!(" {:<label_width$} ", fit(&item.label, label_width));
-                let name = format!(" {:<w$}", item.value, w = name_width - 1);
-                let rest = room.saturating_sub(cap.width() + name.width());
-                let line = Line::from(vec![
-                    Span::styled(format!("{marker} "), Style::new().fg(t.accent)),
-                    Span::styled(cap, Style::new().fg(t.accent).bg(t.bg).add_modifier(Modifier::BOLD)),
-                    Span::styled(name, Style::new().fg(t.text)),
-                    Span::styled(fit(&item.detail, rest), Style::new().fg(t.faint).add_modifier(Modifier::ITALIC)),
-                ]);
-                let rect = Rect { y: y + row as u16, height: 1, ..inner };
-                self.ui.hit(rect, Hit::Item(row + offset));
-                f.render_widget(Paragraph::new(line).style(style), rect);
-                continue;
-            }
             let label = fit(&item.label, room);
             let gap = room.saturating_sub(label.width() + item.detail.width()).max(1);
             let line = Line::from(vec![
@@ -2451,11 +2435,92 @@ impl Painter<'_, '_> {
                 Rect { y, height: 1, ..inner },
             );
         }
-        self.keys_line(
-            f,
-            inner,
-            if leader { "key run · j/k move · enter run · esc close" } else { "enter choose · esc cancel" },
-        );
+        self.keys_line(f, inner, "enter choose · esc cancel");
+    }
+
+    /// The leader menu: actions in their groups, each a key cap, a name and
+    /// faded help, with an accent bar on the selected one.
+    fn leader_menu(&self, f: &mut Frame, area: Rect, p: &Picker) {
+        let t = &self.ui.theme;
+        let items = p.visible();
+        // A heading before each group, a blank line between groups.
+        enum Row {
+            Gap,
+            Head(&'static str),
+            Item(usize),
+        }
+        let mut lines = Vec::new();
+        let mut group = "";
+        for (i, item) in items.iter().enumerate() {
+            let g = Action::from_name(&item.value).map_or("", |a| a.group());
+            if g != group {
+                if !group.is_empty() {
+                    lines.push(Row::Gap);
+                }
+                lines.push(Row::Head(g));
+                group = g;
+            }
+            lines.push(Row::Item(i));
+        }
+        let key_w = items.iter().map(|i| i.label.width()).max().unwrap_or(1).max(3);
+        let name_w = items.iter().map(|i| label_of(&i.value).width()).max().unwrap_or(0);
+        let width = 84.min(area.width.saturating_sub(4));
+        let rows = (lines.len() as u16).min(area.height.saturating_sub(8)).max(1);
+        // One blank row above and below the list, then the keys line.
+        let inner = self.popup(f, area, &format!("{} {}", self.icon("logo"), p.title), width, rows + 5);
+        let at = lines.iter().position(|r| matches!(r, Row::Item(i) if *i == p.selected)).unwrap_or(0);
+        // Keep the selected row in view, with its heading when it fits.
+        let offset = at.saturating_sub(rows as usize - 1);
+        for (n, line) in lines.iter().skip(offset).take(rows as usize).enumerate() {
+            let rect = Rect { y: inner.y + 1 + n as u16, height: 1, ..inner };
+            let line = match line {
+                Row::Gap => continue,
+                Row::Head(g) => {
+                    let head = format!("  {} ", g.to_uppercase());
+                    let rule = "─".repeat((rect.width as usize).saturating_sub(head.width() + 1));
+                    Line::from(vec![
+                        Span::styled(head, Style::new().fg(t.accent).add_modifier(Modifier::BOLD)),
+                        Span::styled(rule, Style::new().fg(t.border)),
+                    ])
+                }
+                Row::Item(i) => {
+                    let (item, selected) = (items[*i], *i == p.selected);
+                    let cap = if selected {
+                        Style::new().bg(t.accent).fg(t.panel).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::new().bg(t.selection).fg(t.accent).add_modifier(Modifier::BOLD)
+                    };
+                    let name = label_of(&item.value);
+                    let help = if item.value.starts_with("view-") && item.detail == name {
+                        format!("Go to the {} view", name.to_lowercase())
+                    } else {
+                        item.detail.clone()
+                    };
+                    let used = 2 + key_w + 2 + 2 + name_w + 2;
+                    let mut spans = vec![Span::styled(if selected { "▌ " } else { "  " }, Style::new().fg(t.accent))];
+                    spans.extend(self.pill(format!(" {:>key_w$} ", item.label), cap));
+                    let name_style = if selected {
+                        Style::new().fg(t.text).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::new().fg(t.text)
+                    };
+                    spans.push(Span::styled(format!("  {name:<name_w$}  "), name_style));
+                    spans.push(Span::styled(
+                        fit(&help, (rect.width as usize).saturating_sub(used)),
+                        Style::new().fg(t.faint).add_modifier(Modifier::ITALIC),
+                    ));
+                    self.ui.hit(rect, Hit::Item(*i));
+                    let bg = if selected { Style::new().bg(t.selection) } else { Style::new() };
+                    Line::from(spans).style(bg)
+                }
+            };
+            f.render_widget(Paragraph::new(line), rect);
+        }
+        if items.is_empty() {
+            let rect = Rect { y: inner.y + 1, height: 1, ..inner };
+            f.render_widget(Span::styled("  nothing to do here", Style::new().fg(t.faint)), rect);
+        }
+        self.keys_line(f, inner, "j/k move · enter run · esc close");
     }
 
     fn confirm(&self, f: &mut Frame, area: Rect, c: &Confirm) {
@@ -2526,6 +2591,14 @@ fn bar(frac: f64, width: usize) -> String {
         s.push(['▏', '▎', '▍', '▌', '▋', '▊', '▉'][eighths % 8 - 1]);
     }
     format!("{s:<width$}")
+}
+
+/// An action's name as a menu label: `copy-branch` reads "Copy branch",
+/// `view-board` reads "Board".
+fn label_of(name: &str) -> String {
+    let words = name.strip_prefix("view-").unwrap_or(name).replace('-', " ");
+    let mut chars = words.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -1366,10 +1366,12 @@ fn leader_menu_lists_actions_and_runs_them() {
     let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("leader opens no menu") };
     assert_eq!(p.purpose, PickPurpose::Leader);
     assert!(p.items.iter().all(|i| i.value != "down" && i.value != "leader"), "move keys and itself are not listed");
-    let s = screen_sized(&ui, 130, 60);
-    // Key, action name and help text on one row.
-    assert!(s.lines().any(|l| l.contains(" : ") && l.contains("palette") && l.contains("Command palette")), "{s}");
-    assert!(s.contains("y b") && s.contains("Copy the branch name"), "{s}");
+    let s = screen_sized(&ui, 130, 80);
+    assert!(s.contains("Leader · Board") && s.contains("TASK") && s.contains("GENERAL"), "{s}");
+    // Key, label and help text on one row.
+    assert!(s.lines().any(|l| l.contains(" : ") && l.contains("Palette") && l.contains("Command palette")), "{s}");
+    assert!(s.lines().any(|l| l.contains("y b") && l.contains("Copy branch") && l.contains("Copy the branch name")));
+    assert!(s.contains("Go to the list view") && !s.contains("quit view"), "{s}");
 
     // j/k and arrows move, enter runs: the third item is the review queue.
     press(&mut ui, "j k j down enter");
@@ -1389,6 +1391,32 @@ fn leader_menu_lists_actions_and_runs_them() {
         assert!(ui.dialog.is_none(), "{close}");
     }
     assert_eq!(press(&mut ui, ", ctrl-c"), Some(Effect::Quit));
+
+    // Only what works in the current view is listed.
+    let listed = |ui: &Ui| match &ui.dialog {
+        Some(Dialog::Picker(p)) => p.items.iter().map(|i| i.value.clone()).collect::<Vec<_>>(),
+        _ => panic!("no menu"),
+    };
+    press(&mut ui, "1 ,");
+    let board = listed(&ui);
+    assert!(board.iter().any(|a| a == "copy-branch") && board.iter().any(|a| a == "start-agents"));
+    assert!(!board.iter().any(|a| a == "approve" || a == "open-link" || a == "toggle-criterion"), "{board:?}");
+    press(&mut ui, "esc 5 ,");
+    let projects = listed(&ui);
+    assert!(projects.iter().any(|a| a == "edit") && projects.iter().any(|a| a == "archive"));
+    assert!(!projects.iter().any(|a| a == "copy-branch" || a == "search" || a == "sort"), "{projects:?}");
+    assert!(screen(&ui).contains("Leader · Projects"));
+    press(&mut ui, "esc 4 ,");
+    let agents = listed(&ui);
+    assert!(agents.iter().any(|a| a == "search") && !agents.iter().any(|a| a == "attach" || a == "new"), "{agents:?}");
+    press(&mut ui, "esc 1 enter ,");
+    let detail = listed(&ui);
+    assert!(detail.iter().any(|a| a == "toggle-criterion") && !detail.iter().any(|a| a == "search"), "{detail:?}");
+    assert!(screen(&ui).contains("Leader · T-"));
+    // A key whose action is not listed here does nothing in the menu.
+    press(&mut ui, "esc esc 5 , y b");
+    assert!(ui.dialog.is_some());
+    press(&mut ui, "esc");
 
     // The leader key comes from the [keys] table.
     let mut fx = Fx::seeded();

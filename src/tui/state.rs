@@ -1135,6 +1135,41 @@ impl<'a> Ui<'a> {
         }
     }
 
+    /// Whether an action does something where the user is now. The leader
+    /// menu lists only these; the keys themselves stay bound everywhere.
+    pub fn available(&self, action: Action) -> bool {
+        use Action::*;
+        let (view, detail) = (self.view, self.detail.as_ref());
+        let lists = detail.is_none();
+        let agents = self.in_agents();
+        let in_config = lists && view == View::Config;
+        let in_projects = lists && view == View::Projects;
+        // A task is selected in a task view or opened in its detail.
+        let task =
+            self.selected_task_id().filter(|_| !lists || matches!(view, View::Board | View::List | View::Review));
+        let task_or_agent = task.is_some() || (agents && !self.agent_rows().is_empty());
+        match action {
+            Leader => false,
+            PickProject => lists && matches!(view, View::Board | View::List | View::Review),
+            Search | Filter => lists && view != View::Projects,
+            Sort => lists && matches!(view, View::Board | View::List | View::Review | View::Agents),
+            New => detail.map_or(view != View::Review && view != View::Agents, |d| d.tab == Tab::Notes),
+            Edit => in_config || (in_projects && self.selected_project().is_some()) || task.is_some(),
+            Archive => {
+                (in_config && (self.config_runner().is_some() || self.config_price().is_some()))
+                    || (in_projects && self.selected_project().is_some())
+                    || task.is_some()
+            }
+            OpenLink => task.and_then(|id| self.task(id)).is_some_and(|t| t.link.is_some()),
+            ToggleCriterion => agents || detail.is_some_and(|d| d.tab == Tab::Overview),
+            Resume | Attach | StopAgent | WatchAgent => task_or_agent,
+            Approve | RequestChanges => task.and_then(|id| self.task(id)).is_some_and(|t| t.stage == Stage::Review),
+            FollowUp | Duplicate | StageNext | StagePrev | MoveTo | ToggleBlock | AddCriterion | CopyId
+            | CopyBranch | Terminal | StartAgents | FollowLog | Diff => task.is_some(),
+            _ => true,
+        }
+    }
+
     pub fn act(&mut self, action: Action) -> Option<Effect> {
         use Action::*;
         match action {
@@ -1618,10 +1653,14 @@ impl<'a> Ui<'a> {
                 // Move keys are left out: they move through the menu itself.
                 let items = Action::ALL
                     .iter()
-                    .filter(|a| a.group() != "Move" && !matches!(a, Leader))
+                    .filter(|a| a.group() != "Move" && self.available(**a))
                     .map(|a| PickItem::new(self.keymap.keys_for(*a).join(", "), a.description(), a.name()))
                     .collect();
-                self.pick("Leader", PickPurpose::Leader, items, 0, false);
+                let here = match &self.detail {
+                    Some(d) => format!("{} · {}", format_id(d.task), d.tab.label()),
+                    None => self.view.label().to_string(),
+                };
+                self.pick(&format!("Leader · {here}"), PickPurpose::Leader, items, 0, false);
             }
             Help => self.show_help(),
             CycleTheme => {

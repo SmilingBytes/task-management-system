@@ -51,8 +51,8 @@ Run `tms` to open the board.
 | `,`, `:`, `?` | Leader menu, command palette, help |
 | `ctrl-t`, `ctrl-r`, `ctrl-c` | Next theme, reload, quit |
 
-Press `,` (the leader key) in any view for a menu of every command with its
-key and a short description: press a listed key, or move with `j`/`k` or the
+Press `,` (the leader key) in any view for a menu of the commands that work
+there, grouped, each with its key and a short description: press a listed key, or move with `j`/`k` or the
 arrows and press `enter`. `esc`, `q` or `,` again closes it. Rebind it with
 `leader = ["\\"]` under [`[keys]`](configuration.md#keys).
 
