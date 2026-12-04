@@ -72,7 +72,7 @@ Placeholders: `{model}`, `{conversation}` (an id tms generates per agent),
 `{session}` (the agent's session name), `{prompt}` (the starting prompt),
 `{brief}` (path of the brief file), `{task}` (`T-<id>`), `{allow_read}`
 (Claude Code settings JSON allowing reads of the agent's attached files, empty
-without any; claude's `start` passes it as `[--settings {allow_read}]`). Text in
+without any; claude's `start` and `resume` pass it as `[--settings {allow_read}]`). Text in
 `[square brackets]` is dropped when a placeholder inside it is empty, so
 `[--model {model}]` disappears when no model is chosen.
 
