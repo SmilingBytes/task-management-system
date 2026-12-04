@@ -12,7 +12,7 @@ use crate::tui::keymap::Keymap;
 
 /// Categories of settings, in the order they are listed. Theme colours are
 /// left to the file: there are too many to list one by one.
-pub const GROUPS: &[&str] = &["ui", "time", "agent", "rewrite", "runners", "keys", "icons", "prompts", "pricing"];
+pub const GROUPS: &[&str] = &["ui", "agent", "rewrite", "runners", "prompts", "keys", "time", "icons", "pricing"];
 
 /// What the plain settings mean.
 const ABOUT: &[(&str, &str)] = &[
@@ -127,6 +127,17 @@ impl Config {
             }
         }
         out
+    }
+
+    /// Keys of the settings whose value differs from the built-in default.
+    pub fn changed(&self) -> std::collections::BTreeSet<String> {
+        let defaults: std::collections::BTreeMap<String, String> =
+            Config::defaults().settings().into_iter().map(|s| (s.key, s.value)).collect();
+        self.settings()
+            .into_iter()
+            .filter(|s| defaults.get(&s.key).is_none_or(|d| *d != s.value))
+            .map(|s| s.key)
+            .collect()
     }
 
     /// The current value of a setting, by its dotted key.

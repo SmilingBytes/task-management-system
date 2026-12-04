@@ -59,8 +59,8 @@ actions! {
     ViewConfig => ("view-config", "Views", ["6"], "Configuration: settings, templates, date and time"),
     ToggleView => ("toggle-view", "Views", ["v"], "Switch between board and list"),
     PickProject => ("pick-project", "Views", ["p"], "Filter by project"),
-    Search => ("search", "Views", ["/"], "Search tasks (agents in the agents view)"),
-    Filter => ("filter", "Views", ["f"], "Filter by stack (by status or task in the agents view)"),
+    Search => ("search", "Views", ["/"], "Search tasks (agents or settings in their views)"),
+    Filter => ("filter", "Views", ["f"], "Filter by stack (agents by status or task, settings by category or changed)"),
     Sort => ("sort", "Views", ["S"], "Change the sort order (sort and group in the agents view)"),
 
     New => ("new", "Task", ["n"], "New task, project or note"),

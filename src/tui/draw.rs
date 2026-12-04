@@ -1407,17 +1407,21 @@ impl Painter<'_, '_> {
     fn config(&self, f: &mut Frame, area: Rect) {
         let ui = self.ui;
         let t = &ui.theme;
-        let defaults: std::collections::BTreeMap<String, String> =
-            crate::config::Config::defaults().settings().into_iter().map(|s| (s.key, s.value)).collect();
+        let changed_keys = ui.app.cfg.changed();
         let rows = ui.config_rows();
         let count = rows.len();
         let group = rows.get(ui.config_row).map_or("", |r| r.group);
+        let mut note = format!("  {group} · {count} settings");
+        if let Some(f) = &ui.config_filter {
+            note.push_str(&format!(" · {f}"));
+        }
+        if !ui.config_search.is_empty() {
+            note.push_str(&format!(" · “{}”", ui.config_search));
+        }
+        note.push_str(if ui.config_filtered() { " · esc clears" } else { " · h/l jumps between categories" });
         let head = Line::from(vec![
             Span::styled(" Configuration", Style::new().fg(t.text).add_modifier(Modifier::BOLD)),
-            Span::styled(
-                format!("  {group} · {count} settings · h/l jumps between categories"),
-                Style::new().fg(t.faint),
-            ),
+            Span::styled(note, Style::new().fg(t.faint)),
         ]);
         f.render_widget(head, Rect { height: 1, ..area });
 
@@ -1441,7 +1445,7 @@ impl Painter<'_, '_> {
             }
             let selected = index == ui.config_row;
             // Settings the user changed stand out from the defaults.
-            let changed = r.group != "file" && defaults.get(&r.key).is_none_or(|d| *d != r.value);
+            let changed = r.group != "file" && changed_keys.contains(&r.key);
             let shown = r.value.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
             let mut style = Style::new();
             if selected {

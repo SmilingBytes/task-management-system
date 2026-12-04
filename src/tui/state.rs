@@ -144,6 +144,7 @@ pub enum FormPurpose {
     Note(TaskId),
     Search,
     AgentSearch,
+    ConfigSearch,
     /// One of the settings in `config::edit::SETTINGS`.
     Setting(String),
     /// A starting prompt template: a new one, or the named one.
@@ -191,6 +192,7 @@ pub enum PickPurpose {
     Icons,
     AgentFilter,
     AgentGroup,
+    ConfigFilter,
     /// A past agent whose terminal is gone: `watch:<name>` or `resume:<name>`.
     Reopen,
 }
@@ -400,6 +402,10 @@ pub struct Ui<'a> {
     pub agent_marks: BTreeSet<String>,
     pub project_row: usize,
     pub config_row: usize,
+    /// Configuration view: fuzzy search, and a filter that is a category
+    /// name or `changed` (settings that differ from the default).
+    pub config_search: String,
+    pub config_filter: Option<String>,
     pub detail: Option<Detail>,
     pub dialog: Option<Dialog>,
     pub pending: Vec<Key>,
@@ -462,6 +468,8 @@ impl<'a> Ui<'a> {
             agent_marks: BTreeSet::new(),
             project_row: 0,
             config_row: 0,
+            config_search: String::new(),
+            config_filter: None,
             detail: None,
             dialog: None,
             pending: Vec::new(),
@@ -1206,6 +1214,20 @@ impl<'a> Ui<'a> {
                 }
                 self.pick("Sort and group agents", PickPurpose::AgentGroup, items, at, false);
             }
+            Search if self.view == View::Config => {
+                let field = Field::text("q", "Search", &self.config_search)
+                    .hint("Fuzzy: matches setting, value or description. Empty clears it.");
+                self.form(FormPurpose::ConfigSearch, Form::new("Search settings", vec![field]));
+            }
+            Filter if self.view == View::Config => {
+                let mut items = vec![
+                    PickItem::new("Every setting", "", "all"),
+                    PickItem::new("changed", "differs from the default", "changed"),
+                ];
+                items.extend(config_edit::GROUPS.iter().chain(&["file"]).map(|g| PickItem::new(*g, "category", *g)));
+                let selected = items.iter().position(|i| Some(&i.value) == self.config_filter.as_ref()).unwrap_or(0);
+                self.pick("Show settings", PickPurpose::ConfigFilter, items, selected, false);
+            }
             Search => {
                 let field = Field::text("q", "Search", &self.search)
                     .hint("Matches title, branch or id. Empty clears the search.");
@@ -1596,6 +1618,11 @@ impl<'a> Ui<'a> {
             self.agent_task = None;
             self.agent_marks.clear();
             self.say("Agent filters and marks cleared");
+        } else if self.view == View::Config && self.config_filtered() {
+            self.config_search.clear();
+            self.config_filter = None;
+            self.config_row = 0;
+            self.say("Filters cleared");
         } else if !self.search.is_empty() || self.stack.is_some() || self.show_archived {
             self.search.clear();
             self.stack = None;
@@ -2416,6 +2443,15 @@ impl<'a> Ui<'a> {
             value: self.app.paths.config_file.display().to_string(),
             about: "The whole file, theme colours included".to_string(),
         });
+        let changed = if self.config_filter.as_deref() == Some("changed") { cfg.changed() } else { Default::default() };
+        rows.retain(|r| {
+            let kept = match self.config_filter.as_deref() {
+                None => true,
+                Some("changed") => r.group != "file" && changed.contains(&r.key),
+                Some(group) => r.group == group,
+            };
+            kept && [&r.key, &r.value, &r.about].iter().any(|t| fuzzy(t, &self.config_search))
+        });
         rows
     }
 
@@ -2443,6 +2479,11 @@ impl<'a> Ui<'a> {
         form.button = Some("Save".to_string());
         form.footer = "enter save · esc cancel · d d on a runner row removes it".to_string();
         form
+    }
+
+    /// Whether the configuration view shows less than everything.
+    pub fn config_filtered(&self) -> bool {
+        !self.config_search.is_empty() || self.config_filter.is_some()
     }
 
     /// Opens the editor for the selected row of the configuration view.
@@ -2542,6 +2583,11 @@ impl<'a> Ui<'a> {
             FormPurpose::Search => {
                 self.search = form.get("q").trim().to_string();
                 self.reload();
+                return Ok(());
+            }
+            FormPurpose::ConfigSearch => {
+                self.config_search = form.get("q").trim().to_string();
+                self.config_row = 0;
                 return Ok(());
             }
             FormPurpose::AgentSearch => {
@@ -2756,6 +2802,10 @@ impl<'a> Ui<'a> {
                 }
                 self.reload();
             }
+            PickPurpose::ConfigFilter => {
+                self.config_filter = (value != "all").then(|| value.to_string());
+                self.config_row = 0;
+            }
             PickPurpose::AgentFilter => {
                 match value.split_once(':') {
                     Some(("s", s)) => self.agent_status = s.parse().ok(),
@@ -2891,4 +2941,11 @@ fn project_form(title: &str, p: Option<&Project>, wt_installed: bool) -> Form {
 
 fn parse_meta_list(text: &str) -> Result<Vec<(String, String)>> {
     text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(parse_meta).collect()
+}
+
+/// Whether every character of `query` appears in `text` in order, ignoring
+/// case: `tz` matches `time.timezone`. An empty query matches everything.
+fn fuzzy(text: &str, query: &str) -> bool {
+    let mut chars = text.chars().flat_map(char::to_lowercase);
+    query.chars().flat_map(char::to_lowercase).filter(|c| !c.is_whitespace()).all(|q| chars.any(|c| c == q))
 }

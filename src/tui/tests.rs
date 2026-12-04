@@ -2020,6 +2020,56 @@ fn back_and_the_logo_lead_home() {
     assert!((ui.detail.is_none(), ui.view) == (true, View::Board), "the logo goes home");
 }
 
+#[test]
+fn config_view_fuzzy_search_and_filter() {
+    let mut fx = Fx::seeded();
+    fx.app.cfg = crate::config::edit::set(&fx.app.paths, "time.timezone", "Asia/Tokyo").unwrap();
+    let mut ui = fx.ui();
+    press(&mut ui, "6");
+    let all = ui.config_rows().len();
+    let keys = |ui: &Ui| ui.config_rows().into_iter().map(|r| r.key).collect::<Vec<_>>();
+
+    // Non-contiguous characters match: "tmzn" finds time.timezone.
+    press(&mut ui, "/");
+    type_text(&mut ui, "tmzn");
+    press(&mut ui, "enter");
+    assert!(keys(&ui).contains(&"time.timezone".to_string()), "{:?}", keys(&ui));
+    assert!(keys(&ui).len() < all);
+    assert!(screen(&ui).contains("“tmzn”"), "{}", screen(&ui));
+    // Characters out of order do not.
+    assert!(ui.config_rows().iter().all(|r| r.key != "ui.theme"));
+
+    // Clearing the query restores the full list.
+    press(&mut ui, "/ ctrl-u enter");
+    assert_eq!(ui.config_rows().len(), all);
+
+    // Filter by category.
+    press(&mut ui, "f");
+    assert!(screen(&ui).contains("Show settings"));
+    // Every setting, changed, then the categories in order: pricing is the 11th item.
+    press(&mut ui, "j j j j j j j j j j enter");
+    assert_eq!(ui.config_filter.as_deref(), Some("pricing"));
+    assert!(!ui.config_rows().is_empty() && ui.config_rows().iter().all(|r| r.group == "pricing"));
+
+    // Filter by state: only settings that differ from the default.
+    ui.config_filter = Some("changed".into());
+    assert_eq!(keys(&ui), ["time.timezone"]);
+
+    // Search and filter together.
+    ui.config_filter = Some("keys".into());
+    press(&mut ui, "/");
+    type_text(&mut ui, "quit");
+    press(&mut ui, "enter");
+    let rows = ui.config_rows();
+    assert!(!rows.is_empty() && rows.iter().all(|r| r.group == "keys"), "{rows:?}");
+    assert!(rows.iter().any(|r| r.key == "keys.quit"));
+
+    // Esc clears both.
+    press(&mut ui, "esc");
+    assert_eq!(ui.view, View::Config);
+    assert_eq!(ui.config_rows().len(), all);
+}
+
 fn config_row(ui: &mut Ui, key: &str) {
     ui.config_row = ui.config_rows().iter().position(|r| r.key == key).unwrap();
 }
@@ -2033,16 +2083,23 @@ fn config_view_validates_and_saves_settings_and_templates() {
         press(&mut ui, "6");
         assert_eq!(ui.view, View::Config);
         let s = screen(&ui);
-        for part in [" Config ", "Configuration", "─ ◷ time ─", "timezone", "UTC", "now 2026-01-01 00:00"] {
+        for part in [" Config ", "Configuration", "─ ◐ ui ─", "theme", "tokyo-night"] {
             assert!(s.contains(part), "config view lacks {part:?}:\n{s}");
         }
         // h and l jump between categories.
         let group = |ui: &Ui| ui.config_rows()[ui.config_row].group;
-        for g in ["time", "agent", "rewrite", "runners", "keys", "icons", "prompts", "pricing", "file", "file"] {
+        for g in ["agent", "rewrite", "runners", "prompts", "keys", "time", "icons", "pricing", "file", "file"] {
             press(&mut ui, "l");
             assert_eq!(group(&ui), g);
         }
-        press(&mut ui, "h");
+        press(&mut ui, "h h h");
+        assert_eq!(group(&ui), "time");
+        config_row(&mut ui, "time.timezone");
+        let s = screen(&ui);
+        for part in ["─ ◷ time ─", "timezone", "UTC", "now 2026-01-01 00:00"] {
+            assert!(s.contains(part), "time category lacks {part:?}:\n{s}");
+        }
+        press(&mut ui, "l l");
         assert_eq!(group(&ui), "pricing");
         assert!(screen(&ui).contains("─ ¤ pricing"), "the selected category scrolls into view");
         assert!(screen(&ui).contains("pricing") && screen(&ui).contains("USD per million"), "{}", screen(&ui));
@@ -2086,6 +2143,7 @@ fn config_view_validates_and_saves_settings_and_templates() {
     {
         let mut ui = fx.ui();
         press(&mut ui, "6");
+        config_row(&mut ui, "time.timezone");
         assert!(screen(&ui).contains("now 2026-01-01 9:00 AM"), "{}", screen(&ui));
         config_row(&mut ui, "prompts.hotfix");
         press(&mut ui, "enter");
