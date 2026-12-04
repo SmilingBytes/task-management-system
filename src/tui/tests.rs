@@ -1130,10 +1130,10 @@ fn each_agent_row_picks_its_own_runner() {
         let runner = form.fields.iter().find(|f| f.key == "runner.1").unwrap();
         let super::form::FieldKind::Choice { options, .. } = &runner.kind else { panic!("{runner:?}") };
         let labels: Vec<&str> = options.iter().map(|(_, l)| l.as_str()).collect();
-        assert_eq!(labels, ["claude", "pi", "zed (not installed)"]);
+        assert_eq!(labels, ["claude", "omp (not installed)", "opencode (not installed)", "pi", "zed (not installed)"]);
     }
     // The second row (fe) switches to pi; its model choices follow the runner.
-    press(&mut ui, "tab tab tab tab tab tab tab tab l");
+    press(&mut ui, "tab tab tab tab tab tab tab tab l l l");
     {
         let Some(Dialog::Form { form, .. }) = &ui.dialog else { panic!("expected the start dialog") };
         let model = |k: &str| match &form.fields.iter().find(|f| f.key == k).unwrap().kind {
@@ -2116,27 +2116,27 @@ fn config_view_adds_edits_and_removes_runners() {
         press(&mut ui, "enter");
         assert!(form_error(&ui).contains("taken"), "{}", form_error(&ui));
         press(&mut ui, "ctrl-u");
-        type_text(&mut ui, "pi");
+        type_text(&mut ui, "aider");
         press(&mut ui, "tab");
-        type_text(&mut ui, "pi");
+        type_text(&mut ui, "aider");
         press(&mut ui, "enter");
         assert!(form_error(&ui).contains("missing field `start`"), "{}", form_error(&ui));
         assert!(!file.exists(), "nothing is written for an invalid runner");
         press(&mut ui, "tab");
-        type_text(&mut ui, "pi {prompt}");
-        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Added runner pi".into())));
+        type_text(&mut ui, "aider {prompt}");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Added runner aider".into())));
     }
     fx.app.cfg = Config::load(&fx.app.paths).unwrap();
-    assert_eq!(fx.app.cfg.runners["pi"].start, "pi {prompt}");
+    assert_eq!(fx.app.cfg.runners["aider"].start, "aider {prompt}");
     {
         let mut ui = fx.ui();
         press(&mut ui, "6");
-        config_row(&mut ui, "runners.pi");
+        config_row(&mut ui, "runners.aider");
         press(&mut ui, "e");
-        assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::Runner(Some(n)), .. }) if n == "pi"));
+        assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::Runner(Some(n)), .. }) if n == "aider"));
         press(&mut ui, "tab tab tab tab tab");
         type_text(&mut ui, "fast, slow");
-        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved runner pi".into())));
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved runner aider".into())));
         // Editing a built-in runner writes only the field that changed.
         config_row(&mut ui, "runners.claude");
         press(&mut ui, "e tab tab tab tab tab tab ctrl-u");
@@ -2144,32 +2144,32 @@ fn config_view_adds_edits_and_removes_runners() {
         assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved runner claude".into())));
     }
     let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.contains("[runners.pi]") && text.contains("models = [\"fast\", \"slow\"]"), "{text}");
+    assert!(text.contains("[runners.aider]") && text.contains("models = [\"fast\", \"slow\"]"), "{text}");
     assert!(text.contains("install_hint = \"ask ops\"") && !text.contains("session-id"), "{text}");
     // Restarting reads the runners back, and the start dialog offers the new one.
     fx.app.cfg = Config::load(&fx.app.paths).unwrap();
-    assert_eq!(fx.app.cfg.runners["pi"].models, ["fast", "slow"]);
+    assert_eq!(fx.app.cfg.runners["aider"].models, ["fast", "slow"]);
     {
         let mut ui = fx.ui();
         press(&mut ui, "s");
         let Some(Dialog::Form { form, .. }) = &ui.dialog else { panic!("expected the start dialog") };
         let runner = form.fields.iter().find(|f| f.key == "runner.0").unwrap();
         assert!(
-            matches!(&runner.kind, super::form::FieldKind::Choice { options, .. } if options.iter().any(|(v, _)| v == "pi")),
+            matches!(&runner.kind, super::form::FieldKind::Choice { options, .. } if options.iter().any(|(v, _)| v == "aider")),
             "{runner:?}"
         );
         press(&mut ui, "esc 6");
-        config_row(&mut ui, "runners.pi");
+        config_row(&mut ui, "runners.aider");
         press(&mut ui, "d d");
-        assert!(matches!(&ui.dialog, Some(Dialog::Confirm(c)) if c.title == "Remove runner pi?"), "{:?}", ui.dialog);
-        assert_eq!(press(&mut ui, "y"), Some(Effect::Reload("Removed runner pi".into())));
+        assert!(matches!(&ui.dialog, Some(Dialog::Confirm(c)) if c.title == "Remove runner aider?"), "{:?}", ui.dialog);
+        assert_eq!(press(&mut ui, "y"), Some(Effect::Reload("Removed runner aider".into())));
         config_row(&mut ui, "runners.claude");
         press(&mut ui, "d d");
         let r = press(&mut ui, "y");
         assert_eq!(r, Some(Effect::Reload("claude is built in; its settings are back to the defaults".into())));
     }
     fx.app.cfg = Config::load(&fx.app.paths).unwrap();
-    assert!(!fx.app.cfg.runners.contains_key("pi"));
+    assert!(!fx.app.cfg.runners.contains_key("aider"));
     assert_eq!(fx.app.cfg.runners["claude"].install_hint, Config::defaults().runners["claude"].install_hint);
 }
 

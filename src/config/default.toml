@@ -99,6 +99,38 @@ usage = "claude-transcript"
 transcripts = "~/.claude/projects"
 install_hint = "npm install -g @anthropic-ai/claude-code"
 
+# The models these runners offer depend on the providers you log in to, so
+# none are listed: add yours under `models` (docs/runners.md says how to list
+# them). With no model chosen, the runner uses its own default.
+
+# pi: pre-assigns the conversation id, so resume and reopen work.
+[runners.pi]
+bin = "pi"
+models = []
+start = "pi [--model {model}] --session-id {conversation} --name {session} {prompt}"
+resume = "pi --session-id {conversation} {prompt}"
+reopen = "pi --session-id {conversation}"
+print = "pi -p [--model {model}] {prompt}"
+install_hint = "npm install -g --ignore-scripts @earendil-works/pi-coding-agent"
+
+# omp (oh-my-pi): cannot be given a conversation id up front, so a resumed
+# agent starts a fresh conversation.
+[runners.omp]
+bin = "omp"
+models = []
+start = "omp [--model {model}] {prompt}"
+print = "omp -p [--model {model}] {prompt}"
+install_hint = "curl -fsSL https://omp.sh/install | sh"
+
+# opencode: its interactive mode takes no --model; set "model" in
+# opencode.json. {model} is used by the one-shot `print` command only.
+[runners.opencode]
+bin = "opencode"
+models = []
+start = "opencode --prompt {prompt}"
+print = "opencode run [--model {model}] {prompt}"
+install_hint = "npm install -g opencode-ai"
+
 # ---- starting prompts ----------------------------------------------------
 # The first message a newly started agent receives (the runner's {prompt}).
 # Built-in templates live in templates/*.md in the tms source: default,

@@ -360,7 +360,7 @@ cache_read = 0.0
 | **Theme** | `tokyo-night` (default), `tokyo-night-storm`, `tokyo-night-day`, `catppuccin-mocha`, `gruvbox-dark`, or your own |
 | **Icons** | `auto`, `nerd`, `unicode` or `ascii` |
 | **Keys** | Every action can be rebound, key sequences included |
-| **Runners** | Add your own under `[runners.<name>]` |
+| **Runners** | claude, pi, omp and opencode are built in; add your own under `[runners.<name>]`. See [docs/runners.md](docs/runners.md) for each runner and how to find its model names |
 | **Task writing** | Runner, model and prompt under `[rewrite]` |
 | **Pricing** | US dollars per million tokens per model. Costs are estimates, not your invoice. |
 
