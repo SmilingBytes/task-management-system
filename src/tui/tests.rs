@@ -922,10 +922,27 @@ fn start_dialog_launches_agents_in_tmux() {
     press(&mut ui, "enter");
     assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-be");
     assert!(fx.shell.lines()[before..].iter().any(|l| l.contains("Rebase on main first")));
-    press(&mut ui, "R enter enter");
-    assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-fe");
+    // All: the stopped one restarts, the running one is attached to.
+    let attach = press(&mut ui, "R enter enter");
+    assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-fe, dev@feat/t-1-coupon-codes-be");
+    assert!(
+        matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("=dev@feat/t-1-coupon-codes-be")),
+        "{attach:?}"
+    );
+    // Both run now: R offers to attach, or to type a prompt into one.
     press(&mut ui, "R");
-    assert_eq!(toast(&ui), "T-1 has no agent to resume");
+    assert!(screen(&ui).contains("running: attach, or type a prompt"), "{}", screen(&ui));
+    press(&mut ui, "j enter");
+    type_text(&mut ui, "Check CI");
+    let before = fx.shell.lines().len();
+    let attach = press(&mut ui, "enter");
+    assert!(
+        matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("=dev@feat/t-1-coupon-codes-be")),
+        "{attach:?}"
+    );
+    let sent = &fx.shell.lines()[before..];
+    assert!(sent.iter().any(|l| l.contains("send-keys") && l.contains("Check CI")), "{sent:?}");
+    assert!(!sent.iter().any(|l| l.contains("new-session")), "nothing restarts: {sent:?}");
     // Stopping the selected agent from the agents view.
     press(&mut ui, "4 X y");
     assert!(toast(&ui).starts_with("Stopped dev@"));
@@ -2020,6 +2037,56 @@ fn back_and_the_logo_lead_home() {
     assert!((ui.detail.is_none(), ui.view) == (true, View::Board), "the logo goes home");
 }
 
+#[test]
+fn config_view_fuzzy_search_and_filter() {
+    let mut fx = Fx::seeded();
+    fx.app.cfg = crate::config::edit::set(&fx.app.paths, "time.timezone", "Asia/Tokyo").unwrap();
+    let mut ui = fx.ui();
+    press(&mut ui, "6");
+    let all = ui.config_rows().len();
+    let keys = |ui: &Ui| ui.config_rows().into_iter().map(|r| r.key).collect::<Vec<_>>();
+
+    // Non-contiguous characters match: "tmzn" finds time.timezone.
+    press(&mut ui, "/");
+    type_text(&mut ui, "tmzn");
+    press(&mut ui, "enter");
+    assert!(keys(&ui).contains(&"time.timezone".to_string()), "{:?}", keys(&ui));
+    assert!(keys(&ui).len() < all);
+    assert!(screen(&ui).contains("“tmzn”"), "{}", screen(&ui));
+    // Characters out of order do not.
+    assert!(ui.config_rows().iter().all(|r| r.key != "ui.theme"));
+
+    // Clearing the query restores the full list.
+    press(&mut ui, "/ ctrl-u enter");
+    assert_eq!(ui.config_rows().len(), all);
+
+    // Filter by category.
+    press(&mut ui, "f");
+    assert!(screen(&ui).contains("Show settings"));
+    // Every setting, changed, then the categories in order: pricing is the 11th item.
+    press(&mut ui, "j j j j j j j j j j enter");
+    assert_eq!(ui.config_filter.as_deref(), Some("pricing"));
+    assert!(!ui.config_rows().is_empty() && ui.config_rows().iter().all(|r| r.group == "pricing"));
+
+    // Filter by state: only settings that differ from the default.
+    ui.config_filter = Some("changed".into());
+    assert_eq!(keys(&ui), ["time.timezone"]);
+
+    // Search and filter together.
+    ui.config_filter = Some("keys".into());
+    press(&mut ui, "/");
+    type_text(&mut ui, "quit");
+    press(&mut ui, "enter");
+    let rows = ui.config_rows();
+    assert!(!rows.is_empty() && rows.iter().all(|r| r.group == "keys"), "{rows:?}");
+    assert!(rows.iter().any(|r| r.key == "keys.quit"));
+
+    // Esc clears both.
+    press(&mut ui, "esc");
+    assert_eq!(ui.view, View::Config);
+    assert_eq!(ui.config_rows().len(), all);
+}
+
 fn config_row(ui: &mut Ui, key: &str) {
     ui.config_row = ui.config_rows().iter().position(|r| r.key == key).unwrap();
 }
@@ -2033,16 +2100,23 @@ fn config_view_validates_and_saves_settings_and_templates() {
         press(&mut ui, "6");
         assert_eq!(ui.view, View::Config);
         let s = screen(&ui);
-        for part in [" Config ", "Configuration", "─ ◷ time ─", "timezone", "UTC", "now 2026-01-01 00:00"] {
+        for part in [" Config ", "Configuration", "─ ◐ ui ─", "theme", "tokyo-night"] {
             assert!(s.contains(part), "config view lacks {part:?}:\n{s}");
         }
         // h and l jump between categories.
         let group = |ui: &Ui| ui.config_rows()[ui.config_row].group;
-        for g in ["time", "agent", "rewrite", "runners", "keys", "icons", "prompts", "pricing", "file", "file"] {
+        for g in ["agent", "rewrite", "runners", "prompts", "keys", "time", "icons", "pricing", "file", "file"] {
             press(&mut ui, "l");
             assert_eq!(group(&ui), g);
         }
-        press(&mut ui, "h");
+        press(&mut ui, "h h h");
+        assert_eq!(group(&ui), "time");
+        config_row(&mut ui, "time.timezone");
+        let s = screen(&ui);
+        for part in ["─ ◷ time ─", "timezone", "UTC", "now 2026-01-01 00:00"] {
+            assert!(s.contains(part), "time category lacks {part:?}:\n{s}");
+        }
+        press(&mut ui, "l l");
         assert_eq!(group(&ui), "pricing");
         assert!(screen(&ui).contains("─ ¤ pricing"), "the selected category scrolls into view");
         assert!(screen(&ui).contains("pricing") && screen(&ui).contains("USD per million"), "{}", screen(&ui));
@@ -2086,6 +2160,7 @@ fn config_view_validates_and_saves_settings_and_templates() {
     {
         let mut ui = fx.ui();
         press(&mut ui, "6");
+        config_row(&mut ui, "time.timezone");
         assert!(screen(&ui).contains("now 2026-01-01 9:00 AM"), "{}", screen(&ui));
         config_row(&mut ui, "prompts.hotfix");
         press(&mut ui, "enter");
@@ -2341,4 +2416,77 @@ fn past_agents_can_be_viewed_read_only_or_resumed_in_their_conversation() {
     assert!(matches!(&open, Some(Effect::Attach(c)) if c.contains(&format!("={dev}"))), "{open:?}");
     assert!(fx.shell.lines().iter().any(|l| l.contains("new-session") && l.contains(&format!("--resume {conv}"))));
     assert_eq!(fx.app.store.session(&dev).unwrap().state, crate::domain::SessionState::Submitted);
+}
+
+#[test]
+fn config_view_icons_are_a_grid_and_prices_a_table() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    press(&mut ui, "6");
+    config_row(&mut ui, "icons.done");
+    let s = screen(&ui);
+    let line = s.lines().find(|l| l.contains(" done ")).unwrap_or_else(|| panic!("{s}"));
+    assert!(line.contains("backlog") && line.contains("review"), "several icons share a line:\n{s}");
+
+    let first = ui.config_rows().iter().position(|r| r.group == "pricing").unwrap();
+    ui.config_row = first;
+    let s = screen(&ui);
+    assert!(s.contains("input + output") && s.contains("context"), "a header names the columns:\n{s}");
+    let line = s.lines().find(|l| l.contains("claude-fable-5-1*")).unwrap_or_else(|| panic!("{s}"));
+    for v in ["10.00", "50.00", "0.25", "1.00M", "█"] {
+        assert!(line.contains(v), "one line holds the model's prices and its cost bar ({v}):\n{line}");
+    }
+    let models = ui.config_rows().iter().filter(|r| r.group == "pricing").count();
+    assert_eq!(models, fx.app.cfg.pricing.len(), "one row per model");
+}
+
+#[test]
+fn config_view_edits_adds_and_removes_model_prices() {
+    let mut fx = Fx::seeded();
+    let file = fx.app.paths.config_file.clone();
+    {
+        let mut ui = fx.ui();
+        press(&mut ui, "6");
+        config_row(&mut ui, "pricing.\"claude-fable-5-1*\"");
+        // Enter opens every price of the model in one form.
+        press(&mut ui, "enter");
+        let s = screen(&ui);
+        assert!(s.contains("Price of claude-fable-5-1*") && s.contains("cache read $"), "{s}");
+        press(&mut ui, "tab ctrl-u");
+        type_text(&mut ui, "55");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved the price of claude-fable-5-1*".into())));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("output = 55.0") && !text.contains("input"), "only the change is written:\n{text}");
+
+        // n adds a model; input and output are required.
+        press(&mut ui, "n");
+        assert!(screen(&ui).contains("New model price"));
+        type_text(&mut ui, "local-llm*");
+        assert_eq!(press(&mut ui, "enter"), None);
+        assert!(form_error(&ui).contains("input price is required"), "{}", form_error(&ui));
+        press(&mut ui, "tab");
+        type_text(&mut ui, "0.5");
+        press(&mut ui, "tab");
+        type_text(&mut ui, "1.5");
+        press(&mut ui, "tab tab tab tab");
+        type_text(&mut ui, "32000");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Added the price of local-llm*".into())));
+    }
+    fx.app.cfg = Config::load(&fx.app.paths).unwrap();
+    let p = fx.app.cfg.pricing["local-llm*"];
+    assert_eq!((p.input, p.output, p.context_window), (0.5, 1.5, Some(32000)));
+    let mut ui = fx.ui();
+    press(&mut ui, "6");
+    // d d removes an added model; a built-in one goes back to its defaults.
+    config_row(&mut ui, "pricing.\"local-llm*\"");
+    press(&mut ui, "d d");
+    assert!(screen(&ui).contains("Remove the price of local-llm*?"));
+    assert_eq!(press(&mut ui, "y"), Some(Effect::Reload("Removed the price of local-llm*".into())));
+    config_row(&mut ui, "pricing.\"claude-fable-5-1*\"");
+    press(&mut ui, "d d");
+    assert_eq!(
+        press(&mut ui, "y"),
+        Some(Effect::Reload("claude-fable-5-1* is built in; its prices are back to the defaults".into()))
+    );
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("pricing"));
 }

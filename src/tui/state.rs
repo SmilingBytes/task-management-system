@@ -144,12 +144,15 @@ pub enum FormPurpose {
     Note(TaskId),
     Search,
     AgentSearch,
+    ConfigSearch,
     /// One of the settings in `config::edit::SETTINGS`.
     Setting(String),
     /// A starting prompt template: a new one, or the named one.
     Template(Option<String>),
     /// An agent runner: a new one, or the named one.
     Runner(Option<String>),
+    /// A model's prices: a new model, or the named one.
+    Price(Option<String>),
     /// The whole configuration file.
     ConfigFile,
     /// Resume these sessions, each with an optional extra prompt.
@@ -191,6 +194,7 @@ pub enum PickPurpose {
     Icons,
     AgentFilter,
     AgentGroup,
+    ConfigFilter,
     /// A past agent whose terminal is gone: `watch:<name>` or `resume:<name>`.
     Reopen,
 }
@@ -240,6 +244,7 @@ pub enum ConfirmPurpose {
     StopAll(Vec<String>),
     ArchiveProject(String),
     RemoveRunner(String),
+    RemovePrice(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -400,6 +405,10 @@ pub struct Ui<'a> {
     pub agent_marks: BTreeSet<String>,
     pub project_row: usize,
     pub config_row: usize,
+    /// Configuration view: fuzzy search, and a filter that is a category
+    /// name or `changed` (settings that differ from the default).
+    pub config_search: String,
+    pub config_filter: Option<String>,
     pub detail: Option<Detail>,
     pub dialog: Option<Dialog>,
     pub pending: Vec<Key>,
@@ -462,6 +471,8 @@ impl<'a> Ui<'a> {
             agent_marks: BTreeSet::new(),
             project_row: 0,
             config_row: 0,
+            config_search: String::new(),
+            config_filter: None,
             detail: None,
             dialog: None,
             pending: Vec::new(),
@@ -1206,6 +1217,20 @@ impl<'a> Ui<'a> {
                 }
                 self.pick("Sort and group agents", PickPurpose::AgentGroup, items, at, false);
             }
+            Search if self.view == View::Config => {
+                let field = Field::text("q", "Search", &self.config_search)
+                    .hint("Fuzzy: matches setting, value or description. Empty clears it.");
+                self.form(FormPurpose::ConfigSearch, Form::new("Search settings", vec![field]));
+            }
+            Filter if self.view == View::Config => {
+                let mut items = vec![
+                    PickItem::new("Every setting", "", "all"),
+                    PickItem::new("changed", "differs from the default", "changed"),
+                ];
+                items.extend(config_edit::GROUPS.iter().chain(&["file"]).map(|g| PickItem::new(*g, "category", *g)));
+                let selected = items.iter().position(|i| Some(&i.value) == self.config_filter.as_ref()).unwrap_or(0);
+                self.pick("Show settings", PickPurpose::ConfigFilter, items, selected, false);
+            }
             Search => {
                 let field = Field::text("q", "Search", &self.search)
                     .hint("Matches title, branch or id. Empty clears the search.");
@@ -1351,7 +1376,13 @@ impl<'a> Ui<'a> {
                 }
             }
             Archive => {
-                if self.view == View::Config && self.detail.is_none() {
+                if let Some(model) = self.config_price() {
+                    let lines = vec![
+                        "Its prices are taken out of the config file.".to_string(),
+                        "A built-in model goes back to its default prices instead.".to_string(),
+                    ];
+                    self.confirm(&format!("Remove the price of {model}?"), lines, ConfirmPurpose::RemovePrice(model));
+                } else if self.view == View::Config && self.detail.is_none() {
                     if let Some(name) = self.config_runner() {
                         let lines = vec![
                             "It is taken out of the config file; agents it runs keep running.".to_string(),
@@ -1400,7 +1431,8 @@ impl<'a> Ui<'a> {
                     // A task that cannot be claimed (e.g. Done) has nothing to resume work on.
                     let claimable = t.check_claimable().is_ok();
                     let open = if claimable { review::open_dispatch(&app.ctx(), t.id).ok().flatten() } else { None };
-                    let resumable = if claimable { app.launcher(&app.ctx()).resumable(t.id) } else { Ok(Vec::new()) };
+                    let resumable =
+                        if claimable { app.launcher(&app.ctx()).resume_candidates(t.id) } else { Ok(Vec::new()) };
                     // The rest (submitted, or on a closed task) continue in their own conversation, unclaimed.
                     let past: Vec<String> = match &resumable {
                         Ok(list) => self
@@ -1420,7 +1452,7 @@ impl<'a> Ui<'a> {
                             }
                             _ if past.contains(&name) => self.reopen(&name),
                             _ => {
-                                self.say(format!("{name} is running; attach to it instead"));
+                                self.say(format!("{name} has no terminal tms can reach; nothing to resume"));
                                 None
                             }
                         };
@@ -1439,10 +1471,15 @@ impl<'a> Ui<'a> {
                             if !list.is_empty() {
                                 items.push(PickItem::new(format!("All {}", list.len()), "", "*"));
                             }
-                            items.extend(
-                                list.iter()
-                                    .map(|s| PickItem::new(&s.name, s.note.clone().unwrap_or_default(), &s.name)),
-                            );
+                            let live = app.launcher(&app.ctx()).attachable(t.id).unwrap_or_default();
+                            items.extend(list.iter().map(|s| {
+                                let detail = if live.iter().any(|l| l.name == s.name) {
+                                    "running: attach, or type a prompt into it".to_string()
+                                } else {
+                                    s.note.clone().unwrap_or_default()
+                                };
+                                PickItem::new(&s.name, detail, &s.name)
+                            }));
                             items.extend(past.iter().map(|n| {
                                 PickItem::new(n, "continue its conversation (not claimed)", format!("reopen:{n}"))
                             }));
@@ -1596,6 +1633,11 @@ impl<'a> Ui<'a> {
             self.agent_task = None;
             self.agent_marks.clear();
             self.say("Agent filters and marks cleared");
+        } else if self.view == View::Config && self.config_filtered() {
+            self.config_search.clear();
+            self.config_filter = None;
+            self.config_row = 0;
+            self.say("Filters cleared");
         } else if !self.search.is_empty() || self.stack.is_some() || self.show_archived {
             self.search.clear();
             self.stack = None;
@@ -1776,6 +1818,8 @@ impl<'a> Ui<'a> {
             self.form(FormPurpose::NewProject, project_form("New project", None, self.app.shell.has("wt")));
         } else if self.view == View::Config && self.detail.is_none() && self.config_runner().is_some() {
             self.form(FormPurpose::Runner(None), self.runner_form(None));
+        } else if self.config_price().is_some() {
+            self.form(FormPurpose::Price(None), self.price_form(None));
         } else if self.view == View::Config && self.detail.is_none() {
             let cfg = &self.app.cfg;
             let start = cfg.prompt(&cfg.agent.default_prompt).unwrap_or_default();
@@ -2239,6 +2283,7 @@ impl<'a> Ui<'a> {
                         FormPurpose::Setting(_)
                             | FormPurpose::Template(_)
                             | FormPurpose::Runner(_)
+                            | FormPurpose::Price(_)
                             | FormPurpose::ConfigFile
                     ) =>
                 {
@@ -2257,6 +2302,15 @@ impl<'a> Ui<'a> {
                     let run = form.error.is_none();
                     self.dialog = Some(Dialog::Form { purpose, form });
                     return run.then_some(Effect::Rewrite);
+                }
+                FormEvent::Submit if matches!(purpose, FormPurpose::Resume(..)) => {
+                    match self.resume_agents(&purpose, &form) {
+                        Ok(effect) => return effect,
+                        Err(e) => {
+                            form.error = Some(e.to_string());
+                            self.dialog = Some(Dialog::Form { purpose, form });
+                        }
+                    }
                 }
                 FormEvent::Submit => {
                     if let Err(e) = self.submit(&purpose, &form) {
@@ -2416,7 +2470,62 @@ impl<'a> Ui<'a> {
             value: self.app.paths.config_file.display().to_string(),
             about: "The whole file, theme colours included".to_string(),
         });
+        // One row per priced model: its form edits every price at once.
+        let mut rows = rows.into_iter().fold(Vec::<Setting>::new(), |mut out, r| {
+            let Some(model) = config_edit::price_model(&r.key) else {
+                out.push(r);
+                return out;
+            };
+            let key = config_edit::price_key(&model);
+            let field = r.key.rsplit('.').next().unwrap_or_default().to_string();
+            match out.last_mut() {
+                Some(last) if last.key == key => last.value.push_str(&format!(" · {field} {}", r.value)),
+                _ => out.push(Setting {
+                    group: r.group,
+                    key,
+                    value: format!("{field} {}", r.value),
+                    about: "USD per million tokens · enter edits every price of the model".to_string(),
+                }),
+            }
+            out
+        });
+        let changed = if self.config_filter.as_deref() == Some("changed") { cfg.changed() } else { Default::default() };
+        rows.retain(|r| {
+            let kept = match self.config_filter.as_deref() {
+                None => true,
+                Some("changed") => row_changed(&changed, r),
+                Some(group) => r.group == group,
+            };
+            kept && [&r.key, &r.value, &r.about].iter().any(|t| fuzzy(t, &self.config_search))
+        });
         rows
+    }
+
+    /// The model the selected row of the configuration view prices.
+    fn config_price(&self) -> Option<String> {
+        let row = self.config_rows().into_iter().nth(self.config_row)?;
+        config_edit::price_model(&row.key).filter(|_| self.view == View::Config && self.detail.is_none())
+    }
+
+    /// The form that adds a model's prices, or edits the named model's.
+    fn price_form(&self, name: Option<&str>) -> Form {
+        let cfg = &self.app.cfg;
+        let mut fields = Vec::new();
+        if name.is_none() {
+            fields.push(
+                Field::text("name", "Model", "")
+                    .hint("Required. The model name the runner reports; * matches any ending: claude-opus-5*"),
+            );
+        }
+        for (f, label, hint) in PRICE_FORM {
+            let value = name.and_then(|n| cfg.get(&format!("{}.{f}", config_edit::price_key(n)))).unwrap_or_default();
+            fields.push(Field::text(f, label, &value).hint(hint));
+        }
+        let title = name.map_or_else(|| "New model price".to_string(), |n| format!("Price of {n}"));
+        let mut form = Form::new(&title, fields);
+        form.button = Some("Save".to_string());
+        form.footer = "enter save · tab next · esc cancel".to_string();
+        form
     }
 
     /// The runner the selected row of the configuration view belongs to.
@@ -2445,8 +2554,16 @@ impl<'a> Ui<'a> {
         form
     }
 
+    /// Whether the configuration view shows less than everything.
+    pub fn config_filtered(&self) -> bool {
+        !self.config_search.is_empty() || self.config_filter.is_some()
+    }
+
     /// Opens the editor for the selected row of the configuration view.
     fn edit_setting(&mut self) {
+        if let Some(model) = self.config_price() {
+            return self.form(FormPurpose::Price(Some(model.clone())), self.price_form(Some(&model)));
+        }
         let Some(row) = self.config_rows().into_iter().nth(self.config_row) else { return };
         let cfg = &self.app.cfg;
         let (purpose, title, field) = if row.key == CONFIG_FILE_ROW {
@@ -2524,6 +2641,33 @@ impl<'a> Ui<'a> {
                 config_edit::set_all(paths, &changes)?;
                 format!("{} runner {name}", if old.is_some() { "Saved" } else { "Added" })
             }
+            FormPurpose::Price(old) => {
+                let cfg = &self.app.cfg;
+                let name = match old {
+                    Some(name) => name.clone(),
+                    None => {
+                        let name = form.get("name").trim().to_string();
+                        if name.is_empty() || name.contains(['"', '\n']) || cfg.pricing.contains_key(&name) {
+                            return Err(Error::Invalid(format!(
+                                "Give the model a name that has no price yet ('{name}' is taken or empty)"
+                            )));
+                        }
+                        name
+                    }
+                };
+                if let Some((f, ..)) = PRICE_FORM[..2].iter().find(|(f, ..)| form.get(f).trim().is_empty()) {
+                    return Err(Error::Invalid(format!("The {f} price is required")));
+                }
+                // Only what changed is written, so a built-in model keeps following its defaults.
+                let base = config_edit::price_key(&name);
+                let changes: Vec<(String, String)> = PRICE_FORM
+                    .iter()
+                    .map(|(f, ..)| (format!("{base}.{f}"), form.get(f)))
+                    .filter(|(k, v)| cfg.get(k).unwrap_or_default() != v.trim())
+                    .collect();
+                config_edit::set_all(paths, &changes)?;
+                format!("{} the price of {name}", if old.is_some() { "Saved" } else { "Added" })
+            }
             _ => {
                 config_edit::save(paths, &form.get("text"))?;
                 format!("Saved {}", paths.config_file.display())
@@ -2536,12 +2680,19 @@ impl<'a> Ui<'a> {
         let ctx = app.ctx();
         let me = self.me.clone();
         let message = match purpose {
-            FormPurpose::Setting(_) | FormPurpose::Template(_) | FormPurpose::Runner(_) | FormPurpose::ConfigFile => {
-                self.save_config(purpose, form)?
-            }
+            FormPurpose::Setting(_)
+            | FormPurpose::Template(_)
+            | FormPurpose::Runner(_)
+            | FormPurpose::Price(_)
+            | FormPurpose::ConfigFile => self.save_config(purpose, form)?,
             FormPurpose::Search => {
                 self.search = form.get("q").trim().to_string();
                 self.reload();
+                return Ok(());
+            }
+            FormPurpose::ConfigSearch => {
+                self.config_search = form.get("q").trim().to_string();
+                self.config_row = 0;
                 return Ok(());
             }
             FormPurpose::AgentSearch => {
@@ -2653,11 +2804,9 @@ impl<'a> Ui<'a> {
                 let started = app.launcher(&ctx).start(&me, request)?;
                 format!("Started {}", started.iter().map(|l| l.session.name.as_str()).collect::<Vec<_>>().join(", "))
             }
-            FormPurpose::Resume(id, names) => {
-                let extra =
-                    names.iter().enumerate().map(|(i, n)| (n.clone(), form.get(&format!("extra.{i}")))).collect();
-                let l = app.launcher(&ctx).resume(&me, *id, names, &extra)?;
-                format!("Resumed {}", l.iter().map(|x| x.session.name.as_str()).collect::<Vec<_>>().join(", "))
+            FormPurpose::Resume(..) => {
+                self.resume_agents(purpose, form)?;
+                return Ok(());
             }
             FormPurpose::Feedback(id) => {
                 let stage: Stage = form.get("stage").parse()?;
@@ -2692,6 +2841,19 @@ impl<'a> Ui<'a> {
         Ok(())
     }
 
+    /// Resumes the agents of a resume form; any that was still running is
+    /// attached to, its prompt (if any) typed into it.
+    fn resume_agents(&mut self, purpose: &FormPurpose, form: &Form) -> Result<Option<Effect>> {
+        let FormPurpose::Resume(id, names) = purpose else { return Ok(None) };
+        let app = self.app;
+        let extra = names.iter().enumerate().map(|(i, n)| (n.clone(), form.get(&format!("extra.{i}")))).collect();
+        let l = app.launcher(&app.ctx()).resume(&self.me, *id, names, &extra)?;
+        self.say(format!("Resumed {}", l.iter().map(|x| x.session.name.as_str()).collect::<Vec<_>>().join(", ")));
+        self.reload();
+        let running: Vec<String> = l.iter().filter(|x| x.running).map(|x| x.session.name.clone()).collect();
+        Ok(if running.is_empty() { None } else { self.attach_many(&running) })
+    }
+
     fn picked(&mut self, purpose: PickPurpose, value: &str) -> Option<Effect> {
         let app = self.app;
         match purpose {
@@ -2718,7 +2880,9 @@ impl<'a> Ui<'a> {
             PickPurpose::Resume(id) => {
                 // Ask for an optional extra prompt per agent before resuming.
                 let names: Vec<String> = match value {
-                    "*" => app.launcher(&app.ctx()).resumable(id).map(|l| l.into_iter().map(|s| s.name).collect()),
+                    "*" => {
+                        app.launcher(&app.ctx()).resume_candidates(id).map(|l| l.into_iter().map(|s| s.name).collect())
+                    }
                     one => Ok(vec![one.to_string()]),
                 }
                 .unwrap_or_default();
@@ -2755,6 +2919,10 @@ impl<'a> Ui<'a> {
                     other => self.stack = other.parse().ok(),
                 }
                 self.reload();
+            }
+            PickPurpose::ConfigFilter => {
+                self.config_filter = (value != "all").then(|| value.to_string());
+                self.config_row = 0;
             }
             PickPurpose::AgentFilter => {
                 match value.split_once(':') {
@@ -2823,6 +2991,17 @@ impl<'a> Ui<'a> {
                     projects::edit(&ctx, &self.me, &name, ProjectPatch { archived: Some(true), ..Default::default() });
                 self.change(r, |p| format!("Archived project {}", p.name));
             }
+            ConfirmPurpose::RemovePrice(model) => {
+                match config_edit::set(&app.paths, &config_edit::price_key(&model), "") {
+                    Ok(cfg) if cfg.pricing.contains_key(&model) => {
+                        return Some(Effect::Reload(format!(
+                            "{model} is built in; its prices are back to the defaults"
+                        )))
+                    }
+                    Ok(_) => return Some(Effect::Reload(format!("Removed the price of {model}"))),
+                    Err(e) => self.fail(e),
+                }
+            }
             ConfirmPurpose::RemoveRunner(name) => match config_edit::set(&app.paths, &format!("runners.{name}"), "") {
                 Ok(cfg) if cfg.runners.contains_key(&name) => {
                     return Some(Effect::Reload(format!("{name} is built in; its settings are back to the defaults")))
@@ -2836,6 +3015,26 @@ impl<'a> Ui<'a> {
 }
 
 /// Fields of a runner the runner form edits; `usage` and `transcripts` stay in the file.
+/// The price form's fields: key, label and hint. Input and output come first: they are required.
+const PRICE_FORM: [(&str, &str, &str); 6] = [
+    ("input", "Input $", "Required. USD per million input tokens"),
+    ("output", "Output $", "Required. USD per million output tokens"),
+    ("cache_write", "Cache write $", "Optional. Per million tokens written to the cache; empty: the input price"),
+    (
+        "cache_write_1h",
+        "Cache write 1h $",
+        "Optional. Per million tokens written to the 1-hour cache; empty: cache write",
+    ),
+    ("cache_read", "Cache read $", "Optional. Per million tokens read from the cache; empty: the input price"),
+    ("context_window", "Context window", "Optional. Tokens the model holds; agents' context % uses it; empty: 200000"),
+];
+
+/// Whether a configuration row, or a setting under it (a model's prices),
+/// differs from the default.
+pub fn row_changed(changed: &BTreeSet<String>, r: &Setting) -> bool {
+    r.group != "file" && (changed.contains(&r.key) || changed.iter().any(|k| k.starts_with(&format!("{}.", r.key))))
+}
+
 const RUNNER_FIELDS: &[&str] = &["bin", "start", "resume", "reopen", "print", "models", "install_hint"];
 
 /// Fields before the agent rows in the start dialog.
@@ -2846,7 +3045,7 @@ const START_ROW: usize = 6;
 type StartRow = (String, String, String, String, String, String);
 
 const EXTRA_HINT: &str =
-    "Optional. Added after this agent's prompt: what to focus on, who to talk to. ctrl-e opens your editor";
+    "Optional. Added after this agent's prompt, or typed into it when it is still running. ctrl-e opens your editor";
 
 fn project_form(title: &str, p: Option<&Project>, wt_installed: bool) -> Form {
     let meta = p
@@ -2891,4 +3090,11 @@ fn project_form(title: &str, p: Option<&Project>, wt_installed: bool) -> Form {
 
 fn parse_meta_list(text: &str) -> Result<Vec<(String, String)>> {
     text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(parse_meta).collect()
+}
+
+/// Whether every character of `query` appears in `text` in order, ignoring
+/// case: `tz` matches `time.timezone`. An empty query matches everything.
+fn fuzzy(text: &str, query: &str) -> bool {
+    let mut chars = text.chars().flat_map(char::to_lowercase);
+    query.chars().flat_map(char::to_lowercase).filter(|c| !c.is_whitespace()).all(|q| chars.any(|c| c == q))
 }

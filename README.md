@@ -229,7 +229,7 @@ Add `--json` to any command that reports data, and run `tms <command> --help` fo
 - **Missing folder:** if the agent's folder was removed, resuming is refused and only watch is offered. tms never recreates the folder.
 - **TUI** (board, task details and Agents view):
   - `s` **Start agent**: new agents on the task.
-  - `R` **Resume conversation**: stopped or stale agents go back to work on the task with a prompt; finished agents (submitted, or the task is Done) continue in their own conversation. Either way it writes to their transcript.
+  - `R` **Resume conversation**: stopped or stale agents go back to work on the task with a prompt; finished agents (submitted, or the task is Done) continue in their own conversation. Either way it writes to their transcript. An agent still running in tmux is not restarted: with a prompt, the prompt is typed into its terminal; either way you are attached to it. The CLI does the same: `tms resume T-1 [session] -p "prompt"`.
   - `W` **Watch conversation**: read-only, from the stored transcript. No tokens, nothing created or changed.
   - `X` **Stop agent**: one, or all running, working and stale ones.
   - `A` on an agent whose terminal is gone asks **Watch conversation** or **Resume conversation**.
@@ -291,7 +291,7 @@ Agree the API shape with {@dev-fe} before you write the endpoint.
 
 - **File:** `~/.config/tms/config.toml`, merged over the built-in defaults. Write only what you change.
 - **Inspect:** `tms config --default` prints every setting with comments; `tms config` prints what TMS actually uses. See also [`config.example.toml`](config.example.toml).
-- **In the TUI:** press `6` for the Configuration view, grouped as ui, time, agent, rewrite, runners, keys, icons, prompts and pricing. `h`/`l` jump between categories, `enter` edits a setting, a template or the whole file (`ctrl-e` opens `$EDITOR`), `n` adds a template. The runners section lists one row per runner: `enter` edits it, `n` adds as many as you like and `d d` removes one (a built-in runner goes back to its defaults). Changes are checked before they are saved and apply at once.
+- **In the TUI:** press `6` for the Configuration view, grouped as ui, agent, rewrite, runners, prompts, keys, time, icons, pricing and file. `/` searches it (fuzzy: `tmzn` finds `time.timezone`), `f` shows one category or only the settings you changed, `esc` clears both. `h`/`l` jump between categories, `enter` edits a setting, a template or the whole file (`ctrl-e` opens `$EDITOR`), `n` adds a template. The runners section lists one row per runner: `enter` edits it, `n` adds as many as you like and `d d` removes one (a built-in runner goes back to its defaults). Icons are a grid. Pricing is a table, one row per model, with a bar comparing input + output prices; faint prices are unset and follow their fallback. On a model, `enter` edits all its prices in one form, `n` adds a model and `d d` removes one (a built-in model goes back to its default prices). Changes are checked before they are saved and apply at once.
 - **From the shell:** `tms config set time.timezone Europe/Berlin`, `tms config get keys.quit`, `tms config set pricing."my-model".input 3`. Lists are comma separated (`tms config set keys.quit "ctrl-c, Z Z"`); templates are `tms config set prompts.<name> "..."`.
 - **Back to the default:** set a value to nothing (`tms config set keys.quit ""`).
 - **Safe edits:** your comments and layout are kept, and a value that does not validate is refused without writing anything.

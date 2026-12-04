@@ -12,7 +12,10 @@ use crate::tui::keymap::Keymap;
 
 /// Categories of settings, in the order they are listed. Theme colours are
 /// left to the file: there are too many to list one by one.
-pub const GROUPS: &[&str] = &["ui", "time", "agent", "rewrite", "runners", "keys", "icons", "prompts", "pricing"];
+pub const GROUPS: &[&str] = &["ui", "agent", "rewrite", "runners", "prompts", "keys", "time", "icons", "pricing"];
+
+/// Fields of a price, in the order the configuration view's columns show them.
+pub const PRICE_FIELDS: &[&str] = &["input", "output", "cache_write", "cache_write_1h", "cache_read", "context_window"];
 
 /// What the plain settings mean.
 const ABOUT: &[(&str, &str)] = &[
@@ -119,6 +122,18 @@ impl Config {
                     value: text.clone(),
                     about: "Starting prompt template".to_string(),
                 })),
+                "pricing" => {
+                    // Each model's fields in column order, not alphabetically.
+                    let models = all.get(group).and_then(|v| v.as_table()).cloned().unwrap_or_default();
+                    for (model, price) in &models {
+                        for field in PRICE_FIELDS {
+                            if let Some(v) = price.get(*field) {
+                                let path = ["pricing", model.as_str(), field];
+                                out.push(Setting { group, key: dotted(&path), value: text(v), about: about(&path) });
+                            }
+                        }
+                    }
+                }
                 _ => {
                     if let Some(v) = all.get(group) {
                         leaves(group, &mut vec![group.to_string()], v, &mut out);
@@ -127,6 +142,17 @@ impl Config {
             }
         }
         out
+    }
+
+    /// Keys of the settings whose value differs from the built-in default.
+    pub fn changed(&self) -> std::collections::BTreeSet<String> {
+        let defaults: std::collections::BTreeMap<String, String> =
+            Config::defaults().settings().into_iter().map(|s| (s.key, s.value)).collect();
+        self.settings()
+            .into_iter()
+            .filter(|s| defaults.get(&s.key).is_none_or(|d| *d != s.value))
+            .map(|s| s.key)
+            .collect()
     }
 
     /// The current value of a setting, by its dotted key.
@@ -178,6 +204,7 @@ fn default_type(path: &[String]) -> Option<toml::Value> {
     let field = path.last()?;
     match path[0].as_str() {
         "keys" => Some(toml::Value::Array(vec![])),
+        "pricing" if field == "context_window" => Some(toml::Value::Integer(0)),
         "pricing" => Some(toml::Value::Float(0.0)),
         "runners" => all.get(&path[0])?.as_table()?.values().find_map(|t| t.get(field)).cloned(),
         _ => None,
@@ -229,6 +256,17 @@ pub fn set_all(paths: &Paths, values: &[(String, String)]) -> Result<Config> {
 pub fn runner_name(key: &str) -> Option<String> {
     let path = parse_path(key).ok()?;
     (path.len() >= 2 && path[0] == "runners").then(|| path[1].clone())
+}
+
+/// The key of a model's price table: `pricing."claude-opus-5*"`.
+pub fn price_key(model: &str) -> String {
+    dotted(&["pricing", model])
+}
+
+/// The model a `pricing.<model>.…` key belongs to.
+pub fn price_model(key: &str) -> Option<String> {
+    let path = parse_path(key).ok()?;
+    (path.len() >= 2 && path[0] == "pricing").then(|| path[1].clone())
 }
 
 /// A setting's path, refused when it is outside [`GROUPS`].

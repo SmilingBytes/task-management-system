@@ -174,9 +174,22 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
             let launched = app.launcher(&ctx).start(&me, StartRequest { task: id, agents: specs, runner, prompt })?;
             p.emit(&launched, |l| render::launched(l, "Started"))?;
         }
-        Command::Resume { task, sessions } => {
-            let launched = app.launcher(&ctx).resume(&me, parse_id(&task)?, &sessions, &BTreeMap::new())?;
+        Command::Resume { task, sessions, prompt } => {
+            let id = parse_id(&task)?;
+            let launcher = app.launcher(&ctx);
+            let names = if sessions.is_empty() {
+                launcher.resume_candidates(id)?.into_iter().map(|s| s.name).collect()
+            } else {
+                sessions
+            };
+            let extra = names.iter().map(|n| (n.clone(), prompt.clone().unwrap_or_default())).collect();
+            let launched = launcher.resume(&me, id, &names, &extra)?;
             p.emit(&launched, |l| render::launched(l, "Resumed"))?;
+            // An agent that was running is attached to, as `tms attach` would; scripts get the printed command.
+            let running: Vec<String> = launched.iter().filter(|l| l.running).map(|l| l.session.name.clone()).collect();
+            if !running.is_empty() && !p.json && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                return Ok(Outcome::Exec(launcher.attach_split(&running)?));
+            }
         }
         Command::Attach { sessions, task } => {
             let names = match task {

@@ -86,6 +86,8 @@ pub struct Launched {
     /// Command to attach a terminal to the agent.
     pub attach: String,
     pub brief: String,
+    /// It was already running in tmux: nothing restarted, any prompt was typed into its terminal.
+    pub running: bool,
 }
 
 impl<'a> Launcher<'a> {
@@ -219,6 +221,7 @@ impl<'a> Launcher<'a> {
             session: session.clone(),
             attach: render(tmux::ATTACH, &self.tmux_vars(&session.name))?,
             brief: brief_file,
+            running: false,
         })
     }
 
@@ -362,9 +365,23 @@ impl<'a> Launcher<'a> {
         Ok(self.ctx.store.sessions_for(task)?.into_iter().filter(|s| s.can_resume(now, self.ctx.lease)).collect())
     }
 
+    /// What `resume` with no names acts on: every resumable session and
+    /// every one still running in tmux.
+    pub fn resume_candidates(&self, task: TaskId) -> Result<Vec<Session>> {
+        let mut out = self.resumable(task)?;
+        for s in self.attachable(task)? {
+            if !out.iter().any(|o| o.name == s.name) {
+                out.push(s);
+            }
+        }
+        Ok(out)
+    }
+
     /// Restarts stopped, released or stale sessions with their saved runner
-    /// and conversation. With no names, resumes every resumable one.
-    /// `extra` holds text typed for one agent, by session name, added after its prompt.
+    /// and conversation; one still running in tmux is left running and gets
+    /// its extra text typed in. With no names, acts on every candidate.
+    /// `extra` holds text for one agent, by session name: added after a
+    /// restarted agent's prompt, typed into a running one.
     pub fn resume(
         &self,
         actor: &str,
@@ -375,7 +392,7 @@ impl<'a> Launcher<'a> {
         let ctx = self.ctx;
         let task = ctx.store.task(task_id)?;
         task.check_claimable()?;
-        let candidates = self.resumable(task_id)?;
+        let candidates = self.resume_candidates(task_id)?;
         let targets: Vec<Session> = if names.is_empty() {
             candidates
         } else {
@@ -397,15 +414,61 @@ impl<'a> Launcher<'a> {
                 .collect::<Result<_>>()?
         };
         if targets.is_empty() {
-            return Err(Error::NotAllowed(format!(
-                "{} has no stopped or stale agent to resume; start one instead",
-                task.key()
-            )));
+            return Err(Error::NotAllowed(format!("{} has no agent to resume; start one instead", task.key())));
         }
         targets
             .iter()
-            .map(|old| self.relaunch(actor, &task, old, false, extra.get(&old.name).map_or("", String::as_str)))
+            .map(|old| {
+                let text = extra.get(&old.name).map_or("", String::as_str);
+                if old.launched() && self.alive(&old.name)? {
+                    self.continue_running(actor, &task, old, text)
+                } else {
+                    self.relaunch(actor, &task, old, false, text)
+                }
+            })
             .collect()
+    }
+
+    /// Resumes an agent whose terminal is still open: `text`, when there is
+    /// any, is typed into it and the session counts as starting again so its
+    /// next `tms agent claim` takes over. Without text it is just attached to.
+    fn continue_running(&self, actor: &str, task: &Task, old: &Session, text: &str) -> Result<Launched> {
+        let text = text.trim();
+        if !text.is_empty() {
+            if !old.state.holds_claim() || !old.is_live(self.ctx.now(), self.ctx.lease) {
+                let info = LaunchInfo {
+                    runner: old.runner.clone(),
+                    conversation: old.conversation.clone(),
+                    workdir: old.workdir.clone(),
+                };
+                let claim = ClaimRequest { name: Some(old.name.clone()), ..Default::default() };
+                agents::register_launch(self.ctx, actor, task.id, claim, info)?;
+            }
+            self.type_into(&old.name, text)?;
+        }
+        self.setup(&old.name);
+        Ok(Launched {
+            session: self.ctx.store.session(&old.name)?,
+            attach: render(tmux::ATTACH, &self.tmux_vars(&old.name))?,
+            brief: self.write_brief(task, &old.name)?,
+            running: true,
+        })
+    }
+
+    /// Types `text` into an agent's terminal and presses Enter.
+    fn type_into(&self, name: &str, text: &str) -> Result<()> {
+        let mut vars = self.tmux_vars(name);
+        vars.insert("text", text.to_string());
+        let line = render(tmux::SEND, &vars)?;
+        let out = self.shell.run(&line, None, &BTreeMap::new())?;
+        if !out.ok() {
+            let why = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
+            return Err(Error::Io(std::io::Error::other(format!(
+                "could not type into '{name}' (exit {}): {why}",
+                out.code
+            ))));
+        }
+        Ok(())
     }
 
     /// The runner a session ran with, falling back to the task's and then
@@ -509,17 +572,7 @@ impl<'a> Launcher<'a> {
             let claim = ClaimRequest { name: Some(old.name.clone()), ..Default::default() };
             agents::register_launch(self.ctx, actor, task.id, claim, info)?;
         }
-        let mut vars = self.tmux_vars(&old.name);
-        vars.insert("text", text);
-        let line = render(tmux::SEND, &vars)?;
-        let out = self.shell.run(&line, None, &BTreeMap::new())?;
-        if !out.ok() {
-            let why = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
-            return Err(Error::Io(std::io::Error::other(format!(
-                "could not type the feedback into '{}' (exit {}): {why}",
-                old.name, out.code
-            ))));
-        }
+        self.type_into(&old.name, &text)?;
         Ok(format!("sent to the running session {}", old.name))
     }
 
@@ -1308,15 +1361,24 @@ pub(crate) mod tests {
         let l = f.start(t.id, &["dev:be:opus", "dev:fe"]).unwrap();
         let (be, fe) = (l[0].session.clone(), l[1].session.clone());
 
-        let nothing = f.with(|l| l.resume(ME, t.id, &[], &BTreeMap::new())).unwrap_err();
-        assert!(nothing.to_string().contains("no stopped or stale agent to resume"));
-        let running = f.with(|l| l.resume(ME, t.id, std::slice::from_ref(&be.name), &BTreeMap::new())).unwrap_err();
-        assert!(running.to_string().contains("cannot be resumed"), "{running}");
+        // Still running: nothing restarts; without text it is only attached to.
+        let lines = f.shell.lines().len();
+        let running = f.with(|l| l.resume(ME, t.id, &[], &BTreeMap::new())).unwrap();
+        assert_eq!(running.len(), 2);
+        assert!(running.iter().all(|l| l.running && l.attach.contains("attach-session")));
+        assert!(!f.shell.lines()[lines..].iter().any(|l| l.contains("new-session") || l.contains("send-keys -t")));
+        // With text, it is typed into the running terminal.
+        let extra = BTreeMap::from([(be.name.clone(), "Rebase on main".to_string())]);
+        let typed = f.with(|l| l.resume(ME, t.id, std::slice::from_ref(&be.name), &extra)).unwrap();
+        assert!(typed[0].running);
+        assert!(f.shell.lines()[lines..].iter().any(|l| l.contains("send-keys") && l.contains("Rebase on main")));
+        assert!(!f.shell.lines()[lines..].iter().any(|l| l.contains("new-session")));
 
         f.with(|l| l.stop(ME, &be.name, "")).unwrap();
         assert_eq!(f.with(|l| l.resumable(t.id)).unwrap().len(), 1);
         let resumed = f.with(|l| l.resume(ME, t.id, &[], &BTreeMap::new())).unwrap();
-        assert_eq!(resumed.len(), 1);
+        assert_eq!(resumed.len(), 2, "the stopped one restarts, the running one is attached to");
+        assert!(!resumed[0].running && resumed[1].running);
         let s = &resumed[0].session;
         assert_eq!(
             (s.name.as_str(), s.state, s.model.as_deref()),
@@ -1328,10 +1390,12 @@ pub(crate) mod tests {
         assert!(line.contains("You are resuming work on task T-1"));
         assert_eq!(f.w.kinds(t.id).last().unwrap(), "agent.resumed");
 
-        // A stale session whose terminal is still there must be attached to, not doubled.
+        // A stale session whose terminal is still there is attached to, not doubled.
         f.w.clock.advance(chrono::Duration::seconds(120));
-        let still = f.with(|l| l.resume(ME, t.id, std::slice::from_ref(&fe.name), &BTreeMap::new())).unwrap_err();
-        assert!(still.to_string().contains("is still running in tmux; attach to it instead"), "{still}");
+        let starts = f.shell.lines().iter().filter(|l| l.contains("new-session")).count();
+        let still = f.with(|l| l.resume(ME, t.id, std::slice::from_ref(&fe.name), &BTreeMap::new())).unwrap();
+        assert!(still[0].running);
+        assert_eq!(f.shell.lines().iter().filter(|l| l.contains("new-session")).count(), starts);
         // Once the terminal is gone the stale session resumes.
         f.shell.sessions.borrow_mut().remove(&fe.name);
         assert_eq!(

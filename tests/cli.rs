@@ -821,8 +821,10 @@ if [ -f "{hold}" ]; then sleep 600; fi
             .iter()
             .all(|a| a["status"] == "working" && a["session"]["progress"] == 50)
     });
-    // A running agent cannot be resumed a second time.
-    env.fails(&["resume", "T-2", b], 4);
+    // A running agent is not started twice: resume types the prompt into its terminal
+    // (and attaches when run from a terminal).
+    let again = env.ok(&["resume", "T-2", b, "-p", "keep going"]);
+    assert!(again.contains(&format!("Resumed {b}")), "{again}");
 
     // Stop one from outside: its tmux session goes away and it becomes resumable.
     let stopped = env.ok(&["stop", b, "-m", "pausing for the day"]);
