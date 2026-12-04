@@ -3353,6 +3353,31 @@ fn attached_agents_run_live_in_panes_with_the_watch_views_keys_under_alt() {
     assert!(matches!(&real, Some(Effect::Attach(c)) if c.contains(&names[0])), "{real:?}");
     assert!(ui.live.is_none());
 
+    // alt-W: watch mode, to scroll back; W goes back to the terminals, on the same agent.
+    let dir = fx.data.path().join(".claude/projects/-srv-shop");
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in &names {
+        let conv = fx.app.store.session(name).unwrap().conversation.unwrap();
+        let line = format!(r#"{{"type":"user","message":{{"content":"Prompt for {name}"}}}}"#);
+        std::fs::write(dir.join(format!("{conv}.jsonl")), line).unwrap();
+    }
+    press(&mut ui, "A enter alt-tab");
+    assert!(screen(&ui).contains("alt-W"), "{}", screen(&ui));
+    press(&mut ui, "alt-W");
+    assert!(ui.live.is_none() && ui.from_live == names);
+    assert_eq!(ui.transcript.as_ref().unwrap().agent, names[1], "the focused agent stays focused");
+    assert!(screen(&ui).contains(&format!("Prompt for {}", names[0])) && screen(&ui).contains("W  terminals"));
+    let before = fx.shell.lines().len();
+    press(&mut ui, "k j g g");
+    assert!(fx.shell.lines()[before..].iter().all(|l| !l.contains("send-keys")), "keys move the cursor, not typed");
+    press(&mut ui, "W");
+    assert!(ui.transcript.is_none() && ui.from_live.is_empty());
+    assert_eq!((live(&ui), ui.live.as_ref().unwrap().focus), (names.clone(), 1));
+    // esc in watch mode goes back to the terminals too.
+    press(&mut ui, "alt-W esc");
+    assert_eq!(live(&ui), names);
+    press(&mut ui, "ctrl-q");
+
     // ctrl-q goes back, and the windows get their own size again.
     press(&mut ui, "A enter");
     screen(&ui);

@@ -2647,7 +2647,12 @@ impl Painter<'_, '_> {
             line.push_str(&format!(" · {} pane · {} {zoom}", k(Action::NextTab), k(Action::ZoomPane)));
         }
         let full = if ui.watch_full { "boxed" } else { "fullscreen" };
-        line.push_str(&format!(" · {} {full} · {} menu · esc close", k(Action::Fullscreen), k(Action::Leader)));
+        let close = if ui.from_live.is_empty() {
+            "esc close".to_string()
+        } else {
+            format!("{} terminals", k(Action::WatchAgent))
+        };
+        line.push_str(&format!(" · {} {full} · {} menu · {close}", k(Action::Fullscreen), k(Action::Leader)));
         self.keys_line(f, keys, &line);
     }
 
@@ -2703,7 +2708,8 @@ impl Painter<'_, '_> {
         }
         let full = if ui.watch_full { "boxed" } else { "fullscreen" };
         line.push_str(&format!(
-            "{} {full} · {} menu · {} real tmux · ctrl-q detach",
+            "{} watch · {} {full} · {} menu · {} real tmux · ctrl-q detach",
+            k(Action::WatchAgent),
             k(Action::Fullscreen),
             k(Action::Leader),
             k(Action::Attach)

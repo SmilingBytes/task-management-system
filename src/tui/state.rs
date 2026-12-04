@@ -465,6 +465,9 @@ pub struct Ui<'a> {
     /// Running agents' terminals, drawn here like the watch view (and with
     /// its zoom and fullscreen); typing goes to the focused one.
     pub live: Option<Live>,
+    /// The live terminals the watch view was switched to from (alt-W), to
+    /// switch back to; empty when it was opened on its own.
+    pub from_live: Vec<String>,
     pub dialog: Option<Dialog>,
     pub pending: Vec<Key>,
     pub toast: Option<Toast>,
@@ -543,6 +546,7 @@ impl<'a> Ui<'a> {
             watch_zoom: false,
             watch_full: false,
             live: None,
+            from_live: Vec::new(),
             dialog: None,
             pending: Vec::new(),
             toast: None,
@@ -1216,10 +1220,12 @@ impl<'a> Ui<'a> {
             self.selected_task_id().filter(|_| !lists || matches!(view, View::Board | View::List | View::Review));
         let task_or_agent = task.is_some() || (agents && !self.agent_rows().is_empty());
         if self.live.is_some() {
-            return matches!(action, ZoomPane | Fullscreen | Attach) || action.group() == "General" && action != Leader;
+            return matches!(action, ZoomPane | Fullscreen | Attach | WatchAgent)
+                || action.group() == "General" && action != Leader;
         }
         if self.transcript.is_some() {
             return matches!(action, Search | Filter)
+                || action == WatchAgent && !self.from_live.is_empty()
                 || matches!(action.group(), "Transcript" | "General") && action != Leader;
         }
         match action {
@@ -1299,6 +1305,8 @@ impl<'a> Ui<'a> {
         let watching = self.transcript.is_some();
         let text = match (action, view) {
             (Attach, _) if self.live.is_some() => "Open the focused terminal in real tmux",
+            (WatchAgent, _) if self.live.is_some() => "Watch mode: the conversations, to scroll back and search",
+            (WatchAgent, _) if watching => "Back to the live terminals",
             (Search, _) if watching => "Search the conversation; n and N move between matches",
             (Filter, _) if watching => "Show only some kinds of entries, or only matches",
             (New, None) => "Add a note to the task",
@@ -1341,6 +1349,14 @@ impl<'a> Ui<'a> {
 
     pub fn act(&mut self, action: Action) -> Option<Effect> {
         use Action::*;
+        if self.live.is_some() && action == WatchAgent {
+            self.live_to_watch();
+            return None;
+        }
+        if self.transcript.is_some() && action == WatchAgent && !self.from_live.is_empty() {
+            self.watch_to_live();
+            return None;
+        }
         if self.live.is_some() && matches!(action, ZoomPane | Fullscreen | Attach) {
             return self.live_act(action);
         }
@@ -2530,6 +2546,8 @@ impl<'a> Ui<'a> {
         let by = self.scroll_amount(action);
         let t = self.transcript.as_mut()?;
         match action {
+            // Watch mode of live terminals: back to them.
+            Back | Open | WatchAgent if !self.from_live.is_empty() => self.watch_to_live(),
             Back | Open => {
                 self.transcript = None;
                 self.panes.clear();
@@ -2664,6 +2682,7 @@ impl<'a> Ui<'a> {
     /// Agents' conversations side by side, the first one focused. One that
     /// cannot be read is reported and left out.
     fn watch_many(&mut self, names: Vec<String>) {
+        self.from_live.clear();
         let app = self.app;
         let mut open = Vec::new();
         let mut failed = None;
@@ -2749,6 +2768,40 @@ impl<'a> Ui<'a> {
         }
     }
 
+    /// Watch mode: the live terminals' conversations in the watch view, to
+    /// scroll back and search, the focused agent still focused. Shells have
+    /// no conversation and are left out.
+    fn live_to_watch(&mut self) {
+        let Some(live) = &self.live else { return };
+        let names: Vec<String> = live.terms.iter().map(|t| t.name.clone()).collect();
+        let focused = names[live.focus].clone();
+        let store = &self.app.store;
+        let agents: Vec<String> =
+            names.iter().filter(|n| store.session(n).is_ok_and(|s| s.conversation.is_some())).cloned().collect();
+        if !agents.contains(&focused) {
+            self.say("A shell has no conversation to watch");
+            return;
+        }
+        self.close_live();
+        self.watch_many(agents.clone());
+        for _ in 0..agents.iter().position(|n| *n == focused).unwrap_or(0) {
+            self.focus_pane(1);
+        }
+        self.from_live = names;
+    }
+
+    /// Back from watch mode to the live terminals, on the agent watched last.
+    fn watch_to_live(&mut self) {
+        let focused = self.transcript.take().map(|t| t.agent);
+        self.panes.clear();
+        let names = std::mem::take(&mut self.from_live);
+        let at = names.iter().position(|n| Some(n) == focused.as_ref()).unwrap_or(0);
+        self.open_live(names);
+        if let Some(live) = &mut self.live {
+            live.focus = at;
+        }
+    }
+
     /// Back from the live terminals; their windows get their own size back.
     fn close_live(&mut self) {
         let app = self.app;
@@ -2789,6 +2842,10 @@ impl<'a> Ui<'a> {
                         return None;
                     }
                     ZoomPane | Fullscreen | Attach => return self.live_act(a),
+                    WatchAgent => {
+                        self.live_to_watch();
+                        return None;
+                    }
                     Leader => return self.act(Leader),
                     a if a.group() == "General" => return self.act(a),
                     _ => {}

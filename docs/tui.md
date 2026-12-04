@@ -104,6 +104,7 @@ The view's own keys are `alt` with the watch view's key:
 | `alt-z` | The focused terminal alone, or back to all |
 | `alt-M` | Fill the whole screen, or back to the window |
 | `alt-,` | Leader menu |
+| `alt-W` | Watch mode: the agents' conversations in the watch view, to scroll back and search; `W` or `esc` there goes back to the terminals (shells have no conversation) |
 | `alt-A` | Open the focused agent in a real tmux terminal (`ctrl-q` there comes back) |
 | `ctrl-q` | Detach, back to TMS; the agents and shells keep running |
 
