@@ -68,6 +68,17 @@ words.
    - **Goal**, **Description**, **Constraints**, **Definition of Done** and **Acceptance Criteria**, written concisely for a coding agent.
 3. If the agent fails or leaves out a section, nothing is created and your text stays in the form with the reason. Repeated key presses while the agent runs never create a second task.
 
+**Attach files** (optional): press `enter` or click it to open the file
+chooser (zenity, or kdialog) and pick one or more files. Each pick adds to the
+list; `backspace` removes the last file, `ctrl-u` all of them. Without a
+desktop (on a server, over ssh), press `ctrl-e` instead: the list opens in
+`$EDITOR`, one path per line, and is checked when you save. Any format but
+`.exe` and `.deb`. The agent reads the files while it writes the task.
+
+In the start-agents dialog, **Attach files** is off by default. Switch it on
+and each agent row gets a files column, filled the same way; that agent's first
+prompt lists them, whatever prompt it starts with, even an empty one.
+
 Switch it off to fill the fields yourself, then save with `ctrl-s`. Duplicates
 and follow-ups open with it off, since their fields are already filled.
 

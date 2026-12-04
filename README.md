@@ -69,12 +69,13 @@ More: [Working with agents](docs/agents.md).
 
 ## 🪄 Writing tasks with AI
 
-![The new-task form with Rewrite task details on: one free-text field instead of the title and five sections](docs/screenshots/rewrite.png)
+![The new-task form with Rewrite task details on: one free-text field instead of the title and five sections, and two attached files](docs/screenshots/rewrite.png)
 
 The new-task form opens with **Rewrite task details** on: one field for the
 task in your own words (`ctrl-e` opens `$EDITOR`).
 
 1. Write what you need, the way you would tell a colleague.
+   Optionally press `enter` on **Attach files** to pick files in the file chooser, or `ctrl-e` to write their paths in `$EDITOR` (on a server); each pick adds to the list (any format but `.exe` and `.deb`), and the agent reads them.
 2. Press `enter`. An agent writes a short **title** plus **Goal**, **Description**, **Constraints**, **Definition of Done** and **Acceptance Criteria**, and the task is created.
 3. If the agent fails, nothing is created and your text stays in the form with the reason.
 
