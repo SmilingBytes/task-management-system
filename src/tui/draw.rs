@@ -12,12 +12,15 @@ use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::action::Action;
+use super::ansi;
 use super::form::{FieldKind, Form};
 use super::keymap::Key;
+use super::live::{Live, Term};
 use super::markdown;
 use super::state::{
     is_files, Confirm, ConfirmPurpose, Detail, Dialog, Hit, PickPurpose, Picker, Tab, TextView, Ui, View,
 };
+use super::transcript::{Kind, Part, Row as Said, Transcript};
 use crate::cli::render::ago;
 use crate::config::icons::IconSet;
 use crate::domain::agent::{combined_progress, is_paused};
@@ -169,11 +172,17 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         },
     }
     p.footer(f, foot);
+    if ui.transcript.is_some() || ui.live.is_some() {
+        backdrop(f.buffer_mut(), ui);
+    }
+    if let Some(live) = &ui.live {
+        p.live(f, area, live);
+    } else if let Some(tr) = &ui.transcript {
+        p.watch(f, area, tr);
+    }
     if let Some(dialog) = &ui.dialog {
         // Push the screen behind the dialog back so the dialog reads first.
-        for cell in f.buffer_mut().content.iter_mut() {
-            cell.set_fg(t.faint);
-        }
+        backdrop(f.buffer_mut(), ui);
         match dialog {
             Dialog::Form { form, .. } => p.form(f, area, form),
             Dialog::Picker(picker) => p.picker(f, area, picker),
@@ -646,7 +655,7 @@ impl Painter<'_, '_> {
         let ui = self.ui;
         let t = &ui.theme;
         let usage = &ui.data.usage_total;
-        let range = match ui.app.cfg.ui.usage_range.as_str() {
+        let range = match ui.app.cfg.ui.usages.as_str() {
             "all" => String::new(),
             "today" => "today · ".to_string(),
             r => format!("{r} · "),
@@ -2078,12 +2087,19 @@ impl Painter<'_, '_> {
     }
 
     fn keys_line(&self, f: &mut Frame, inner: Rect, text: &str) {
-        let spans = self.caps(text);
+        // Too wide: the first hints go, so what is drawn is what is clicked.
+        let mut parts: Vec<&str> = text.split(" · ").collect();
+        let width =
+            |parts: &[&str]| self.caps(&parts.join(" · ")).iter().map(|s| s.content.width() as u16).sum::<u16>();
+        while parts.len() > 1 && width(&parts) > inner.width {
+            parts.remove(0);
+        }
+        let text = parts.join(" · ");
+        let spans = self.caps(&text);
         let total: u16 = spans.iter().map(|s| s.content.width() as u16).sum();
         let y = inner.y + inner.height.saturating_sub(1);
         // Each cap is clickable and acts like its key.
         let mut x = (inner.x + inner.width).saturating_sub(total).max(inner.x);
-        let parts: Vec<&str> = text.split(" · ").collect();
         for (n, part) in parts.iter().enumerate() {
             // Same widths as `caps`: the cap is the key plus two, then a space, the label and its gap.
             let (key, label) = part.split_once(' ').unwrap_or((part, ""));
@@ -2402,10 +2418,12 @@ impl Painter<'_, '_> {
         let t = &self.ui.theme;
         let items = p.visible();
         let extra = if p.filter.is_some() { 2 } else { 0 };
-        let label_width = items.iter().map(|i| i.label.width()).max().unwrap_or(10);
+        let label_width = items.iter().map(|i| i.label.width() + 2).max().unwrap_or(10);
         let detail_width = items.iter().map(|i| i.detail.width()).max().unwrap_or(0);
-        let width = ((label_width + detail_width + 10).max(p.title.width() + 6).max(36) as u16)
-            .min(area.width.saturating_sub(4));
+        let width =
+            ((label_width + detail_width + 10).max(p.title.width() + 6).max(if p.marks.is_some() { 48 } else { 36 })
+                as u16)
+                .min(area.width.saturating_sub(4));
         let rows = (p.items.len() as u16).min(area.height.saturating_sub(8)).max(1);
         let inner = self.popup(f, area, &p.title, width, rows + extra + 3);
         let mut y = inner.y;
@@ -2426,7 +2444,12 @@ impl Painter<'_, '_> {
             let style = if selected { Style::new().bg(t.selection).add_modifier(Modifier::BOLD) } else { Style::new() };
             let marker = if selected { self.icon("selected") } else { " " };
             let room = (inner.width as usize).saturating_sub(3);
-            let label = fit(&item.label, room);
+            let label = match &p.marks {
+                Some(m) if m.contains(&item.value) => format!("● {}", item.label),
+                Some(_) => format!("○ {}", item.label),
+                None => item.label.clone(),
+            };
+            let label = fit(&label, room);
             let gap = room.saturating_sub(label.width() + item.detail.width()).max(1);
             let line = Line::from(vec![
                 Span::styled(format!("{marker} "), Style::new().fg(t.accent)),
@@ -2444,7 +2467,14 @@ impl Painter<'_, '_> {
                 Rect { y, height: 1, ..inner },
             );
         }
-        self.keys_line(f, inner, "enter choose · esc cancel");
+        let mark = self.ui.keymap.hint(Action::ToggleCriterion);
+        let keys = if p.marks.is_some() {
+            let go = if p.purpose == PickPurpose::TranscriptFilter { "apply" } else { "open" };
+            format!("{mark} mark · enter {go} · esc cancel")
+        } else {
+            "enter choose · esc cancel".into()
+        };
+        self.keys_line(f, inner, &keys);
     }
 
     /// The leader menu: actions in their groups, each a key cap, a name and
@@ -2585,6 +2615,301 @@ impl Painter<'_, '_> {
         }
     }
 
+    /// A watched conversation: each kind of entry in its own style, the
+    /// cursor's row highlighted, search matches marked.
+    /// The watch view: conversations side by side, the focused one
+    /// highlighted, boxed in a window or on the whole screen, its keys below.
+    fn watch(&self, f: &mut Frame, area: Rect, focused: &Transcript) {
+        let ui = self.ui;
+        let mut panes: Vec<(&Transcript, bool)> = ui.panes.iter().map(|p| (p, false)).collect();
+        panes.insert(ui.watch_focus.min(panes.len()), (focused, true));
+        if ui.watch_zoom {
+            panes.retain(|(_, on)| *on);
+        }
+        let (rects, keys) = self.pane_frame(f, area, panes.len());
+        let first = if ui.watch_zoom { ui.watch_focus } else { 0 };
+        for (n, ((tr, on), rect)) in panes.iter().zip(rects).enumerate() {
+            ui.hit(rect, Hit::Pane(first + n));
+            self.transcript(f, rect, tr, *on);
+        }
+        let k = |a: Action| ui.keymap.hint(a);
+        // Line moves go without saying; the rest are what this view adds.
+        let mut line = format!(
+            "{}/{} turn · {} {} · {} details · {} outline · {} search · {} filter",
+            k(Action::Left),
+            k(Action::Right),
+            k(Action::ToggleLive),
+            if focused.live { "pause" } else { "live" },
+            k(Action::ToggleDetails),
+            k(Action::Tree),
+            k(Action::Search),
+            k(Action::Filter)
+        );
+        if !focused.query.is_empty() {
+            line.push_str(" · n/N match");
+        }
+        if !ui.panes.is_empty() {
+            let zoom = if ui.watch_zoom { "all" } else { "zoom" };
+            line.push_str(&format!(" · {} pane · {} {zoom}", k(Action::NextTab), k(Action::ZoomPane)));
+        }
+        let full = if ui.watch_full { "boxed" } else { "fullscreen" };
+        let close = if ui.from_live.is_empty() {
+            "esc close".to_string()
+        } else {
+            format!("{} terminals", k(Action::WatchAgent))
+        };
+        line.push_str(&format!(" · {} {full} · {} menu · {close}", k(Action::Fullscreen), k(Action::Leader)));
+        self.keys_line(f, keys, &line);
+    }
+
+    /// The frame both the watch view and live terminals sit in: boxed in a
+    /// window or the whole screen, `n` panes two to a row, a keys row below.
+    fn pane_frame(&self, f: &mut Frame, area: Rect, n: usize) -> (Vec<Rect>, Rect) {
+        let ui = self.ui;
+        let outer = if ui.watch_full {
+            area
+        } else {
+            let most = if n > 1 { area.width } else { 150 };
+            centered(area, area.width.saturating_sub(4).clamp(20, most), area.height.saturating_sub(2))
+        };
+        ui.hit(outer, Hit::Dialog);
+        f.render_widget(Clear, outer);
+        f.render_widget(Block::new().style(Style::new().bg(ui.theme.panel).fg(ui.theme.text)), outer);
+        let [body, keys] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(outer);
+        (pane_grid(body, n), keys)
+    }
+
+    /// Running agents' terminals as tmux last showed them, the focused one
+    /// with its cursor; the view's keys are alt and a watch key.
+    fn live(&self, f: &mut Frame, area: Rect, live: &Live) {
+        let ui = self.ui;
+        let t = &ui.theme;
+        let mut terms: Vec<(usize, &Term)> = live.terms.iter().enumerate().collect();
+        if ui.watch_zoom {
+            terms.retain(|(n, _)| *n == live.focus);
+        }
+        let (rects, keys) = self.pane_frame(f, area, terms.len());
+        for ((n, term), rect) in terms.into_iter().zip(rects) {
+            ui.hit(rect, Hit::Pane(n));
+            let focused = n == live.focus;
+            let note = if term.gone { "ended" } else { "live terminal" };
+            let block =
+                self.panel(&format!("{} · {note}", term.name), focused).style(Style::new().bg(t.panel).fg(t.text));
+            let inner = block.inner(rect);
+            f.render_widget(block, rect);
+            term.size.set((inner.width, inner.height));
+            let lines: Vec<Line<'static>> =
+                term.lines.iter().take(inner.height as usize).map(|l| ansi::line(l)).collect();
+            f.render_widget(Paragraph::new(lines), inner);
+            if let Some((x, y)) = term.cursor.filter(|_| focused && ui.dialog.is_none()) {
+                if x < inner.width && y < inner.height {
+                    f.set_cursor_position(Position::new(inner.x + x, inner.y + y));
+                }
+            }
+        }
+        let k = |a: Action| format!("alt-{}", ui.keymap.hint(a));
+        let mut line = String::new();
+        if live.terms.len() > 1 {
+            let zoom = if ui.watch_zoom { "all" } else { "zoom" };
+            line.push_str(&format!("{} pane · {} {zoom} · ", k(Action::NextTab), k(Action::ZoomPane)));
+        }
+        let full = if ui.watch_full { "boxed" } else { "fullscreen" };
+        line.push_str(&format!(
+            "{} watch · {} {full} · {} menu · {} real tmux · ctrl-q detach",
+            k(Action::WatchAgent),
+            k(Action::Fullscreen),
+            k(Action::Leader),
+            k(Action::Attach)
+        ));
+        self.keys_line(f, keys, &line);
+    }
+
+    /// One conversation in its pane: each kind of entry in its own style,
+    /// the cursor's row highlighted in the focused pane, matches marked.
+    fn transcript(&self, f: &mut Frame, rect: Rect, tr: &Transcript, focused: bool) {
+        let t = &self.ui.theme;
+        let mut notes = Vec::new();
+        if tr.live {
+            notes.push("● live".to_string());
+        }
+        if tr.details() {
+            notes.push("details".to_string());
+        }
+        // The details have their own note; hiding anything else is the filter.
+        let details = crate::tui::transcript::DETAILS;
+        if tr.only_matches || tr.hidden.iter().any(|k| !details.contains(k)) {
+            notes.push("filtered".to_string());
+        }
+        if !tr.query.is_empty() {
+            notes.push(format!("/{}", tr.query));
+        }
+        notes.insert(0, "read-only".to_string());
+        let title = format!("{} · {}", tr.agent, notes.join(" · "));
+        let block = self.panel(&title, focused).style(Style::new().bg(t.panel).fg(t.text));
+        let inner = block.inner(rect);
+        f.render_widget(block, rect);
+        let body = Rect { height: inner.height.saturating_sub(1), ..inner };
+        let rows = tr.rows();
+        let w = body.width as usize;
+        let h = body.height as usize;
+        if focused {
+            self.ui.page.set(h);
+        }
+        // Only the rows on screen are wrapped and styled, however long the conversation.
+        let ascii = self.ui.icons.set == IconSet::Ascii;
+        let hit = Style::new().bg(t.yellow).fg(t.bg);
+        // A prompt sits in a faded box of the accent colour, padded, its corners rounded by half blocks.
+        let tint = blend(t.accent, t.panel, 0.16);
+        let code_bg = Style::new().bg(t.bg);
+        let render = |n: usize| -> Vec<Line<'static>> {
+            let r = &rows[n];
+            let (lead, more, style) = self.said_style(r);
+            let prompt = r.kind == Kind::Prompt && r.part != Part::Gap;
+            let pad = if prompt { 2 } else { 0 };
+            let lead_w: usize = lead.iter().map(|s| s.content.width()).sum();
+            let room = w.saturating_sub(lead_w + 2 * pad).max(8);
+            let text = if r.kind == Kind::Tool { r.text.split_once(' ').map_or("", |(_, rest)| rest) } else { &r.text };
+            let markdown =
+                matches!(r.kind, Kind::Prompt | Kind::Text | Kind::Summary) && matches!(r.part, Part::Body(_));
+            let pieces: Vec<Vec<Span<'static>>> = if r.code {
+                // A fence shows its language; the code keeps its spaces on a darker ground.
+                let line = match text.trim_start().strip_prefix("```") {
+                    Some(lang) => vec![Span::styled(format!(" {}", lang.trim()), code_bg.fg(t.faint))],
+                    None => vec![Span::styled(format!(" {}", text.replace('\t', "    ")), code_bg.fg(t.text))],
+                };
+                markdown::wrap(line, room, true)
+                    .into_iter()
+                    .map(|mut l| {
+                        let used: usize = l.iter().map(|s| s.content.width()).sum();
+                        l.push(Span::styled(" ".repeat(room.saturating_sub(used)), code_bg));
+                        l
+                    })
+                    .collect()
+            } else if markdown && text.trim_start().starts_with('|') {
+                vec![table_row(&rows, n, room, t, ascii)]
+            } else if markdown && !text.trim().is_empty() {
+                markdown::render(text, t, room, ascii).into_iter().map(|l| l.spans).collect()
+            } else {
+                word_wrap(text, room).into_iter().map(|p| vec![Span::styled(p, style)]).collect()
+            };
+            let cursor = n == tr.cursor && focused;
+            let ground = if cursor {
+                Some(t.selection)
+            } else if prompt {
+                Some(tint)
+            } else {
+                None
+            };
+            let edge = |l: char, mid: char, r: char| {
+                let line = if ascii {
+                    " ".repeat(w)
+                } else {
+                    format!("{l}{}{r}", mid.to_string().repeat(w.saturating_sub(2)))
+                };
+                Line::from(Span::styled(line, if ascii { Style::new().bg(tint) } else { Style::new().fg(tint) }))
+            };
+            let mut out = Vec::new();
+            if prompt && r.part == Part::Head {
+                out.push(edge('▗', '▄', '▖'));
+            }
+            for (k, piece) in pieces.into_iter().enumerate() {
+                let mut spans = vec![Span::raw(" ".repeat(pad))];
+                spans.extend(if k == 0 { lead.clone() } else { vec![Span::styled(more.clone(), lead[0].style)] });
+                spans.extend(mark_spans(piece, &tr.query, hit));
+                if let Some(bg) = ground {
+                    let used: usize = spans.iter().map(|s| s.content.width()).sum();
+                    spans.push(Span::raw(" ".repeat(w.saturating_sub(used))));
+                    // Code and inline code keep their own ground; the rest takes the row's.
+                    spans = spans
+                        .into_iter()
+                        .map(|s| {
+                            let st = if cursor || s.style.bg.is_none() { s.style.bg(bg) } else { s.style };
+                            s.style(st)
+                        })
+                        .collect();
+                }
+                out.push(Line::from(spans));
+            }
+            if prompt && rows.get(n + 1).is_none_or(|x| x.entry != r.entry) {
+                out.push(edge('▝', '▀', '▘'));
+            }
+            out
+        };
+        let height = |n: usize| render(n).len();
+        // `top` is the first row drawn: scroll only as far as it takes to keep the cursor in view.
+        let cursor = tr.cursor.min(rows.len().saturating_sub(1));
+        let mut top = tr.top.get().min(cursor);
+        let (mut start, mut used) = (cursor, if rows.is_empty() { 0 } else { height(cursor) });
+        while start > top && used + height(start - 1) <= h {
+            start -= 1;
+            used += height(start);
+        }
+        if start > top {
+            top = start;
+        }
+        // Near the end, earlier rows fill the screen rather than blank space.
+        let mut below: usize = 0;
+        let mut n = top;
+        while n < rows.len() && below < h {
+            below += height(n);
+            n += 1;
+        }
+        while top > 0 && below + height(top - 1) <= h {
+            top -= 1;
+            below += height(top);
+        }
+        tr.top.set(top);
+        let mut shown: Vec<Line<'static>> = Vec::new();
+        for n in top..rows.len() {
+            if shown.len() >= h {
+                break;
+            }
+            shown.extend(render(n));
+        }
+        shown.truncate(h);
+        f.render_widget(Paragraph::new(shown), body);
+        let y = inner.y + inner.height.saturating_sub(1);
+        let at = format!("{}/{}", (tr.cursor + 1).min(rows.len()), rows.len());
+        f.render_widget(Span::styled(at, Style::new().fg(t.faint)), Rect { y, height: 1, ..inner });
+    }
+
+    /// A conversation row's lead on its first screen line, the indent of
+    /// its wrapped lines, and the style of its text.
+    fn said_style(&self, r: &Said) -> (Vec<Span<'static>>, String, Style) {
+        let t = &self.ui.theme;
+        let fg = |c: Color| Style::new().fg(c);
+        let bar = |c: Color| vec![Span::styled("▍ ", fg(c))];
+        match (r.kind, r.part) {
+            (_, Part::Gap) => (vec![Span::raw("")], String::new(), Style::new()),
+            (Kind::Prompt, Part::Head) => {
+                (vec![Span::styled("❯ ", fg(t.accent))], "  ".into(), fg(t.accent).add_modifier(Modifier::BOLD))
+            }
+            (Kind::Prompt, _) => (vec![Span::raw("")], String::new(), fg(t.text)),
+            (Kind::Summary, Part::Head) => (bar(t.green), "▍ ".into(), fg(t.green).add_modifier(Modifier::BOLD)),
+            (Kind::Summary, _) => (bar(t.green), "▍ ".into(), fg(t.text)),
+            (Kind::Text, Part::Body(true)) => (vec![Span::styled("● ", fg(t.blue))], "  ".into(), fg(t.text)),
+            (Kind::Text, _) => (vec![Span::raw("  ")], "  ".into(), fg(t.text)),
+            (Kind::Thinking, Part::Head) => {
+                (vec![Span::styled("  ✻ ", fg(t.magenta))], "    ".into(), fg(t.magenta).add_modifier(Modifier::ITALIC))
+            }
+            (Kind::Thinking, _) => {
+                (vec![Span::styled("  │ ", fg(t.faint))], "  │ ".into(), fg(t.muted).add_modifier(Modifier::ITALIC))
+            }
+            (Kind::Tool, _) => {
+                let name = r.text.split(' ').next().unwrap_or_default().to_string();
+                let lead = vec![
+                    Span::styled("  ▸ ", fg(t.yellow)),
+                    Span::styled(format!("{name} "), fg(t.cyan).add_modifier(Modifier::BOLD)),
+                ];
+                (lead, "    ".into(), fg(t.muted))
+            }
+            (Kind::Output, Part::Body(true)) => {
+                (vec![Span::styled("    ⎿ ", fg(t.faint))], "      ".into(), fg(t.muted))
+            }
+            (Kind::Output, _) => (vec![Span::styled("      ", fg(t.faint))], "      ".into(), fg(t.muted)),
+        }
+    }
+
     /// Help and message text: unindented lines are headings.
     fn help_line(&self, line: &str) -> Line<'static> {
         let t = &self.ui.theme;
@@ -2596,6 +2921,145 @@ impl Painter<'_, '_> {
             Line::from(line.to_string())
         }
     }
+}
+
+/// Where `n` panes go: two to a row, rows stacked, so the third sits below
+/// the first and the fourth below the second. One pane takes the whole width.
+fn pane_grid(area: Rect, n: usize) -> Vec<Rect> {
+    let cols = n.min(2);
+    let rows = Layout::vertical(vec![Constraint::Fill(1); n.div_ceil(2).max(1)]).split(area);
+    rows.iter()
+        .flat_map(|r| Layout::horizontal(vec![Constraint::Fill(1); cols.max(1)]).split(*r).to_vec())
+        .take(n)
+        .collect()
+}
+
+/// Text broken at spaces into lines `width` cells wide; a longer word is cut.
+fn word_wrap(text: &str, width: usize) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for word in text.split_inclusive(' ') {
+        let last = out.last_mut().expect("never empty");
+        if last.width() + word.trim_end().width() > width && !last.is_empty() {
+            out.push(String::new());
+        }
+        for c in word.chars() {
+            let last = out.last_mut().expect("never empty");
+            if last.width() + c.width().unwrap_or(0) > width && c != ' ' {
+                out.push(String::new());
+            }
+            out.last_mut().expect("never empty").push(c);
+        }
+    }
+    out
+}
+
+/// One row of a Markdown table in a conversation, its columns as wide as
+/// the widest cell of the table around it; the header is bold and the
+/// `|---|` line a rule.
+fn table_row(rows: &[Said], n: usize, room: usize, t: &crate::config::theme::Theme, ascii: bool) -> Vec<Span<'static>> {
+    let is_table = |r: &Said| !r.code && r.entry == rows[n].entry && r.text.trim_start().starts_with('|');
+    let cells = |r: &Said| -> Vec<String> {
+        let inner = r.text.trim().trim_start_matches('|').trim_end_matches('|');
+        inner.split('|').map(|c| c.trim().to_string()).collect()
+    };
+    let rule = |r: &Said| cells(r).iter().all(|c| !c.is_empty() && c.chars().all(|ch| matches!(ch, '-' | ':')));
+    let start = (0..=n).rev().take_while(|&i| is_table(&rows[i])).last().unwrap_or(n);
+    let end = (n..rows.len()).take_while(|&i| is_table(&rows[i])).last().unwrap_or(n);
+    let mut widths: Vec<usize> = Vec::new();
+    for r in rows[start..=end].iter().filter(|r| !rule(r)) {
+        for (i, c) in cells(r).iter().enumerate() {
+            if widths.len() <= i {
+                widths.push(0);
+            }
+            widths[i] = widths[i].max(c.width());
+        }
+    }
+    let faint = Style::new().fg(t.faint);
+    let (bar, cross, dash) = if ascii { (" | ", "-+-", "-") } else { (" │ ", "─┼─", "─") };
+    let mut spans = Vec::new();
+    if rule(&rows[n]) {
+        let line = widths.iter().map(|w| dash.repeat(*w)).collect::<Vec<_>>().join(cross);
+        spans.push(Span::styled(fit(&line, room), faint));
+        return spans;
+    }
+    let header = rows.get(n + 1).is_some_and(|r| is_table(r) && rule(r));
+    let style = if header { Style::new().fg(t.text).add_modifier(Modifier::BOLD) } else { Style::new().fg(t.text) };
+    let mut used = 0;
+    for (i, c) in cells(&rows[n]).iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled(bar, faint));
+            used += 3;
+        }
+        let w = widths.get(i).copied().unwrap_or(0);
+        let cell = fit(&format!("{c:<w$}"), room.saturating_sub(used));
+        used += cell.width();
+        spans.push(Span::styled(cell, style));
+    }
+    spans
+}
+
+/// The screen behind a popup pushed back by `ui.backdrop_effect`, toward
+/// `ui.backdrop_color` at `ui.backdrop_opacity`.
+fn backdrop(buf: &mut ratatui::buffer::Buffer, ui: &Ui) {
+    let (t, cfg) = (&ui.theme, &ui.app.cfg.ui);
+    let tint = crate::config::theme::parse_color(&cfg.backdrop_color).unwrap_or(Color::Rgb(0, 0, 0));
+    let cover = f32::from(cfg.backdrop_opacity.min(100)) / 100.0;
+    // Terminal default colours cannot be mixed; the theme's stand in for them.
+    let rgb = |c: Color, or: Color| if matches!(c, Color::Rgb(..)) { c } else { or };
+    for cell in buf.content.iter_mut() {
+        let (fg, bg) = (rgb(cell.fg, t.text), rgb(cell.bg, t.bg));
+        (cell.fg, cell.bg) = match cfg.backdrop_effect.as_str() {
+            "fade" => (blend(t.faint, fg, cover), bg),
+            "frost" => {
+                let bg = blend(tint, bg, cover);
+                (blend(fg, bg, 0.22), bg)
+            }
+            _ => (blend(tint, fg, cover), blend(tint, bg, cover)),
+        };
+        cell.modifier = Modifier::empty();
+    }
+}
+
+/// `a` faded into `b`: `amount` of `a`, the rest `b`. Colours that are not
+/// RGB cannot be mixed and give `b`.
+fn blend(a: Color, b: Color, amount: f32) -> Color {
+    match (a, b) {
+        (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) => {
+            let mix = |x: u8, y: u8| (x as f32 * amount + y as f32 * (1.0 - amount)).round() as u8;
+            Color::Rgb(mix(r1, r2), mix(g1, g2), mix(b1, b2))
+        }
+        _ => b,
+    }
+}
+
+/// Styled spans with every match of `query` marked in `hit`, each span keeping its own style elsewhere.
+fn mark_spans(spans: Vec<Span<'static>>, query: &str, hit: Style) -> Vec<Span<'static>> {
+    if query.is_empty() {
+        return spans;
+    }
+    spans.into_iter().flat_map(|s| mark(&s.content, s.style, query, hit)).collect()
+}
+
+/// Text as spans with every case-insensitive match of `query` in `hit`.
+fn mark(text: &str, style: Style, query: &str, hit: Style) -> Vec<Span<'static>> {
+    let lower = text.to_lowercase();
+    // Lowercasing can change byte offsets outside ASCII; such text is left unmarked.
+    if query.is_empty() || lower.len() != text.len() {
+        return vec![Span::styled(text.to_string(), style)];
+    }
+    let needle = query.to_lowercase();
+    let mut spans = Vec::new();
+    let mut at = 0;
+    while let Some(found) = lower[at..].find(&needle).map(|i| i + at) {
+        if !text.is_char_boundary(found) || !text.is_char_boundary(found + needle.len()) {
+            break;
+        }
+        spans.push(Span::styled(text[at..found].to_string(), style));
+        spans.push(Span::styled(text[found..found + needle.len()].to_string(), hit));
+        at = found + needle.len();
+    }
+    spans.push(Span::styled(text[at..].to_string(), style));
+    spans
 }
 
 /// A horizontal bar `frac` of `width` cells long, in eighths of a cell.
@@ -2622,5 +3086,30 @@ mod wrap_tests {
         assert_eq!(wrap_text("ab\n", 4, 3), (vec!["ab".to_string(), String::new()], (1, 0)));
         assert_eq!(wrap_text("", 0, 0), (vec![String::new()], (0, 0)));
         assert_eq!(wrap_text("日本語", 4, 2).0, ["日本", "語"], "wide characters count double");
+    }
+
+    #[test]
+    fn panes_sit_two_to_a_row() {
+        use ratatui::layout::Rect;
+        let area = Rect::new(0, 0, 100, 40);
+        let at = |n| super::pane_grid(area, n).iter().map(|r| (r.x, r.y, r.width, r.height)).collect::<Vec<_>>();
+        assert_eq!(at(1), [(0, 0, 100, 40)]);
+        assert_eq!(at(2), [(0, 0, 50, 40), (50, 0, 50, 40)]);
+        assert_eq!(at(3), [(0, 0, 50, 20), (50, 0, 50, 20), (0, 20, 50, 20)], "the third below the first");
+        assert_eq!(at(4)[3], (50, 20, 50, 20), "the fourth below the second");
+        assert_eq!(at(5).len(), 5);
+    }
+
+    #[test]
+    fn word_wraps_and_marks_matches() {
+        use super::{mark, word_wrap};
+        use ratatui::style::Style;
+        assert_eq!(word_wrap("the quick brown fox", 10), ["the quick ", "brown fox"]);
+        assert_eq!(word_wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(word_wrap("", 4), [""]);
+        let hit = Style::new().bold();
+        let spans = mark("Run cargo TEST and test", Style::new(), "test", hit);
+        let marked: Vec<&str> = spans.iter().filter(|s| s.style == hit).map(|s| s.content.as_ref()).collect();
+        assert_eq!(marked, ["TEST", "test"]);
     }
 }

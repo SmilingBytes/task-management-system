@@ -16,6 +16,7 @@ use crate::cli::App;
 use crate::config::icons::IconSet;
 use crate::config::{Config, Paths};
 use crate::domain::{AgentStack, AgentStatus, EvidenceKind, LogLevel, ProjectStack, Stack, Stage, Task, TokenCounts};
+use crate::infra::control::Control;
 use crate::infra::git::tests::{commit, repo};
 use crate::infra::git::GitCli;
 use crate::infra::store::Store;
@@ -155,8 +156,12 @@ impl Fx {
         agents::add_evidence(&self.app.ctx(), name, ev).unwrap();
     }
 
+    /// The UI, its live terminals on tmux control mode as the fake shell plays it.
     pub fn ui(&self) -> Ui<'_> {
-        Ui::new(&self.app, IconSet::Unicode, false).unwrap()
+        let mut ui = Ui::new(&self.app, IconSet::Unicode, false).unwrap();
+        let shell = self.shell;
+        ui.connect = Box::new(move |session| shell.control(session));
+        ui
     }
 }
 
@@ -165,8 +170,34 @@ pub(crate) fn press(ui: &mut Ui, keys: &str) -> Option<Effect> {
     let mut last = None;
     for key in Key::parse_seq(keys).unwrap() {
         last = ui.handle_key(key);
+        settle(ui);
     }
     last
+}
+
+/// Pumps the live terminals until `what` holds, for what tmux says unasked; false after a second.
+pub(crate) fn eventually(ui: &mut Ui, what: impl Fn(&Ui) -> bool) -> bool {
+    for _ in 0..1000 {
+        ui.pump_live();
+        if what(ui) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    false
+}
+
+/// Lets live terminals on control mode answer and show what they wrote, as
+/// the event loop would between keys.
+pub(crate) fn settle(ui: &mut Ui) {
+    for _ in 0..1000 {
+        ui.pump_live();
+        if ui.live_settled() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("the live terminals did not settle");
 }
 
 pub(crate) fn type_text(ui: &mut Ui, text: &str) {
@@ -190,6 +221,11 @@ pub(crate) fn screen_sized(ui: &Ui, width: u16, height: u16) -> String {
         out.push('\n');
     }
     out
+}
+
+/// The agents whose terminals are open in the live view.
+pub(crate) fn live(ui: &Ui) -> Vec<String> {
+    ui.live.as_ref().map(|l| l.terms.iter().map(|t| t.name.clone()).collect()).unwrap_or_default()
 }
 
 pub(crate) fn screen(ui: &Ui) -> String {
@@ -918,8 +954,9 @@ fn start_dialog_launches_agents_in_tmux() {
     let s = screen(&ui);
     assert!(s.contains("dev@feat/t-1-coupon-codes-be") && s.contains("starting") && s.contains("A  attach"), "{s}");
     assert_eq!(ui.selected_task_id(), Some(1));
-    let attach = press(&mut ui, "A");
-    assert!(matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("tmux attach-session -t =")), "{attach:?}");
+    assert_eq!(press(&mut ui, "A"), None);
+    assert_eq!(live(&ui).len(), 1, "drawn here, not handed to tmux");
+    press(&mut ui, "ctrl-q");
 
     // Group, filter and search the agents; mark two and attach side by side.
     press(&mut ui, "S j enter");
@@ -940,12 +977,9 @@ fn start_dialog_launches_agents_in_tmux() {
     press(&mut ui, "space space");
     assert_eq!(ui.agent_marks.len(), 2);
     assert!(screen(&ui).contains("2 marked"));
-    let before = fx.shell.lines().len();
-    let attach = press(&mut ui, "A");
-    assert!(matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("=tms-view")), "{attach:?}");
-    let split = &fx.shell.lines()[before..];
-    assert!(split.iter().any(|l| l.contains("split-window -h -t =tms-view:")), "{split:#?}");
-    press(&mut ui, "esc");
+    assert_eq!(press(&mut ui, "A"), None);
+    assert_eq!(live(&ui).len(), 2, "marked agents side by side");
+    press(&mut ui, "ctrl-q esc");
     assert!(ui.agent_marks.is_empty());
     press(&mut ui, "S enter");
 
@@ -954,11 +988,11 @@ fn start_dialog_launches_agents_in_tmux() {
     assert!(ui.detail.is_some());
     press(&mut ui, "A");
     assert!(screen(&ui).contains("Attach to which agent?") && screen(&ui).contains("All 2 side by side"));
-    let attach = press(&mut ui, "j j enter");
-    assert!(matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("-fe")), "{attach:?}");
-    press(&mut ui, "A");
-    let attach = press(&mut ui, "enter");
-    assert!(matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("=tms-view")), "{attach:?}");
+    press(&mut ui, "j j enter");
+    assert!(live(&ui).len() == 1 && live(&ui)[0].ends_with("-fe"), "{:?}", live(&ui));
+    press(&mut ui, "ctrl-q A enter");
+    assert_eq!(live(&ui).len(), 2);
+    press(&mut ui, "ctrl-q");
 
     press(&mut ui, "X");
     assert!(screen(&ui).contains("Stop which agent?") && screen(&ui).contains("All 2"));
@@ -988,23 +1022,19 @@ fn start_dialog_launches_agents_in_tmux() {
     assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-be");
     assert!(fx.shell.lines()[before..].iter().any(|l| l.contains("Rebase on main first")));
     // All: the stopped one restarts, the running one is attached to.
-    let attach = press(&mut ui, "R enter enter");
+    press(&mut ui, "R enter enter");
     assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-fe, dev@feat/t-1-coupon-codes-be");
-    assert!(
-        matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("=dev@feat/t-1-coupon-codes-be")),
-        "{attach:?}"
-    );
+    assert_eq!(live(&ui), ["dev@feat/t-1-coupon-codes-be"]);
+    press(&mut ui, "ctrl-q");
     // Both run now: R offers to attach, or to type a prompt into one.
     press(&mut ui, "R");
     assert!(screen(&ui).contains("running: attach, or type a prompt"), "{}", screen(&ui));
     press(&mut ui, "j enter");
     type_text(&mut ui, "Check CI");
     let before = fx.shell.lines().len();
-    let attach = press(&mut ui, "enter");
-    assert!(
-        matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("=dev@feat/t-1-coupon-codes-be")),
-        "{attach:?}"
-    );
+    press(&mut ui, "enter");
+    assert_eq!(live(&ui), ["dev@feat/t-1-coupon-codes-be"]);
+    press(&mut ui, "ctrl-q");
     let sent = &fx.shell.lines()[before..];
     assert!(sent.iter().any(|l| l.contains("send-keys") && l.contains("Check CI")), "{sent:?}");
     assert!(!sent.iter().any(|l| l.contains("new-session")), "nothing restarts: {sent:?}");
@@ -1014,10 +1044,10 @@ fn start_dialog_launches_agents_in_tmux() {
     // A stopped agent's terminal is gone: A offers to watch it read-only or resume its conversation.
     assert_eq!(press(&mut ui, "G A"), None);
     assert!(screen(&ui).contains("Watch conversation") && screen(&ui).contains("Resume conversation"));
-    let attach = press(&mut ui, "j enter");
-    assert!(matches!(&attach, Some(Effect::Attach(c)) if c.contains("tmux attach-session")), "{attach:?}");
+    press(&mut ui, "j enter");
+    assert_eq!(live(&ui).len(), 1);
     assert!(fx.shell.lines().iter().any(|l| l.contains("new-session") && l.contains("claude --resume")));
-    press(&mut ui, "esc");
+    press(&mut ui, "ctrl-q");
 }
 
 #[test]
@@ -1067,13 +1097,14 @@ fn attach_works_from_every_task_view_in_every_stage() {
         ui.reload();
         let board = format!("1 h h h h{}", " l".repeat(column));
         for keys in [format!("{board} A"), "2 A".to_string(), format!("{board} enter A")] {
-            let effect = press(ui, &keys);
-            assert!(
-                matches!(&effect, Some(Effect::Attach(c)) if c.contains(&format!("={name}"))),
-                "{what}: {keys} gave {effect:?}, toast {:?}",
+            press(ui, &keys);
+            assert_eq!(
+                live(ui),
+                std::slice::from_ref(&name),
+                "{what}: {keys}, toast {:?}",
                 ui.toast.as_ref().map(|t| t.text.clone())
             );
-            press(ui, "esc");
+            press(ui, "ctrl-q esc");
         }
     };
     check(&mut ui, 2, "in progress, agent starting");
@@ -1121,7 +1152,7 @@ fn footer_usage_total_follows_the_saved_time_range() {
     {
         let ui = fx.ui();
         let footer = footer_line(&ui);
-        assert!(footer.contains("705.0k tokens") && !footer.contains("24h"), "{footer}");
+        assert!(footer.contains("today · 5.0k tokens"), "today by default: {footer}");
         // Every view's footer offers the leader menu.
         assert!(footer.contains(", ") && footer.contains("menu"), "{footer}");
     }
@@ -1129,11 +1160,11 @@ fn footer_usage_total_follows_the_saved_time_range() {
         let mut ui = fx.ui();
         press(&mut ui, "U");
         assert!(screen(&ui).contains("Token and cost total over"));
-        assert_eq!(press(&mut ui, "j j j enter"), Some(Effect::Reload("Usage total: Last 24 hours".into())));
+        assert_eq!(press(&mut ui, "k enter"), Some(Effect::Reload("Usage total: Last 24 hours".into())));
     }
     fx.app.cfg = Config::load(&fx.app.paths).unwrap();
-    assert_eq!(fx.app.cfg.ui.usage_range, "24h");
-    assert!(std::fs::read_to_string(&fx.app.paths.config_file).unwrap().contains("usage_range = \"24h\""));
+    assert_eq!(fx.app.cfg.ui.usages, "24h");
+    assert!(std::fs::read_to_string(&fx.app.paths.config_file).unwrap().contains("usages = \"24h\""));
     {
         let ui = fx.ui();
         let footer = footer_line(&ui);
@@ -1146,7 +1177,7 @@ fn footer_usage_total_follows_the_saved_time_range() {
         assert!(form_error(&ui).contains("must be all, today"), "{}", form_error(&ui));
         press(&mut ui, "ctrl-u");
         type_text(&mut ui, "3d");
-        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved ui.usage_range".into())));
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved ui.usages".into())));
     }
     fx.app.cfg = Config::load(&fx.app.paths).unwrap();
     let mut ui = fx.ui();
@@ -1216,8 +1247,9 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
         press(&mut ui, "k");
     }
     assert_eq!(click(&mut ui, &dev), None, "the first click selects");
-    let attach = click(&mut ui, &dev);
-    assert!(matches!(&attach, Some(Effect::Attach(c)) if c.contains(&format!("={dev}"))), "{attach:?}");
+    click(&mut ui, &dev);
+    assert_eq!(live(&ui), std::slice::from_ref(&dev));
+    press(&mut ui, "ctrl-q");
     // An agent without a terminal is explained, not attached.
     assert_eq!(click(&mut ui, &qa), None);
     assert_eq!(click(&mut ui, &qa), None);
@@ -1236,8 +1268,8 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     let dev_usage = s.lines().find(|l| l.contains("1.00M tok · $")).unwrap_or_else(|| panic!("{s}"));
     assert!(!dev_usage.contains("500.0k"), "{dev_usage}");
     assert!(s.lines().any(|l| l.contains("500.0k tok · —") && !l.contains("1.00M")), "{s}");
-    let attach = click(&mut ui, "dev@feat/t-1");
-    assert!(matches!(&attach, Some(Effect::Attach(c)) if c.contains(&format!("={dev}"))), "{attach:?}");
+    click(&mut ui, "dev@feat/t-1");
+    assert_eq!(live(&ui), [dev]);
 }
 
 #[test]
@@ -1855,7 +1887,9 @@ fn drawing_covers_the_less_common_states() {
 }
 
 fn mouse(ui: &mut Ui, kind: MouseEventKind, (x, y): (u16, u16)) -> Option<Effect> {
-    ui.handle_mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE })
+    let effect = ui.handle_mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE });
+    settle(ui);
+    effect
 }
 
 /// Draws, then clicks (press and release) the first cell of `needle`.
@@ -1981,19 +2015,49 @@ fn t_opens_a_shell_in_the_task_worktree() {
         crate::services::review::Checkout::InPlace,
     )
     .unwrap();
-    let Some(Effect::Shell(dir)) = press(&mut ui, "t") else { panic!("no shell: {}", toast(&ui)) };
-    assert_eq!(std::fs::canonicalize(dir).unwrap(), std::fs::canonicalize(fx.be.path()).unwrap());
+    // A shell in its own tmux session in the work tree, drawn like the agents' terminals.
+    assert_eq!(press(&mut ui, "t"), None);
+    assert_eq!(live(&ui), ["shell-T-2-be"]);
+    let start = fx.shell.lines().into_iter().find(|l| l.contains("new-session") && l.contains("shell-T-2-be")).unwrap();
+    assert!(start.contains(&fx.be.path().display().to_string()), "{start}");
+    assert!(screen(&ui).contains("screen of shell-T-2-be"));
+    // Detached and opened again: the same shell, not a new one.
+    press(&mut ui, "ctrl-q t ctrl-q");
+    let starts = fx.shell.lines().iter().filter(|l| l.contains("new-session") && l.contains("shell-T-2-be")).count();
+    assert_eq!(starts, 1);
 
-    // A full-stack task asks for the side first.
+    // A full-stack task opens a shell per side, side by side; a side without a work tree is reported.
     while ui.selected_task_id() != Some(1) {
         press(&mut ui, "l");
     }
+    crate::services::review::ensure_branches(
+        &fx.app.ctx(),
+        &GitCli,
+        ME,
+        1,
+        &[AgentStack::Be],
+        crate::services::review::Checkout::InPlace,
+    )
+    .unwrap();
     assert_eq!(press(&mut ui, "t"), None);
-    let s = screen(&ui);
-    assert!(s.contains("Open a terminal in T-1") && s.contains("Backend") && s.contains("Frontend"), "{s}");
-    press(&mut ui, "j enter");
-    let s = screen(&ui);
-    assert!(s.contains("no frontend worktree"), "{s}");
+    assert_eq!(live(&ui), ["shell-T-1-be"]);
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Text(t)) if t.lines.join(" ").contains("no frontend worktree")),
+        "{:?}",
+        ui.dialog
+    );
+    press(&mut ui, "esc ctrl-q");
+    crate::services::review::ensure_branches(
+        &fx.app.ctx(),
+        &GitCli,
+        ME,
+        1,
+        &[AgentStack::Fe],
+        crate::services::review::Checkout::InPlace,
+    )
+    .unwrap();
+    press(&mut ui, "t");
+    assert_eq!(live(&ui), ["shell-T-1-be", "shell-T-1-fe"]);
 }
 
 #[test]
@@ -2917,18 +2981,29 @@ fn past_agents_can_be_viewed_read_only_or_resumed_in_their_conversation() {
     // View: read-only, nothing started.
     let runs = fx.shell.lines().len();
     assert_eq!(press(&mut ui, "W"), None);
-    assert!(
-        matches!(&ui.dialog, Some(Dialog::Text(v)) if v.lines.join(" ").contains("Add coupons")),
-        "{:?}",
-        ui.dialog
-    );
+    assert!(ui.transcript.as_ref().is_some_and(|t| t.entries[0].text == "Add coupons"), "{:?}", ui.transcript);
+    assert!(screen(&ui).contains("Add coupons"));
+    // A submitted agent's conversation opens paused; L turns live refresh on, and
+    // the cursor at the end follows new turns.
+    assert!(!ui.transcript.as_ref().unwrap().live);
+    let more = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Coupons added."}]}}"#;
+    std::fs::write(&file, format!("{}\n{more}", r#"{"type":"user","message":{"content":"Add coupons"}}"#)).unwrap();
+    ui.tick();
+    ui.tick();
+    assert!(!screen(&ui).contains("Coupons added."), "paused");
+    press(&mut ui, "L");
+    assert!(ui.transcript.as_ref().unwrap().live && screen(&ui).contains("● live"));
+    assert!(screen(&ui).contains("Coupons added."), "{}", screen(&ui));
+    press(&mut ui, "L");
+    assert!(!ui.transcript.as_ref().unwrap().live);
+    assert_eq!(ui.transcript.as_ref().unwrap().entry(), Some(1));
     assert_eq!(fx.shell.lines().len(), runs);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), r#"{"type":"user","message":{"content":"Add coupons"}}"#);
+    assert!(std::fs::read_to_string(&file).unwrap().ends_with(more), "watching writes nothing");
 
     // Resume: a done task's agent continues in its own conversation, unclaimed.
     press(&mut ui, "esc");
-    let open = press(&mut ui, "R");
-    assert!(matches!(&open, Some(Effect::Attach(c)) if c.contains(&format!("={dev}"))), "{open:?}");
+    press(&mut ui, "R");
+    assert_eq!(live(&ui), std::slice::from_ref(&dev));
     assert!(fx.shell.lines().iter().any(|l| l.contains("new-session") && l.contains(&format!("--resume {conv}"))));
     assert_eq!(fx.app.store.session(&dev).unwrap().state, crate::domain::SessionState::Submitted);
 }
@@ -3004,4 +3079,599 @@ fn config_view_edits_adds_and_removes_model_prices() {
         Some(Effect::Reload("claude-fable-5-1* is built in; its prices are back to the defaults".into()))
     );
     assert!(!std::fs::read_to_string(&file).unwrap().contains("pricing"));
+}
+
+#[test]
+fn watched_conversation_moves_jumps_toggles_outlines_searches_and_filters() {
+    use crate::tui::transcript::{Entry, Kind::*, Transcript};
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    let e = |kind, text: &str| Entry { kind, text: text.to_string() };
+    let entries = vec![
+        e(Prompt, "Fix the bug"),
+        e(Thinking, "pondering"),
+        e(Text, "On it."),
+        e(Tool, "Bash cargo test"),
+        e(Output, "ok"),
+        e(Summary, "Fixed it."),
+        e(Prompt, "Thanks"),
+    ];
+    ui.transcript = Some(Transcript::new("dev".into(), entries));
+    let leader = |ui: &Ui| matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.purpose == PickPurpose::Leader && p.title.contains("Conversation") && p.items.iter().any(|i| i.value == "tree"));
+    let cursor = |ui: &Ui| ui.transcript.as_ref().unwrap().cursor;
+    let entry = |ui: &Ui| ui.transcript.as_ref().unwrap().entry();
+
+    // Each kind has its own mark; thinking, tool calls and their output start hidden.
+    let s = screen(&ui);
+    assert!(s.contains("❯ You") && s.contains("● On it.") && s.contains("▍ Summary"), "{s}");
+    assert!(!s.contains("pondering") && !s.contains("Bash cargo test"), "{s}");
+
+    // j and k move a line; h and l jump between the user's and the agent's turns.
+    press(&mut ui, "g g j");
+    assert_eq!(cursor(&ui), 1);
+    press(&mut ui, "k l");
+    assert_eq!(entry(&ui), Some(2));
+    press(&mut ui, "l");
+    assert_eq!(entry(&ui), Some(6));
+    press(&mut ui, "h h");
+    assert_eq!(cursor(&ui), 0);
+
+    // x shows thinking and tool output, and hides them again.
+    press(&mut ui, "x");
+    let s = screen(&ui);
+    assert!(
+        s.contains("✻ Thinking") && s.contains("pondering") && s.contains("▸ Bash cargo test") && s.contains("⎿ ok"),
+        "{s}"
+    );
+    press(&mut ui, "x");
+    assert!(!screen(&ui).contains("pondering"));
+
+    // T lists prompts, tool calls (hidden ones too) and summaries; enter jumps to one, showing it.
+    // The menu opens from it.
+    press(&mut ui, "T");
+    let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("no outline") };
+    assert_eq!(p.purpose, PickPurpose::Outline);
+    assert_eq!(p.items.iter().map(|i| i.value.as_str()).collect::<Vec<_>>(), ["0", "3", "5", "6"]);
+    press(&mut ui, "g g j enter");
+    assert_eq!(entry(&ui), Some(3));
+    press(&mut ui, "T ,");
+    assert!(leader(&ui), "{:?}", ui.dialog);
+    press(&mut ui, "esc");
+    assert!(ui.dialog.is_none() && ui.transcript.is_some());
+
+    // / searches: the cursor goes to a match, the matches are listed, n and N move between them.
+    press(&mut ui, "g g / f i x enter");
+    let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("no matches") };
+    assert_eq!((p.purpose.clone(), p.items.len()), (PickPurpose::Matches, 2));
+    assert_eq!(entry(&ui), Some(5), "the first match after the cursor");
+    press(&mut ui, ",");
+    assert!(leader(&ui));
+    press(&mut ui, "esc n");
+    assert_eq!(entry(&ui), Some(0), "wraps around");
+    press(&mut ui, "N");
+    assert_eq!(entry(&ui), Some(5));
+
+    // f marks the kinds shown: space or x toggles one, enter applies, esc leaves it as it was.
+    // The menu opens from it.
+    press(&mut ui, "f ,");
+    assert!(leader(&ui));
+    press(&mut ui, "esc f");
+    let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("no filter") };
+    assert_eq!(
+        p.marks.as_ref().unwrap().iter().collect::<Vec<_>>(),
+        ["Agent messages", "Prompts", "Summaries", "Tool calls"]
+    );
+    assert!(screen(&ui).contains("enter  apply"), "{}", screen(&ui));
+    press(&mut ui, "space esc");
+    assert!(ui.dialog.is_none() && ui.transcript.as_ref().unwrap().rows().iter().any(|r| r.kind == Prompt));
+    press(&mut ui, "f space enter");
+    assert!(ui.dialog.is_none());
+    let t = ui.transcript.as_ref().unwrap();
+    assert!(t.rows().iter().all(|r| r.kind != Prompt), "{:?}", t.rows());
+    assert!(screen(&ui).contains("filtered"));
+    press(&mut ui, "f x enter");
+    assert!(ui.transcript.as_ref().unwrap().rows().iter().any(|r| r.kind == Prompt));
+    assert!(!screen(&ui).contains("filtered"));
+
+    // The menu works over the conversation too, and runs its commands.
+    press(&mut ui, ", x");
+    assert!(ui.transcript.as_ref().unwrap().details());
+    press(&mut ui, "esc");
+    assert!(ui.transcript.is_none());
+}
+
+#[test]
+fn a_working_agents_conversation_refreshes_live_by_default() {
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let ctx = fx.app.ctx();
+    let spec = crate::domain::AgentSpec::parse("dev:be").unwrap();
+    let request = crate::services::launch::StartRequest { task: t.id, agents: vec![spec], ..Default::default() };
+    let dev = fx.app.launcher(&ctx).start(ME, request).unwrap().remove(0).session.name;
+    let conv = fx.app.store.session(&dev).unwrap().conversation.unwrap();
+    let dir = fx.data.path().join(".claude/projects/-srv-shop");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{conv}.jsonl"));
+    let first = r#"{"type":"user","message":{"content":"Add coupons"}}"#;
+    std::fs::write(&file, first).unwrap();
+
+    let mut ui = fx.ui();
+    press(&mut ui, "4 W");
+    assert!(ui.transcript.as_ref().is_some_and(|t| t.live), "{:?}", ui.transcript);
+    let more = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Coupons added."}]}}"#;
+    std::fs::write(&file, format!("{first}\n{more}")).unwrap();
+    ui.tick();
+    ui.tick();
+    assert!(screen(&ui).contains("Coupons added."), "{}", screen(&ui));
+    let say = |text: &str| more.replace("Coupons added.", text);
+    let append = |text: &str| {
+        let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        std::io::Write::write_all(&mut f, format!("\n{}", say(text)).as_bytes()).unwrap();
+    };
+
+    // It submits: its last words are read, then live refresh stops by itself.
+    append("Submitted.");
+    let mut s = fx.app.store.session(&dev).unwrap();
+    s.state = crate::domain::SessionState::Submitted;
+    fx.app.store.update_session(&s).unwrap();
+    ui.tick();
+    ui.tick();
+    let t = ui.transcript.as_ref().unwrap();
+    assert!(!t.live && screen(&ui).contains("Submitted."), "{}", screen(&ui));
+    assert!(ui.toast.as_ref().is_some_and(|t| t.text.contains("live refresh off")));
+    append("Late reply.");
+    ui.tick();
+    ui.tick();
+    assert!(!screen(&ui).contains("Late reply."));
+
+    // Turned on by the user, it stays on for the submitted agent, and off once paused again.
+    press(&mut ui, "L");
+    assert!(ui.transcript.as_ref().unwrap().live && screen(&ui).contains("Late reply."));
+    ui.tick();
+    ui.tick();
+    assert!(ui.transcript.as_ref().unwrap().live);
+    press(&mut ui, "L");
+    append("Tests pass.");
+    ui.tick();
+    ui.tick();
+    assert!(!screen(&ui).contains("Tests pass."));
+}
+
+#[test]
+fn a_long_conversation_scrolls_with_the_cursor() {
+    use crate::tui::transcript::{Entry, Kind, Transcript};
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    let entries = (0..500).map(|n| Entry { kind: Kind::Prompt, text: format!("prompt number {n}") }).collect();
+    ui.transcript = Some(Transcript::new("dev".into(), entries));
+    assert!(screen(&ui).contains("prompt number 499"), "opens at the end");
+    assert!(!screen(&ui).contains("prompt number 0\n"));
+    press(&mut ui, "g g");
+    let s = screen(&ui);
+    assert!(s.contains("prompt number 0") && !s.contains("prompt number 499"), "{s}");
+    // Half a page at a time, the cursor stays on screen.
+    for _ in 0..40 {
+        press(&mut ui, "ctrl-d");
+        let t = ui.transcript.as_ref().unwrap();
+        let row = t.rows()[t.cursor].clone();
+        if !row.text.is_empty() && row.text != "You" {
+            assert!(screen(&ui).contains(&row.text), "{} not on screen", row.text);
+        }
+    }
+    press(&mut ui, "G");
+    assert!(screen(&ui).contains("prompt number 499"));
+}
+
+#[test]
+fn a_tasks_agents_are_watched_side_by_side_with_zoom_and_fullscreen() {
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let ctx = fx.app.ctx();
+    let agents = ["dev:be", "qa:be"].map(|a| crate::domain::AgentSpec::parse(a).unwrap()).to_vec();
+    let request = crate::services::launch::StartRequest { task: t.id, agents, ..Default::default() };
+    let names: Vec<String> =
+        fx.app.launcher(&ctx).start(ME, request).unwrap().into_iter().map(|s| s.session.name).collect();
+    let dir = fx.data.path().join(".claude/projects/-srv-shop");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, said) in names.iter().zip(["Dev writes code", "QA runs tests"]) {
+        let conv = fx.app.store.session(name).unwrap().conversation.unwrap();
+        let line = format!(r#"{{"type":"user","message":{{"content":"{said}"}}}}"#);
+        std::fs::write(dir.join(format!("{conv}.jsonl")), line).unwrap();
+    }
+
+    let mut ui = fx.ui();
+    // Every agent is marked at first; enter opens them side by side.
+    press(&mut ui, "W");
+    let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("no picker: {:?}", ui.dialog) };
+    assert_eq!((p.purpose.clone(), p.marks.as_ref().map(|m| m.len())), (PickPurpose::Watch, Some(2)));
+    assert!(screen(&ui).contains("space  mark") && screen(&ui).contains("● qa@"), "{}", screen(&ui));
+    press(&mut ui, "enter");
+    let s = screen(&ui);
+    assert!(s.contains("Dev writes code") && s.contains("QA runs tests"), "{s}");
+    assert_eq!((ui.transcript.as_ref().unwrap().agent.as_str(), ui.panes.len()), (names[0].as_str(), 1));
+
+    // tab moves the focus; keys act on the focused conversation.
+    press(&mut ui, "tab");
+    assert_eq!(ui.transcript.as_ref().unwrap().agent, names[1]);
+    press(&mut ui, "x");
+    assert!(ui.transcript.as_ref().unwrap().details() && !ui.panes[0].details());
+    press(&mut ui, "shift-tab");
+    assert_eq!(ui.transcript.as_ref().unwrap().agent, names[0]);
+
+    // z zooms the focused one and back; M fills the screen and back to the box.
+    press(&mut ui, "z");
+    let s = screen(&ui);
+    assert!(s.contains("Dev writes code") && !s.contains("QA runs tests"), "{s}");
+    press(&mut ui, "z");
+    assert!(screen(&ui).contains("QA runs tests"));
+    let boxed = screen(&ui);
+    press(&mut ui, "M");
+    assert!(ui.watch_full && screen(&ui) != boxed);
+    assert!(!screen(&ui).contains("TMS"), "the header is covered");
+    press(&mut ui, "M");
+    assert_eq!(screen(&ui), boxed);
+    // Boxed, the screen behind shows through frosted: its text faded toward its background.
+    let mut terminal = Terminal::new(TestBackend::new(130, 36)).unwrap();
+    terminal.draw(|f| draw(f, &ui)).unwrap();
+    let corner = terminal.backend().buffer()[(0, 0)].clone();
+    assert!(corner.bg != ui.theme.bg && corner.fg != ui.theme.text, "{corner:?}");
+
+    // The menu lists them; esc closes every pane.
+    press(&mut ui, ",");
+    assert!(matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.items.iter().any(|i| i.value == "zoom")));
+    press(&mut ui, "esc esc");
+    assert!(ui.transcript.is_none() && ui.panes.is_empty());
+
+    // In the agents view, marked agents open side by side straight away.
+    press(&mut ui, "4 g g space j space W");
+    assert_eq!(ui.panes.len(), 1, "{:?}", ui.dialog);
+    let mut both = vec![ui.transcript.as_ref().unwrap().agent.clone(), ui.panes[0].agent.clone()];
+    both.sort();
+    let mut want = names.clone();
+    want.sort();
+    assert_eq!(both, want);
+    press(&mut ui, "esc 1");
+    ui.agent_marks.clear();
+
+    // Space leaves one out.
+    press(&mut ui, "W space enter");
+    assert_eq!((ui.transcript.as_ref().unwrap().agent.as_str(), ui.panes.len()), (names[1].as_str(), 0));
+    press(&mut ui, "z");
+    assert!(ui.toast.as_ref().is_some_and(|t| t.text.contains("Only one")));
+}
+
+#[test]
+fn attached_agents_run_live_in_panes_with_the_watch_views_keys_under_alt() {
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let ctx = fx.app.ctx();
+    let agents = ["dev:be", "qa:be"].map(|a| crate::domain::AgentSpec::parse(a).unwrap()).to_vec();
+    let request = crate::services::launch::StartRequest { task: t.id, agents, ..Default::default() };
+    let names: Vec<String> =
+        fx.app.launcher(&ctx).start(ME, request).unwrap().into_iter().map(|s| s.session.name).collect();
+    let mut ui = fx.ui();
+
+    // All side by side, drawn here: each screen in its pane, boxed.
+    press(&mut ui, "A enter");
+    assert_eq!(live(&ui), names);
+    let s = screen(&ui);
+    assert!(s.contains(&format!("screen of {}", names[0])) && s.contains(&format!("screen of {}", names[1])), "{s}");
+    assert!(s.contains("live terminal") && s.contains("alt-,") && s.contains("ctrl-q"), "{s}");
+    // Control mode: each terminal has a connection; reads, sizing and typing go over it, no tmux process.
+    assert!(ui.live_controlled());
+    let spawned = |lines: &[String]| lines.iter().filter(|l| !l.starts_with("tmux-control ")).count();
+    let before = fx.shell.lines().len();
+    ui.poll_live();
+    settle(&mut ui);
+    let after = fx.shell.lines();
+    assert!(after
+        .iter()
+        .any(|l| l.starts_with("tmux-control ") && l.contains("resize-window") && l.contains(&names[0])));
+    assert_eq!(spawned(&after[before..]), 0, "{:#?}", &after[before..]);
+    // Nothing written, nothing read.
+    let before = fx.shell.lines().len();
+    for _ in 0..20 {
+        ui.pump_live();
+    }
+    assert_eq!(fx.shell.lines().len(), before, "an idle terminal is not read");
+
+    // Plain keys, esc included, are typed into the focused agent, and what it writes is read and shown.
+    let before = fx.shell.lines().len();
+    press(&mut ui, "h i enter esc ctrl-c");
+    let lines = fx.shell.lines();
+    let sent: Vec<&String> = lines[before..].iter().filter(|l| l.contains("send-keys")).collect();
+    assert_eq!(sent.len(), 5, "{sent:#?}");
+    assert!(sent.iter().all(|l| l.starts_with(&format!("tmux-control {}: ", names[0]))));
+    assert!(
+        sent[0].ends_with("-l 'h'")
+            && sent[2].ends_with(" Enter")
+            && sent[3].ends_with(" Escape")
+            && sent[4].ends_with(" C-c")
+    );
+    assert!(lines[before..].iter().any(|l| l.contains("capture-pane")), "a read follows the output");
+    assert_eq!(spawned(&lines[before..]), 0);
+    assert!(screen(&ui).contains("hi"), "{}", screen(&ui));
+    assert!(ui.live.is_some(), "esc does not leave");
+    // A quote cannot go over the connection as typed; it goes as its own tmux call.
+    let before = fx.shell.lines().len();
+    press(&mut ui, "'");
+    assert!(fx.shell.lines()[before..].iter().any(|l| l.starts_with("tmux send-keys") && l.contains("-l")));
+
+    // A paste of several lines is one paste, not a message per line.
+    let before = fx.shell.lines().len();
+    ui.handle_paste("first line\r\nsecond line");
+    settle(&mut ui);
+    let sent = &fx.shell.lines()[before..];
+    assert!(sent.iter().any(|l| l.contains("paste-buffer -p") && l.contains("first line\nsecond line")), "{sent:#?}");
+    assert!(sent.iter().all(|l| !l.contains("send-keys")), "no line is sent with Enter: {sent:#?}");
+
+    // alt and a watch key act on the view: focus, zoom, fullscreen, the menu.
+    press(&mut ui, "alt-tab");
+    assert_eq!(ui.live.as_ref().unwrap().focus, 1);
+    press(&mut ui, "a");
+    assert!(fx.shell.lines().last().unwrap().contains(&names[1]), "typing follows the focus");
+    press(&mut ui, "alt-h");
+    assert_eq!(ui.live.as_ref().unwrap().focus, 0);
+    press(&mut ui, "alt-z");
+    let s = screen(&ui);
+    assert!(s.contains(&format!("screen of {}", names[0])) && !s.contains(&format!("screen of {}", names[1])), "{s}");
+    press(&mut ui, "alt-z alt-M");
+    assert!(ui.watch_full && !screen(&ui).contains("TMS"));
+    press(&mut ui, "alt-M alt-,");
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.title.contains("Terminal") && p.items.iter().any(|i| i.value == "zoom") && p.items.iter().all(|i| i.value != "live")),
+        "{:?}",
+        ui.dialog
+    );
+    press(&mut ui, "esc");
+    assert!(ui.dialog.is_none() && ui.live.is_some());
+
+    // alt-A opens the focused one in a real tmux terminal.
+    let real = press(&mut ui, "alt-A");
+    assert!(matches!(&real, Some(Effect::Attach(c)) if c.contains(&names[0])), "{real:?}");
+    assert!(ui.live.is_none());
+
+    // alt-W: watch mode, to scroll back; W goes back to the terminals, on the same agent.
+    let dir = fx.data.path().join(".claude/projects/-srv-shop");
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in &names {
+        let conv = fx.app.store.session(name).unwrap().conversation.unwrap();
+        let line = format!(r#"{{"type":"user","message":{{"content":"Prompt for {name}"}}}}"#);
+        std::fs::write(dir.join(format!("{conv}.jsonl")), line).unwrap();
+    }
+    press(&mut ui, "A enter alt-tab");
+    assert!(screen(&ui).contains("alt-W"), "{}", screen(&ui));
+    press(&mut ui, "alt-W");
+    assert!(ui.live.is_none() && ui.from_live == names);
+    assert_eq!(ui.transcript.as_ref().unwrap().agent, names[1], "the focused agent stays focused");
+    assert!(screen(&ui).contains(&format!("Prompt for {}", names[0])) && screen(&ui).contains("W  terminals"));
+    let before = fx.shell.lines().len();
+    press(&mut ui, "k j g g");
+    assert!(fx.shell.lines()[before..].iter().all(|l| !l.contains("send-keys")), "keys move the cursor, not typed");
+    press(&mut ui, "W");
+    assert!(ui.transcript.is_none() && ui.from_live.is_empty());
+    assert_eq!((live(&ui), ui.live.as_ref().unwrap().focus), (names.clone(), 1));
+    // esc in watch mode goes back to the terminals too.
+    press(&mut ui, "alt-W esc");
+    assert_eq!(live(&ui), names);
+    // Fullscreen stays fullscreen both ways, and boxed stays boxed.
+    press(&mut ui, "alt-M alt-W");
+    assert!(ui.transcript.is_some() && ui.watch_full);
+    press(&mut ui, "W");
+    assert!(ui.live.is_some() && ui.watch_full);
+    press(&mut ui, "alt-M alt-W");
+    assert!(ui.transcript.is_some() && !ui.watch_full);
+    press(&mut ui, "W ctrl-q");
+
+    // ctrl-q goes back, and the windows get their own size again.
+    press(&mut ui, "A enter");
+    screen(&ui);
+    ui.poll_live();
+    press(&mut ui, "ctrl-q");
+    assert!(ui.live.is_none());
+    assert!(fx.shell.lines().iter().any(|l| l.contains("window-size latest")));
+
+    // tmux says when a session ends; its pane shows it.
+    press(&mut ui, "A enter");
+    fx.shell.end_all();
+    // `%exit` arrives on its own; nothing was asked, so wait for it.
+    assert!(eventually(&mut ui, |ui| ui.live.as_ref().unwrap().terms.iter().all(|t| t.gone)));
+    assert!(screen(&ui).contains("ended"));
+}
+
+#[test]
+fn the_mouse_detaches_everywhere_and_when_fully_on_focuses_and_scrolls_panes() {
+    let mut fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let ctx = fx.app.ctx();
+    let agents = ["dev:be", "qa:be"].map(|a| crate::domain::AgentSpec::parse(a).unwrap()).to_vec();
+    let request = crate::services::launch::StartRequest { task: t.id, agents, ..Default::default() };
+    let names: Vec<String> =
+        fx.app.launcher(&ctx).start(ME, request).unwrap().into_iter().map(|s| s.session.name).collect();
+    let dir = fx.data.path().join(".claude/projects/-srv-shop");
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in &names {
+        let conv = fx.app.store.session(name).unwrap().conversation.unwrap();
+        std::fs::write(dir.join(format!("{conv}.jsonl")), r#"{"type":"user","message":{"content":"Hi"}}"#).unwrap();
+    }
+
+    // auto: the key caps are buttons, detach included; the panes do not take clicks.
+    {
+        let mut ui = fx.ui();
+        press(&mut ui, "A enter");
+        click(&mut ui, &format!("screen of {}", names[1]));
+        assert_eq!(ui.live.as_ref().unwrap().focus, 0);
+        click(&mut ui, "watch");
+        assert!(ui.transcript.is_some() && ui.live.is_none(), "watch mode by mouse");
+        click(&mut ui, "terminals");
+        click(&mut ui, "detach");
+        assert!(ui.live.is_none());
+    }
+
+    // on: a click focuses a pane, the wheel up on a live terminal scrolls back in watch mode.
+    fx.app.cfg.ui.mouse = "on".into();
+    let mut ui = fx.ui();
+    press(&mut ui, "A enter");
+    click(&mut ui, &format!("screen of {}", names[1]));
+    assert_eq!(ui.live.as_ref().unwrap().focus, 1);
+    let at = find(&screen(&ui), &format!("screen of {}", names[0]));
+    mouse(&mut ui, MouseEventKind::ScrollUp, at);
+    assert!(ui.live.is_none() && !ui.from_live.is_empty());
+    assert_eq!(ui.transcript.as_ref().unwrap().agent, names[0], "the pane under the wheel");
+    click(&mut ui, "terminals");
+    assert!(ui.live.is_some());
+
+    // off: real tmux terminals leave the mouse to the terminal as well.
+    fx.app.cfg.ui.mouse = "off".into();
+    let before = fx.shell.lines().len();
+    fx.app.launcher(&fx.app.ctx()).attach_command(&names[0]).unwrap();
+    assert!(fx.shell.lines()[before..].iter().all(|l| !l.ends_with("mouse on")));
+}
+
+#[test]
+fn watched_markdown_renders_and_prompts_sit_in_a_tinted_box() {
+    use crate::tui::transcript::{Entry, Kind::*, Transcript};
+    use ratatui::backend::TestBackend;
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    let e = |kind, text: &str| Entry { kind, text: text.to_string() };
+    let summary =
+        "## Done\n- Fixed **auth**\n```rust\nfn main() {}\n```\n| name | result |\n|---|---|\n| login flow | ok |";
+    ui.transcript = Some(Transcript::new("dev".into(), vec![e(Prompt, "Please **fix** it"), e(Summary, summary)]));
+    ui.transcript.as_mut().unwrap().cursor = 0;
+    let s = screen_sized(&ui, 100, 40);
+    assert!(s.contains("Please fix it") && !s.contains("**"), "emphasis is rendered, not shown: {s}");
+    assert!(s.contains("• Fixed auth") && s.contains(" rust") && s.contains(" fn main() {}"), "{s}");
+    assert!(s.contains("login flow │ ok") && s.contains("───────────┼"), "a table, aligned: {s}");
+    assert!(s.contains("▗▄") && s.contains("▝▀"), "the prompt box has rounded edges: {s}");
+
+    // The prompt's rows have a faded accent background; agent rows do not.
+    let mut terminal = ratatui::Terminal::new(TestBackend::new(100, 40)).unwrap();
+    ui.transcript.as_mut().unwrap().cursor = 3;
+    terminal.draw(|f| crate::tui::draw::draw(f, &ui)).unwrap();
+    let buf = terminal.backend().buffer().clone();
+    let row_of = |needle: &str| s.lines().position(|l| l.contains(needle)).unwrap() as u16;
+    let cell_bg = |y: u16| buf[(50, y)].bg;
+    assert_ne!(cell_bg(row_of("Please fix it")), cell_bg(row_of("Fixed auth")));
+    assert_eq!(cell_bg(row_of("Please fix it")), cell_bg(row_of("❯ You")));
+}
+
+#[test]
+fn a_live_terminal_in_control_mode_is_read_when_it_writes_and_typed_into_without_new_processes() {
+    let socket = format!("tms-ui-test-{}", std::process::id());
+    let tmux = |args: &[&str]| std::process::Command::new("tmux").arg("-L").arg(&socket).args(args).status();
+    if !tmux(&["new-session", "-d", "-s", "w", "-x", "60", "-y", "8", "cat"]).is_ok_and(|s| s.success()) {
+        eprintln!("skipped: tmux cannot start a server here");
+        return;
+    }
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    let on = socket.clone();
+    ui.connect = Box::new(move |session| Control::start(Some(&on), session));
+    ui.open_live(vec!["w".into()]);
+    let until = |ui: &mut Ui, what: &dyn Fn(&Ui) -> bool| {
+        for _ in 0..100 {
+            ui.pump_live();
+            if what(ui) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    };
+    assert!(ui.live_controlled());
+    assert!(until(&mut ui, &|ui| ui.live.as_ref().unwrap().terms[0].cursor.is_some()), "the first screen");
+    let before = fx.shell.lines().len();
+    press(&mut ui, "h e l l o");
+    assert!(until(&mut ui, &|ui| screen(ui).contains("hello")), "{}", screen(&ui));
+    assert_eq!(fx.shell.lines().len(), before, "typing and reading started no process");
+    // A pane drawn at a new size gets it over the same connection.
+    screen(&ui);
+    ui.poll_live();
+    assert_eq!(fx.shell.lines().len(), before);
+    let _ = tmux(&["kill-server"]);
+    assert!(until(&mut ui, &|ui| ui.live.as_ref().unwrap().terms[0].gone), "the end is noticed");
+    assert!(screen(&ui).contains("ended"));
+}
+
+#[test]
+fn live_terminals_without_control_mode_are_polled_in_one_tmux_call() {
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let ctx = fx.app.ctx();
+    let agents = ["dev:be", "qa:be"].map(|a| crate::domain::AgentSpec::parse(a).unwrap()).to_vec();
+    let request = crate::services::launch::StartRequest { task: t.id, agents, ..Default::default() };
+    let names: Vec<String> =
+        fx.app.launcher(&ctx).start(ME, request).unwrap().into_iter().map(|s| s.session.name).collect();
+    let mut ui = fx.ui();
+    ui.connect = Box::new(|_| Err(std::io::Error::other("no control mode here")));
+    press(&mut ui, "A enter");
+    assert!(!ui.live_controlled());
+    let s = screen(&ui);
+    assert!(s.contains(&format!("screen of {}", names[0])) && s.contains(&format!("screen of {}", names[1])), "{s}");
+    // Each tmux window takes its pane's size.
+    ui.poll_live();
+    assert!(fx.shell.lines().iter().any(|l| l.starts_with("tmux resize-window") && l.contains(&names[0])));
+    // One tmux call reads every pane; quiet terminals are read once a second, typing makes it quick again.
+    let before = fx.shell.lines().len();
+    ui.poll_live();
+    let reads: Vec<String> =
+        fx.shell.lines()[before..].iter().filter(|l| l.contains("capture-pane")).cloned().collect();
+    assert_eq!(reads.len(), 1, "{reads:#?}");
+    assert!(reads[0].contains(&names[0]) && reads[0].contains(&names[1]));
+    for _ in 0..10 {
+        ui.poll_live();
+    }
+    assert_eq!(ui.live_every().as_millis(), 1000);
+    let before = fx.shell.lines().len();
+    press(&mut ui, "h");
+    assert!(fx.shell.lines()[before..].iter().any(|l| l.starts_with("tmux send-keys") && l.ends_with("-l h")));
+    assert_eq!(ui.live_every().as_millis(), 100);
+    // A session that ended shows so.
+    fx.shell.end_all();
+    ui.poll_live();
+    assert!(screen(&ui).contains("ended"));
+}
+
+#[test]
+fn popups_sit_over_the_configured_backdrop() {
+    let mut fx = Fx::empty(&[]);
+    fx.app.cfg.ui.backdrop_color = "#102030".into();
+    fx.app.cfg.ui.backdrop_opacity = 100;
+    let mut ui = fx.ui();
+    press(&mut ui, "?");
+    let mut terminal = Terminal::new(TestBackend::new(130, 36)).unwrap();
+    terminal.draw(|f| draw(f, &ui)).unwrap();
+    assert_eq!(terminal.backend().buffer()[(0, 0)].bg, ratatui::style::Color::Rgb(0x10, 0x20, 0x30), "solid hides it");
+    fx.app.cfg.ui.backdrop_opacity = 0;
+    let mut ui = fx.ui();
+    let plain = screen(&ui);
+    press(&mut ui, "?");
+    terminal.draw(|f| draw(f, &ui)).unwrap();
+    assert_eq!(terminal.backend().buffer()[(0, 0)].bg, ui.theme.bg, "see-through leaves it");
+    assert!(plain.lines().next() == screen(&ui).lines().next());
+
+    // fade greys the text and keeps the background; frost tints it and all but hides the text.
+    let text_at = |terminal: &Terminal<TestBackend>| {
+        let b = terminal.backend().buffer();
+        (0..130).map(|x| b[(x, 1)].clone()).find(|c| c.symbol().trim() != "").unwrap()
+    };
+    for (effect, opacity) in [("fade", 100), ("frost", 50)] {
+        fx.app.cfg.ui.backdrop_effect = effect.into();
+        fx.app.cfg.ui.backdrop_opacity = opacity;
+        let mut ui = fx.ui();
+        press(&mut ui, "?");
+        terminal.draw(|f| draw(f, &ui)).unwrap();
+        let c = text_at(&terminal);
+        if effect == "fade" {
+            assert_eq!((c.fg, c.bg), (ui.theme.faint, ui.theme.bg), "{c:?}");
+        } else {
+            assert!(c.bg != ui.theme.bg && c.fg != ui.theme.faint, "{c:?}");
+        }
+    }
 }

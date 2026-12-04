@@ -76,7 +76,7 @@ actions! {
     CopyId => ("copy-id", "Task", ["y y"], "Copy the task id"),
     CopyBranch => ("copy-branch", "Task", ["y b"], "Copy the branch name"),
     OpenLink => ("open-link", "Task", ["o"], "Open the external link"),
-    Terminal => ("terminal", "Task", ["t"], "Open a shell in the task's worktree (pick a side when full-stack)"),
+    Terminal => ("terminal", "Task", ["t"], "Shells in the task's worktrees, one per side, side by side; they keep running when you leave"),
     Archive => ("archive", "Task", ["d d"], "Archive the task"),
 
     StartAgents => ("start-agents", "Agents", ["s"], "Start agents on the task"),
@@ -89,6 +89,12 @@ actions! {
     Approve => ("approve", "Review", ["a"], "Approve (and optionally merge)"),
     RequestChanges => ("request-changes", "Review", ["r"], "Send back with feedback"),
     Diff => ("diff", "Review", ["D"], "Show what the branch changes"),
+
+    ToggleDetails => ("details", "Transcript", ["x"], "Watching a conversation: show or hide thinking and tool output"),
+    ToggleLive => ("live", "Transcript", ["L"], "Watching a conversation: refresh it live as the agent works, or stop"),
+    ZoomPane => ("zoom", "Transcript", ["z"], "Watching side by side: the focused conversation alone, or back to all"),
+    Fullscreen => ("fullscreen", "Transcript", ["M"], "Watching a conversation: the whole screen, or boxed in a window"),
+    Tree => ("tree", "Transcript", ["T"], "Watching a conversation: outline of prompts, tool calls and summaries to jump to"),
 
     Palette => ("palette", "General", [":"], "Command palette"),
     Leader => ("leader", "General", [","], "Leader menu: every command with its key"),
@@ -126,6 +132,6 @@ mod tests {
                 seen.push(a.group());
             }
         }
-        assert_eq!(seen, vec!["Move", "Views", "Task", "Agents", "Review", "General"]);
+        assert_eq!(seen, vec!["Move", "Views", "Task", "Agents", "Review", "Transcript", "General"]);
     }
 }

@@ -173,9 +173,28 @@ fn the_tui_runs_in_a_real_terminal() {
     pane.wait("Refreshed");
     pane.keys(&["o"]);
     pane.wait("example.test/1");
-    // This pane has no tmux client, so switching to the agent's session fails;
-    // the UI comes back and says so instead of dying.
+    // Attaching draws the agent's terminal here, over tmux control mode: its
+    // output shows, typing reaches it, ctrl-q comes back.
     pane.keys(&["A"]);
+    let live = pane.wait("live terminal");
+    assert!(live.contains("dev@feat/t-1-coupon-codes-be"), "{live}");
+    pane.wait("Claimed T-1");
+    let clients = pane.tmux(&["list-clients", "-F", "#{client_control_mode} #{session_name}"]);
+    assert!(clients.lines().any(|l| l == "1 dev@feat/t-1-coupon-codes-be"), "no control-mode client: {clients}");
+    pane.text("typed into the agent");
+    pane.wait("typed into the agent");
+    pane.keys(&["C-q"]);
+    pane.wait("In progress  1");
+    let start = Instant::now();
+    while pane.tmux(&["list-clients", "-F", "#{client_control_mode}"]).lines().any(|l| l == "1") {
+        assert!(start.elapsed() < Duration::from_secs(2), "the control client ends on leaving");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // alt-A hands the terminal to real tmux; this pane has no tmux client, so
+    // switching to the agent's session fails and the UI says so instead of dying.
+    pane.keys(&["A"]);
+    pane.wait("live terminal");
+    pane.keys(&["M-A"]);
     pane.wait("tmux ended with");
 
     // A change made by another process shows up without a key press.

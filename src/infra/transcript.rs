@@ -115,47 +115,188 @@ pub fn read(root: &Path, conversation: &str) -> Result<Vec<UsageRecord>> {
     Ok(by_id.into_values().collect())
 }
 
-/// One conversation as readable lines, read-only: what each side said and
-/// the tools the agent called. Thinking, tool output and bookkeeping lines
-/// are left out. Unindented lines head each turn (`You`, `Agent`).
-pub fn conversation(root: &Path, conversation: &str) -> Result<Vec<String>> {
+/// What a transcript entry is, for styling, filtering and the outline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Kind {
+    /// What the user typed.
+    Prompt,
+    /// The agent's words mid-turn.
+    Text,
+    /// The agent's last words of a turn, before the user speaks again.
+    Summary,
+    Thinking,
+    /// A tool call: its name, a space, then the telling part of its input.
+    Tool,
+    /// What a tool call returned.
+    Output,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 6] = [Kind::Prompt, Kind::Summary, Kind::Text, Kind::Tool, Kind::Output, Kind::Thinking];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Prompt => "Prompts",
+            Kind::Text => "Agent messages",
+            Kind::Summary => "Summaries",
+            Kind::Thinking => "Thinking",
+            Kind::Tool => "Tool calls",
+            Kind::Output => "Tool output",
+        }
+    }
+
+    /// Said by the user rather than the agent.
+    pub fn is_user(self) -> bool {
+        self == Kind::Prompt
+    }
+}
+
+/// One thing said or done in a conversation; `text` may span lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub kind: Kind,
+    pub text: String,
+}
+
+/// One conversation, read-only: prompts, the agent's words, thinking, tool
+/// calls and their output, in order. Bookkeeping lines are left out.
+pub fn conversation(root: &Path, conversation: &str) -> Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    if let Some(file) = conversation_file(root, conversation) {
+        Follow::new(file).update(&mut entries)?;
+    }
+    Ok(entries)
+}
+
+/// The main transcript file of a conversation, without its sub-agents'.
+pub fn conversation_file(root: &Path, conversation: &str) -> Option<PathBuf> {
     let name = format!("{conversation}.jsonl");
-    let Some(file) = find_files(root, conversation).into_iter().find(|f| f.file_name().is_some_and(|n| *n == *name))
-    else {
-        return Ok(Vec::new());
-    };
-    let mut out: Vec<String> = Vec::new();
-    let mut last = "";
-    for v in
-        String::from_utf8_lossy(&std::fs::read(&file)?).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok())
-    {
-        let who = match v.get("type").and_then(Value::as_str) {
-            Some("user") if v.get("isMeta").and_then(Value::as_bool) != Some(true) => "You",
-            Some("assistant") => "Agent",
-            _ => continue,
-        };
-        let content = v.pointer("/message/content");
-        let blocks: Vec<&Value> = match content {
-            Some(Value::Array(a)) => a.iter().collect(),
-            Some(c @ Value::String(_)) => vec![c],
-            _ => continue,
-        };
-        let mut said: Vec<String> = Vec::new();
-        for b in blocks {
-            match (b.as_str(), b.get("type").and_then(Value::as_str)) {
-                (Some(text), _) => said.extend(text.lines().map(|l| format!("  {l}"))),
-                (None, Some("text")) => said.extend(
-                    b.get("text").and_then(Value::as_str).unwrap_or_default().lines().map(|l| format!("  {l}")),
-                ),
-                (None, Some("tool_use")) => {
-                    said.push(format!("  › {} {}", b["name"].as_str().unwrap_or("tool"), tool_input(&b["input"])))
-                }
-                _ => {}
+    find_files(root, conversation).into_iter().find(|f| f.file_name().is_some_and(|n| *n == *name))
+}
+
+/// A transcript read up to `offset`. Transcripts only grow, one line at a
+/// time, so each update reads just the bytes appended since, line by line:
+/// a large file is never held in memory whole, and an unchanged one costs a
+/// single `stat`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Follow {
+    pub file: PathBuf,
+    offset: u64,
+}
+
+impl Follow {
+    pub fn new(file: PathBuf) -> Follow {
+        Follow { file, offset: 0 }
+    }
+
+    /// Whether the file's size differs from what was read: one `stat`.
+    pub fn grown(&self) -> bool {
+        std::fs::metadata(&self.file).is_ok_and(|m| m.len() != self.offset)
+    }
+
+    /// Adds what was appended to the file since the last update; true when
+    /// `entries` changed. A file that shrank was rewritten and is read again.
+    pub fn update(&mut self, entries: &mut Vec<Entry>) -> Result<bool> {
+        use std::io::{BufRead, BufReader, Seek, SeekFrom};
+        let len = std::fs::metadata(&self.file)?.len();
+        if len == self.offset {
+            return Ok(false);
+        }
+        let mut changed = false;
+        if len < self.offset {
+            self.offset = 0;
+            changed = !entries.is_empty();
+            entries.clear();
+        }
+        let mut file = std::fs::File::open(&self.file)?;
+        file.seek(SeekFrom::Start(self.offset))?;
+        let mut reader = BufReader::new(file);
+        let before = entries.len();
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let n = reader.read_until(b'\n', &mut line)?;
+            if n == 0 {
+                break;
+            }
+            let parsed = serde_json::from_slice::<Value>(&line);
+            // A last line without its newline is complete if it parses; otherwise it is still being written.
+            if line.last() != Some(&b'\n') && parsed.is_err() {
+                break;
+            }
+            self.offset += n as u64;
+            if let Ok(v) = parsed {
+                said(&v, entries);
             }
         }
-        if said.is_empty() {
-            continue;
+        if entries.len() != before {
+            mark_summaries(entries);
+            changed = true;
         }
+        Ok(changed)
+    }
+}
+
+/// The entries of one transcript line.
+fn said(v: &Value, out: &mut Vec<Entry>) {
+    let user = match v.get("type").and_then(Value::as_str) {
+        Some("user") if v.get("isMeta").and_then(Value::as_bool) != Some(true) => true,
+        Some("assistant") => false,
+        _ => return,
+    };
+    let blocks: Vec<&Value> = match v.pointer("/message/content") {
+        Some(Value::Array(a)) => a.iter().collect(),
+        Some(c @ Value::String(_)) => vec![c],
+        _ => return,
+    };
+    let said = if user { Kind::Prompt } else { Kind::Text };
+    for b in blocks {
+        let (kind, text) = match (b.as_str(), b.get("type").and_then(Value::as_str)) {
+            (Some(text), _) => (said, text.to_string()),
+            (None, Some("text")) => (said, b["text"].as_str().unwrap_or_default().to_string()),
+            (None, Some("thinking")) => (Kind::Thinking, b["thinking"].as_str().unwrap_or_default().to_string()),
+            (None, Some("tool_use")) => {
+                (Kind::Tool, format!("{} {}", b["name"].as_str().unwrap_or("tool"), tool_input(&b["input"])))
+            }
+            (None, Some("tool_result")) => (Kind::Output, result_text(&b["content"])),
+            _ => continue,
+        };
+        let text = text.trim_end();
+        if !text.trim().is_empty() {
+            out.push(Entry { kind, text: text.to_string() });
+        }
+    }
+}
+
+/// The agent's last words before the user speaks again sum up its turn;
+/// marked again after each update, as more words can follow.
+fn mark_summaries(out: &mut [Entry]) {
+    let mut last_text: Option<usize> = None;
+    for i in 0..=out.len() {
+        if out.get(i).is_none_or(|e| e.kind.is_user()) {
+            if let Some(at) = last_text.take() {
+                out[at].kind = Kind::Summary;
+            }
+        } else if matches!(out[i].kind, Kind::Text | Kind::Summary) {
+            if let Some(at) = last_text.replace(i) {
+                out[at].kind = Kind::Text;
+            }
+        }
+    }
+}
+
+/// A conversation as plain lines, for the command line: what each side
+/// said and the tools the agent called. Unindented lines head each turn
+/// (`You`, `Agent`); thinking and tool output are left out.
+pub fn plain(entries: &[Entry]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut last = "";
+    for e in entries {
+        let who = match e.kind {
+            Kind::Thinking | Kind::Output => continue,
+            Kind::Prompt => "You",
+            _ => "Agent",
+        };
         if who != last {
             if !out.is_empty() {
                 out.push(String::new());
@@ -163,9 +304,23 @@ pub fn conversation(root: &Path, conversation: &str) -> Result<Vec<String>> {
             out.push(who.to_string());
             last = who;
         }
-        out.extend(said);
+        match e.kind {
+            Kind::Tool => out.push(format!("  › {}", e.text)),
+            _ => out.extend(e.text.lines().map(|l| format!("  {l}"))),
+        }
     }
-    Ok(out)
+    out
+}
+
+/// The text of a tool result: a string, or text blocks.
+fn result_text(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => {
+            a.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")
+        }
+        _ => String::new(),
+    }
 }
 
 /// The telling part of a tool call's input, on one line.
@@ -291,7 +446,8 @@ pub(crate) mod tests {
             r#"{"type":"user","isMeta":true,"message":{"content":"<hidden>"}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hmm"},{"type":"text","text":"On it.\nReading."}]}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cargo test"}}]}}"#,
-            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"text","text":"ok"},{"type":"text","text":"all green"}]}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done."}]}}"#,
             r#"{"type":"cost-state","totalCostUSD":1}"#,
             "not json",
             r#"{"type":"user","message":{"content":[{"type":"text","text":"Thanks"}]}}"#,
@@ -299,8 +455,14 @@ pub(crate) mod tests {
         std::fs::write(project.join("c1.jsonl"), lines.join("\n")).unwrap();
         std::fs::write(project.join("c1/sub.jsonl"), lines[0]).unwrap();
         let before = std::fs::read(project.join("c1.jsonl")).unwrap();
+        let entries = conversation(dir.path(), "c1").unwrap();
+        let kinds: Vec<Kind> = entries.iter().map(|e| e.kind).collect();
+        use Kind::*;
+        assert_eq!(kinds, [Prompt, Thinking, Text, Tool, Output, Summary, Prompt]);
+        assert_eq!(entries[5].text, "Done.");
+        assert_eq!(entries[4].text, "ok\nall green");
         assert_eq!(
-            conversation(dir.path(), "c1").unwrap(),
+            plain(&entries),
             vec![
                 "You",
                 "  Fix the bug",
@@ -309,6 +471,7 @@ pub(crate) mod tests {
                 "  On it.",
                 "  Reading.",
                 "  › Bash cargo test",
+                "  Done.",
                 "",
                 "You",
                 "  Thanks"
@@ -317,5 +480,24 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(project.join("c1.jsonl")).unwrap(), before);
         assert!(conversation(dir.path(), "missing").unwrap().is_empty());
         assert!(tool_input(&serde_json::json!({"x": "y".repeat(200)})).ends_with('…'));
+
+        // Following: only appended, complete lines are read; a rewritten file is read again.
+        let file = project.join("c1.jsonl");
+        let mut follow = Follow::new(file.clone());
+        let mut seen = Vec::new();
+        assert!(follow.update(&mut seen).unwrap());
+        assert_eq!(seen, entries);
+        assert!(!follow.update(&mut seen).unwrap(), "unchanged");
+        let more = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Welcome."}]}}"#;
+        let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        std::io::Write::write_all(&mut f, format!("\n{}", &more[..20]).as_bytes()).unwrap();
+        assert!(!follow.update(&mut seen).unwrap(), "a half-written line waits");
+        std::io::Write::write_all(&mut f, format!("{}\n", &more[20..]).as_bytes()).unwrap();
+        assert!(follow.update(&mut seen).unwrap());
+        assert_eq!(seen.last().unwrap(), &Entry { kind: Kind::Summary, text: "Welcome.".into() });
+        assert_eq!(seen.len(), entries.len() + 1);
+        std::fs::write(&file, format!("{}\n", lines[0])).unwrap();
+        assert!(follow.update(&mut seen).unwrap());
+        assert_eq!(seen, [Entry { kind: Kind::Prompt, text: "Fix the bug".into() }], "rewritten");
     }
 }

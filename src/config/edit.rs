@@ -21,7 +21,11 @@ pub const PRICE_FIELDS: &[&str] = &["input", "output", "cache_write", "cache_wri
 const ABOUT: &[(&str, &str)] = &[
     ("ui.theme", "Colour theme"),
     ("ui.icons", "auto, nerd, unicode or ascii"),
-    ("ui.usage_range", "Footer token and cost total: all, today, or a length such as 1h, 24h, 30d, 90m, 2w"),
+    ("ui.mouse", "auto: clicks, wheel, key caps; on: also focus and scroll terminal panes; off: no mouse"),
+    ("ui.backdrop_effect", "Screen behind popups: frost (tinted, text dissolved), tint (darkened) or fade (grey text)"),
+    ("ui.backdrop_color", "Colour laid over the screen behind popups and boxed views, #rrggbb"),
+    ("ui.backdrop_opacity", "How much of it covers that screen: 0 see-through, 100 solid"),
+    ("ui.usages", "Footer token and cost total: all, today, or a length such as 1h, 24h, 30d, 90m, 2w"),
     ("ui.refresh_ms", "How often the TUI looks for changes, in ms (at least 100)"),
     ("agent.lease_secs", "Seconds without a heartbeat before an agent is stale (at least 10)"),
     ("agent.require_evidence", "Agents must attach evidence before they submit"),
@@ -169,6 +173,8 @@ impl Config {
         match key {
             "ui.theme" => keys(self.themes.keys().collect()),
             "ui.icons" => fixed(&["auto", "nerd", "unicode", "ascii"]),
+            "ui.mouse" => fixed(&["auto", "on", "off"]),
+            "ui.backdrop_effect" => fixed(&["tint", "fade", "frost"]),
             "agent.default_runner" | "rewrite.runner" => keys(self.runners.keys().collect()),
             "agent.default_prompt" => keys(self.prompts.keys().collect()),
             "time.time_format" => fixed(&["24h", "12h"]),
@@ -237,6 +243,12 @@ pub fn set(paths: &Paths, key: &str, value: &str) -> Result<Config> {
         .parse()
         .map_err(|e| Error::Config(format!("{}: {e}", paths.config_file.display())))?;
     apply(&mut doc, &path, key, value)?;
+    // Its old name would otherwise shadow the new one.
+    if path == ["ui", "usages"] {
+        if let Some(ui) = doc.get_mut("ui").and_then(|t| t.as_table_like_mut()) {
+            ui.remove("usage_range");
+        }
+    }
     save(paths, &doc.to_string())
 }
 

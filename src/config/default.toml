@@ -9,12 +9,19 @@ theme = "tokyo-night"
 # auto | nerd | unicode | ascii. "auto" asks once whether Nerd Font glyphs
 # render in your terminal and remembers the answer.
 icons = "auto"
+mouse = "auto"
+# The screen behind popups, menus and boxed views: frost tints it toward
+# backdrop_color and dissolves its text into soft shapes, tint darkens it,
+# fade greys its text. Opacity 0 leaves it as it is, 100 hides it.
+backdrop_effect = "frost"
+backdrop_color = "#000000"
+backdrop_opacity = 60
 # How often the TUI checks the database for changes made by agents.
 refresh_ms = 1000
 # Time range of the token and cost total in the footer: "all", "today", or a
 # length back from now such as "1h", "12h", "24h", "30d", "90m", "2w".
 # `U` in the TUI picks one and saves it here.
-usage_range = "all"
+usages = "today"
 
 [agent]
 # A claim without a heartbeat for this long is shown as stale and may be

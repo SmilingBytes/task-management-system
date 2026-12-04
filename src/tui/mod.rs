@@ -1,11 +1,14 @@
 //! The terminal user interface.
 
 pub mod action;
+pub mod ansi;
 pub mod draw;
 pub mod form;
 pub mod keymap;
+pub mod live;
 pub mod markdown;
 pub mod state;
+pub mod transcript;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -14,7 +17,9 @@ use std::io::{IsTerminal, Write};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyEventKind,
+};
 use ratatui::crossterm::execute;
 use ratatui::DefaultTerminal;
 
@@ -43,6 +48,7 @@ pub fn run(app: &mut App, notice: Option<Error>) -> Result<()> {
             Ok(ui) => ui,
             Err(e) => break Err(e),
         };
+        mouse(&app.cfg);
         if let Some((view, row)) = kept {
             ui.view = view;
             ui.config_row = row;
@@ -73,14 +79,30 @@ pub fn run(app: &mut App, notice: Option<Error>) -> Result<()> {
 /// (`Some` with the message to show after reloading it).
 fn event_loop(terminal: &mut DefaultTerminal, ui: &mut Ui) -> Result<Option<String>> {
     let interval = Duration::from_millis(ui.app.cfg.ui.refresh_ms.max(100));
+    // Live terminals are read more often than the rest refreshes, so they keep up with the agent.
     let mut last_tick = Instant::now();
+    let mut last_live = Instant::now();
+    // Drawn again only when something may look different, not on every wake.
+    let mut redraw = true;
     loop {
-        terminal.draw(|f| draw::draw(f, ui))?;
-        let wait = interval.saturating_sub(last_tick.elapsed());
+        if redraw {
+            terminal.draw(|f| draw::draw(f, ui))?;
+            redraw = false;
+        }
+        let mut wait = interval.saturating_sub(last_tick.elapsed());
+        if ui.live.is_some() {
+            wait = wait.min(ui.live_every().saturating_sub(last_live.elapsed()));
+            // Control-mode terminals say when they wrote; looking costs nothing, so look often.
+            if ui.live_controlled() {
+                wait = wait.min(Duration::from_millis(40));
+            }
+        }
         if event::poll(wait)? {
+            redraw = true;
             let effect = match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => ui.handle_key(key.into()),
                 Event::Mouse(m) => ui.handle_mouse(m),
+                Event::Paste(text) => ui.handle_paste(&text),
                 _ => None,
             };
             match effect {
@@ -90,9 +112,16 @@ fn event_loop(terminal: &mut DefaultTerminal, ui: &mut Ui) -> Result<Option<Stri
                 None => {}
             }
         }
+        redraw |= ui.pump_live();
+        if ui.live.is_some() && last_live.elapsed() >= ui.live_every() {
+            ui.poll_live();
+            last_live = Instant::now();
+            redraw = true;
+        }
         if last_tick.elapsed() >= interval {
             ui.tick();
             last_tick = Instant::now();
+            redraw = true;
         }
     }
 }
@@ -100,13 +129,22 @@ fn event_loop(terminal: &mut DefaultTerminal, ui: &mut Ui) -> Result<Option<Stri
 /// Takes over the terminal: alternate screen, raw mode and mouse reports.
 /// Shift-drag still selects text natively in most terminals.
 fn init() -> DefaultTerminal {
-    let terminal = ratatui::init();
-    let _ = execute!(std::io::stdout(), EnableMouseCapture);
-    terminal
+    ratatui::init()
+}
+
+/// Mouse reports on, unless `ui.mouse` is off: then the terminal's own
+/// selection works. Pastes arrive whole (bracketed), not as typed keys.
+fn mouse(cfg: &crate::config::Config) {
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    let _ = if cfg.ui.mouse == "off" {
+        execute!(std::io::stdout(), DisableMouseCapture)
+    } else {
+        execute!(std::io::stdout(), EnableMouseCapture)
+    };
 }
 
 fn restore() {
-    let _ = execute!(std::io::stdout(), DisableMouseCapture);
+    let _ = execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
 }
 
@@ -124,17 +162,11 @@ fn perform(terminal: &mut DefaultTerminal, ui: &mut Ui, effect: Effect) -> Resul
         Effect::Quit | Effect::Reload(_) => {}
         Effect::Attach(command) => {
             let status = outside(terminal, || Command::new("sh").arg("-c").arg(&command).status())?;
+            mouse(&ui.app.cfg);
             match status {
                 Ok(s) if s.success() => {}
                 Ok(s) => ui.say(format!("tmux ended with {s}")),
                 Err(e) => ui.say(format!("Could not run tmux: {e}")),
-            }
-            ui.reload();
-        }
-        Effect::Shell(dir) => {
-            let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "sh".to_string());
-            if let Err(e) = outside(terminal, || Command::new(&shell).current_dir(&dir).status())? {
-                ui.say(format!("Could not open {shell} in {dir}: {e}"));
             }
             ui.reload();
         }
@@ -162,7 +194,7 @@ fn perform(terminal: &mut DefaultTerminal, ui: &mut Ui, effect: Effect) -> Resul
                 event::read()?;
             }
         }
-        Effect::Editor(text) => match outside(terminal, || edit(&text))? {
+        Effect::Editor(text) => match outside(terminal, || edit(&text)).inspect(|_| mouse(&ui.app.cfg))? {
             Ok(edited) => ui.editor_done(&edited),
             Err(e) => ui.say(format!("Could not open the editor: {e}")),
         },

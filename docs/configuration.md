@@ -46,7 +46,7 @@ tms config set keys.quit ""                      # back to the default
 | `[ui]` | `theme` | `tokyo-night` | `tokyo-night`, `tokyo-night-storm`, `tokyo-night-day`, `catppuccin-mocha`, `gruvbox-dark`, or your own |
 | | `icons` | `auto` | `auto`, `nerd`, `unicode` or `ascii`. `auto` asks once whether Nerd Font glyphs render and remembers the answer. |
 | | `refresh_ms` | `1000` | How often the TUI checks for changes made by agents, in ms (at least 100) |
-| | `usage_range` | `all` | Time range of the footer's token and cost total: `all`, `today`, or a length back from now such as `1h`, `12h`, `24h`, `30d`, `90m`, `2w`. `U` in the TUI picks one and saves it here |
+| | `usages` | `today` | Time range of the footer's token and cost total: `all`, `today`, or a length back from now such as `1h`, `12h`, `24h`, `30d`, `90m`, `2w`. `U` in the TUI picks one and saves it here |
 | `[agent]` | `lease_secs` | `900` | An agent without a heartbeat this long is stale and may be resumed or taken over |
 | | `require_evidence` | `true` | Agents must attach evidence before they submit |
 | | `default_role` | `dev` | Role of a newly started agent |
@@ -130,12 +130,43 @@ base = "tokyo-night"
 accent = "#ff9e64"
 ```
 
+## Mouse
+
+`ui.mouse` sets how much the TUI uses the mouse:
+
+| Value | What the mouse does |
+|---|---|
+| `auto` (default) | Clicks, the wheel, drag to copy, and every key cap is a button: in agent terminals, shells and watch mode too, so `ctrl-q detach`, `alt-z zoom`, `alt-W watch` and the rest can be clicked |
+| `on` | All of `auto`, and in agent terminals, shells and the watch view a click focuses a pane, the wheel scrolls the pane under it (up on a live terminal opens watch mode there to scroll back) |
+| `off` | No mouse: the terminal's own selection works, and real tmux terminals leave the mouse alone too |
+
+## Backdrop
+
+Popups, menus, help, forms and boxed agent, watch and shell views sit over
+the screen behind them, which shows through `ui.backdrop_color` (`#rrggbb`,
+default `#000000`) at `ui.backdrop_opacity` (0 see-through to 100 solid,
+default 60). `ui.backdrop_effect` sets how:
+
+| Value | The screen behind |
+|---|---|
+| `tint` | Text and colours darkened toward the backdrop colour |
+| `fade` | Background kept, text greyed to the theme's faint colour |
+| `frost` (default) | Tinted toward the backdrop colour, text dissolved into soft shapes, like frosted glass |
+
+```toml
+[ui]
+backdrop_effect = "frost"
+backdrop_color = "#1a1b26"
+backdrop_opacity = 75
+```
+
 ## Example
 
 ```toml
 [ui]
 theme = "catppuccin-mocha"
 icons = "nerd"
+mouse = "on"
 
 [agent]
 default_runner = "claude"

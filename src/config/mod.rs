@@ -34,9 +34,20 @@ pub struct UiConfig {
     pub theme: String,
     /// `auto`, `nerd`, `unicode` or `ascii`.
     pub icons: String,
+    /// `auto`: clicks, the wheel and key caps; `on`: also focusing and
+    /// scrolling the panes of agent terminals and shells; `off`: no mouse.
+    pub mouse: String,
+    /// How the screen behind a popup is pushed back: `tint` (darkened toward
+    /// the backdrop colour), `fade` (its text greyed) or `frost` (tinted, its
+    /// text dissolved into soft shapes).
+    pub backdrop_effect: String,
+    /// Colour laid over the screen behind a popup, as `#rrggbb`.
+    pub backdrop_color: String,
+    /// How much of that colour covers it, 0 (see-through) to 100 (solid).
+    pub backdrop_opacity: u8,
     pub refresh_ms: u64,
     /// Time range of the footer's token and cost total: `all`, `today`, `24h`, `30d` …
-    pub usage_range: String,
+    pub usages: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -200,6 +211,12 @@ impl Config {
             if let Some(agent) = t.get_mut("agent").and_then(toml::Value::as_table_mut) {
                 agent.remove("default_host");
             }
+            // ui.usages was renamed ui.usages.
+            if let Some(ui) = t.get_mut("ui").and_then(toml::Value::as_table_mut) {
+                if let Some(v) = ui.remove("usage_range") {
+                    ui.entry("usages").or_insert(v);
+                }
+            }
         }
         merge(&mut value, over);
         let mut cfg: Config = value.try_into().map_err(|e: toml::de::Error| Error::Config(e.to_string()))?;
@@ -267,6 +284,18 @@ impl Config {
         if !["auto", "nerd", "unicode", "ascii"].contains(&self.ui.icons.as_str()) {
             return bad(format!("ui.icons = \"{}\" must be auto, nerd, unicode or ascii", self.ui.icons));
         }
+        if !["auto", "on", "off"].contains(&self.ui.mouse.as_str()) {
+            return bad(format!("ui.mouse = \"{}\" must be auto, on or off", self.ui.mouse));
+        }
+        if !["tint", "fade", "frost"].contains(&self.ui.backdrop_effect.as_str()) {
+            return bad(format!("ui.backdrop_effect = \"{}\" must be tint, fade or frost", self.ui.backdrop_effect));
+        }
+        if theme::parse_color(&self.ui.backdrop_color).is_none() {
+            return bad(format!("ui.backdrop_color = \"{}\" must be a colour such as #000000", self.ui.backdrop_color));
+        }
+        if self.ui.backdrop_opacity > 100 {
+            return bad("ui.backdrop_opacity must be 0 to 100".to_string());
+        }
         if self.agent.lease_secs < 10 {
             return bad("agent.lease_secs must be at least 10".to_string());
         }
@@ -274,7 +303,7 @@ impl Config {
             return bad("ui.refresh_ms must be at least 100".to_string());
         }
         self.time.validate().map_err(Error::Config)?;
-        self.time.range_start(&self.ui.usage_range, chrono::Utc::now()).map_err(Error::Config)?;
+        self.time.range_start(&self.ui.usages, chrono::Utc::now()).map_err(Error::Config)?;
         crate::domain::naming::check_role(&self.agent.default_role).map_err(|e| Error::Config(e.to_string()))?;
         for (name, r) in &self.runners {
             if r.bin.trim().is_empty() || r.start.trim().is_empty() {
@@ -383,6 +412,12 @@ impl State {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_old_usage_range_name_still_loads() {
+        assert_eq!(Config::defaults().ui.usages, "today");
+        assert_eq!(Config::from_user_toml("[ui]\nusage_range = \"24h\"").unwrap().ui.usages, "24h");
+    }
+
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
     }
@@ -449,6 +484,10 @@ mod tests {
             ("[ui]\nthem = \"x\"", "unknown field"),
             ("not toml at all [", "expected"),
             ("[ui]\nicons = \"emoji\"", "auto, nerd, unicode or ascii"),
+            ("[ui]\nmouse = \"yes\"", "auto, on or off"),
+            ("[ui]\nbackdrop_color = \"dark\"", "a colour such as"),
+            ("[ui]\nbackdrop_effect = \"blur\"", "tint, fade or frost"),
+            ("[ui]\nbackdrop_opacity = 101", "0 to 100"),
             ("[ui]\ntheme = \"missing\"", "theme 'missing'"),
             ("[ui]\nrefresh_ms = 5", "at least 100"),
             ("[agent]\nlease_secs = 1", "at least 10"),

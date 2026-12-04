@@ -10,8 +10,11 @@ use ratatui::crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind
 use ratatui::layout::{Position, Rect};
 
 use super::action::Action;
+use super::draw::fit;
 use super::form::{Field, Form, FormEvent, TextInput};
 use super::keymap::{seq_to_string, Key, Keymap, Lookup};
+use super::live::{tmux_key, Live, Term};
+use super::transcript::{Kind, Transcript};
 use crate::cli::{render, App};
 use crate::config::edit::{self as config_edit, Setting};
 use crate::config::icons::{IconSet, Icons};
@@ -22,11 +25,13 @@ use crate::domain::project::{parse_meta, parse_worktrunk, worktrunk_label};
 use crate::domain::task::format_id;
 use crate::domain::AgentStatus;
 use crate::domain::{
-    AgentSpec, AgentStack, Dispatch, FeedbackAction, FeedbackTarget, NoteKind, Priority, Project, ProjectStack,
-    Session, Stack, Stage, Task, TaskId, TaskType, UsageSummary,
+    AgentSpec, Dispatch, FeedbackAction, FeedbackTarget, NoteKind, Priority, Project, ProjectStack, Session, Stack,
+    Stage, Task, TaskId, TaskType, UsageSummary,
 };
 use crate::error::{Error, Result};
+use crate::infra::control::{self, Control};
 use crate::infra::store::TaskFilter;
+use crate::services::launch::tmux_session;
 use crate::services::launch::StartRequest;
 use crate::services::projects::{ProjectInput, ProjectPatch};
 use crate::services::review::RepoDiff;
@@ -111,6 +116,8 @@ pub enum Hit {
     Field(usize),
     /// One option of a choice field: field index and option index.
     Choice(usize, usize),
+    /// A pane of the watch view or the live terminals, by position on screen.
+    Pane(usize),
     /// A key cap or button: acts as if the key was pressed.
     Press(Key),
 }
@@ -123,8 +130,6 @@ pub enum Effect {
     Attach(String),
     OpenLink(String),
     Copy(String),
-    /// Leave the UI for an interactive shell in this folder, come back when it exits.
-    Shell(String),
     /// Edit this text in `$EDITOR`; the result goes to [`Ui::editor_done`].
     Editor(String),
     /// The configuration file changed: load it again and say this.
@@ -151,6 +156,8 @@ pub enum FormPurpose {
     Search,
     AgentSearch,
     ConfigSearch,
+    /// A search of the watched conversation.
+    TranscriptSearch,
     /// One of the settings in `config::edit::SETTINGS`.
     Setting(String),
     /// A starting prompt template: a new one, or the named one.
@@ -197,7 +204,6 @@ pub enum PickPurpose {
     UsageRange,
     Resume(TaskId),
     Attach,
-    Terminal(TaskId),
     Stop,
     Sort,
     Filter,
@@ -207,6 +213,14 @@ pub enum PickPurpose {
     ConfigFilter,
     /// A past agent whose terminal is gone: `watch:<name>` or `resume:<name>`.
     Reopen,
+    /// A task's agents whose conversations to watch side by side; values are session names.
+    Watch,
+    /// The watched conversation's prompts, tool calls and summaries; values are entry indices.
+    Outline,
+    /// The entries that match the watched conversation's search.
+    Matches,
+    /// Kinds of entries the watched conversation shows.
+    TranscriptFilter,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,6 +244,8 @@ pub struct Picker {
     pub selected: usize,
     /// Present when typing narrows the list.
     pub filter: Option<TextInput>,
+    /// Present when several items can be marked (space) and chosen together (enter).
+    pub marks: Option<BTreeSet<String>>,
 }
 
 impl Picker {
@@ -389,7 +405,7 @@ pub struct Data {
     pub counts: BTreeMap<i64, (usize, usize)>,
     pub sessions: Vec<Session>,
     pub usage: BTreeMap<TaskId, UsageSummary>,
-    /// Every task's usage within `ui.usage_range`, for the footer.
+    /// Every task's usage within `ui.usages`, for the footer.
     pub usage_total: UsageSummary,
     /// Criteria and evidence counts of the tasks in review.
     pub checks: BTreeMap<TaskId, Checks>,
@@ -401,6 +417,8 @@ pub struct Data {
 /// How many ticks pass between checks of tmux and the transcripts.
 const SYNC_EVERY: u64 = 10;
 const TOAST_TICKS: u8 = 8;
+/// How many ticks pass between readings of a watched conversation.
+const WATCH_EVERY: u64 = 2;
 
 pub struct Ui<'a> {
     pub app: &'a App<'a>,
@@ -438,6 +456,32 @@ pub struct Ui<'a> {
     pub config_search: String,
     pub config_filter: Option<String>,
     pub detail: Option<Detail>,
+    /// An agent's conversation, watched read-only over the views; dialogs open on top of it.
+    pub transcript: Option<Transcript>,
+    /// Conversations watched side by side with `transcript`, the focused one,
+    /// which is drawn at `watch_focus` among them.
+    pub panes: Vec<Transcript>,
+    pub watch_focus: usize,
+    /// Only the focused conversation is drawn.
+    pub watch_zoom: bool,
+    /// The watch view fills the screen instead of a window.
+    pub watch_full: bool,
+    /// Running agents' terminals, drawn here like the watch view (and with
+    /// its zoom and fullscreen); typing goes to the focused one.
+    pub live: Option<Live>,
+    /// Reads of the live terminals in a row that found nothing new; the
+    /// longer they are quiet, the less often they are read.
+    live_quiet: u32,
+    /// tmux control-mode clients of the live terminals, by name: a terminal
+    /// with one is read only when it writes; one without is polled.
+    controls: BTreeMap<String, Control>,
+    /// Opens a live terminal's control-mode connection, given its tmux
+    /// session: `tmux -C`, or tmux as tests play it. An error leaves the
+    /// terminal to polling.
+    pub connect: Connect,
+    /// The live terminals the watch view was switched to from (alt-W), to
+    /// switch back to; empty when it was opened on its own.
+    pub from_live: Vec<String>,
     pub dialog: Option<Dialog>,
     pub pending: Vec<Key>,
     pub toast: Option<Toast>,
@@ -455,6 +499,17 @@ pub struct Ui<'a> {
     me: String,
     version: i64,
     ticks: u64,
+}
+
+/// Opens a control-mode connection to a tmux session.
+pub type Connect = Box<dyn Fn(&str) -> std::io::Result<Control>>;
+
+/// Whether an agent is starting or working (stale counts: it still holds its task).
+fn agent_working(app: &App, name: &str) -> bool {
+    let ctx = app.ctx();
+    app.store.session(name).is_ok_and(|s| {
+        matches!(s.status(ctx.now(), ctx.lease), AgentStatus::Starting | AgentStatus::Working | AgentStatus::Stale)
+    })
 }
 
 fn clamp(index: &mut usize, len: usize) {
@@ -502,6 +557,16 @@ impl<'a> Ui<'a> {
             config_search: String::new(),
             config_filter: None,
             detail: None,
+            transcript: None,
+            panes: Vec::new(),
+            watch_focus: 0,
+            watch_zoom: false,
+            watch_full: false,
+            live: None,
+            live_quiet: 0,
+            controls: BTreeMap::new(),
+            connect: Box::new(|session| Control::start(None, session)),
+            from_live: Vec::new(),
             dialog: None,
             pending: Vec::new(),
             toast: None,
@@ -522,6 +587,7 @@ impl<'a> Ui<'a> {
         ui.column = Stage::ALL.iter().position(|s| !ui.column_tasks(*s).is_empty()).unwrap_or(0);
         if ask_icons {
             ui.dialog = Some(Dialog::Picker(Picker {
+                marks: None,
                 title: "Which line shows three clear symbols?".to_string(),
                 purpose: PickPurpose::Icons,
                 items: [IconSet::Nerd, IconSet::Unicode, IconSet::Ascii]
@@ -591,7 +657,7 @@ impl<'a> Ui<'a> {
             );
         }
         self.data.usage = usage::by_task(&ctx, &app.cfg.pricing)?;
-        let since = app.cfg.time.range_start(&app.cfg.ui.usage_range, ctx.now()).map_err(Error::Config)?;
+        let since = app.cfg.time.range_start(&app.cfg.ui.usages, ctx.now()).map_err(Error::Config)?;
         self.data.usage_total = usage::total_since(&ctx, &app.cfg.pricing, since)?;
         self.data.detail = match &self.detail {
             Some(d) => match tasks::detail(&ctx, d.task) {
@@ -683,6 +749,9 @@ impl<'a> Ui<'a> {
             if t.ticks == 0 {
                 self.toast = None;
             }
+        }
+        if self.ticks.is_multiple_of(WATCH_EVERY) {
+            self.refresh_transcript();
         }
         let due = self.ticks.is_multiple_of(SYNC_EVERY);
         if due {
@@ -963,6 +1032,22 @@ impl<'a> Ui<'a> {
             }
             return self.dialog_key(dialog, key);
         }
+        // With the mouse fully on, the wheel acts on the pane under it: a live
+        // terminal scrolls back through watch mode, a conversation scrolls.
+        let full = self.app.cfg.ui.mouse == "on";
+        if let (true, Some(Hit::Pane(n))) = (full, self.hit_at(at.x, at.y)) {
+            self.focus_at(n);
+            if self.live.is_some() && !down {
+                self.live_to_watch();
+            }
+        }
+        if self.live.is_some() {
+            return None;
+        }
+        if let Some(t) = &mut self.transcript {
+            t.move_by(if down { 3 } else { -3 });
+            return None;
+        }
         if let Some(d) = &mut self.detail {
             d.follow = false;
             move_by(&mut d.scroll, self.max_scroll.get() + 1, by);
@@ -979,6 +1064,17 @@ impl<'a> Ui<'a> {
         let hit = self.hit_at(at.x, at.y);
         if self.dialog.is_some() {
             return self.dialog_click(hit);
+        }
+        if self.transcript.is_some() || self.live.is_some() {
+            // Only its key caps take clicks (and its panes, with the mouse fully on); the views behind it do not.
+            return match hit {
+                Some(Hit::Press(key)) => self.handle_key(key),
+                Some(Hit::Pane(n)) if self.app.cfg.ui.mouse == "on" => {
+                    self.focus_at(n);
+                    None
+                }
+                _ => None,
+            };
         }
         self.pending.clear();
         match hit? {
@@ -1036,7 +1132,7 @@ impl<'a> Ui<'a> {
             }
             Hit::Action(a) => return self.act(a),
             Hit::Press(key) => return self.handle_key(key),
-            Hit::Dialog | Hit::Item(_) | Hit::Field(_) | Hit::Choice(..) => {}
+            Hit::Dialog | Hit::Item(_) | Hit::Field(_) | Hit::Choice(..) | Hit::Pane(_) => {}
         }
         None
     }
@@ -1086,6 +1182,8 @@ impl<'a> Ui<'a> {
         self.selection = None;
         let effect = match self.dialog.take() {
             Some(dialog) => self.dialog_key(dialog, key),
+            None if self.live.is_some() => self.live_key(key),
+            None if self.transcript.is_some() => self.transcript_key(key),
             None => {
                 self.pending.push(key);
                 match self.keymap.lookup(&self.pending) {
@@ -1103,6 +1201,32 @@ impl<'a> Ui<'a> {
         };
         self.clamp_selection();
         self.load_preview();
+        effect
+    }
+
+    /// Pasted text. A live terminal gets it as one paste, so a text of
+    /// several lines is not sent line by line; elsewhere it is typed in.
+    pub fn handle_paste(&mut self, text: &str) -> Option<Effect> {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        if let (None, Some(live)) = (&self.dialog, &self.live) {
+            let name = live.terms.get(live.focus)?.name.clone();
+            let app = self.app;
+            if let Err(e) = app.launcher(&app.ctx()).paste(&name, &text) {
+                self.fail(e);
+            }
+            self.poll_live();
+            self.live_quiet = 0;
+            return None;
+        }
+        let mut effect = None;
+        for c in text.chars() {
+            let code = match c {
+                '\n' => KeyCode::Enter,
+                '\t' => KeyCode::Tab,
+                c => KeyCode::Char(c),
+            };
+            effect = self.handle_key(Key::plain(code));
+        }
         effect
     }
 
@@ -1154,8 +1278,18 @@ impl<'a> Ui<'a> {
         let task =
             self.selected_task_id().filter(|_| !lists || matches!(view, View::Board | View::List | View::Review));
         let task_or_agent = task.is_some() || (agents && !self.agent_rows().is_empty());
+        if self.live.is_some() {
+            return matches!(action, ZoomPane | Fullscreen | Attach | WatchAgent)
+                || action.group() == "General" && action != Leader;
+        }
+        if self.transcript.is_some() {
+            return matches!(action, Search | Filter)
+                || action == WatchAgent && !self.from_live.is_empty()
+                || matches!(action.group(), "Transcript" | "General") && action != Leader;
+        }
         match action {
             Leader => false,
+            Tree | ToggleDetails | ToggleLive | ZoomPane | Fullscreen => false,
             PickProject => lists && matches!(view, View::Board | View::List | View::Review),
             Search | Filter => lists && view != View::Projects,
             Sort => lists && matches!(view, View::Board | View::List | View::Review | View::Agents),
@@ -1188,6 +1322,8 @@ impl<'a> Ui<'a> {
             Palette | Help | UsageRange | CycleTheme | Refresh | Quit => (5, "General"),
             Search | Filter | Sort => (3, "Find"),
             _ => match action.group() {
+                "Transcript" if self.live.is_some() => (0, "Terminal"),
+                "Transcript" => (0, "Conversation"),
                 "Task" if view == Some(View::Projects) => (0, "Project"),
                 "Task" if view == Some(View::Config) => (0, "Settings"),
                 "Task" | "Agents" if view == Some(View::Agents) => (1, "Agent"),
@@ -1225,7 +1361,13 @@ impl<'a> Ui<'a> {
         } else {
             (false, false)
         };
+        let watching = self.transcript.is_some();
         let text = match (action, view) {
+            (Attach, _) if self.live.is_some() => "Open the focused terminal in real tmux",
+            (WatchAgent, _) if self.live.is_some() => "Watch mode: the conversations, to scroll back and search",
+            (WatchAgent, _) if watching => "Back to the live terminals",
+            (Search, _) if watching => "Search the conversation; n and N move between matches",
+            (Filter, _) if watching => "Show only some kinds of entries, or only matches",
             (New, None) => "Add a note to the task",
             (New, Some(View::Projects)) => "New project",
             (New, Some(View::Config)) if runner => "New agent runner",
@@ -1253,7 +1395,7 @@ impl<'a> Ui<'a> {
             (Resume, Some(View::Agents)) => "Resume the selected agent, or continue its conversation",
             (Attach, Some(View::Agents)) => "Attach to the agent's terminal (marked agents side by side)",
             (StopAgent, Some(View::Agents)) => "Stop the selected agent",
-            (WatchAgent, Some(View::Agents)) => "Watch the agent's conversation read-only",
+            (WatchAgent, Some(View::Agents)) => "Watch the agent's conversation read-only (marked agents side by side)",
             (Resume, _) => "Resume the task's agents, or continue their conversations",
             (Attach, _) => "Attach to an agent's terminal",
             (StopAgent, _) => "Stop one of the task's agents, or all of them",
@@ -1266,7 +1408,26 @@ impl<'a> Ui<'a> {
 
     pub fn act(&mut self, action: Action) -> Option<Effect> {
         use Action::*;
+        if self.live.is_some() && action == WatchAgent {
+            self.live_to_watch();
+            return None;
+        }
+        if self.transcript.is_some() && action == WatchAgent && !self.from_live.is_empty() {
+            self.watch_to_live();
+            return None;
+        }
+        if self.live.is_some() && matches!(action, ZoomPane | Fullscreen | Attach) {
+            return self.live_act(action);
+        }
+        if self.transcript.is_some()
+            && matches!(action, Search | Filter | Tree | ToggleDetails | ToggleLive | ZoomPane | Fullscreen)
+        {
+            self.transcript_act(action);
+            return None;
+        }
         match action {
+            // They act only on a watched conversation.
+            Tree | ToggleDetails | ToggleLive | ZoomPane | Fullscreen => {}
             Quit => return Some(Effect::Quit),
             Back => return self.back(),
             Down | Up | Top | Bottom | HalfDown | HalfUp => self.move_selection(action),
@@ -1505,25 +1666,7 @@ impl<'a> Ui<'a> {
             }
             Terminal => {
                 let t = self.selected_task()?;
-                match t.stack.agent_stacks() {
-                    [one] => return self.terminal(t.id, *one),
-                    sides => {
-                        let items = sides
-                            .iter()
-                            .map(|s| {
-                                let label = if *s == AgentStack::Be { "Backend" } else { "Frontend" };
-                                PickItem::new(label, "", s.to_string())
-                            })
-                            .collect();
-                        self.pick(
-                            &format!("Open a terminal in {}", t.key()),
-                            PickPurpose::Terminal(t.id),
-                            items,
-                            0,
-                            false,
-                        );
-                    }
-                }
+                self.terminals(&t);
             }
             OpenLink => {
                 if let Some(t) = self.selected_task() {
@@ -1667,7 +1810,17 @@ impl<'a> Ui<'a> {
             Attach => return self.session_action(PickPurpose::Attach, "Attach to"),
             StopAgent => return self.session_action(PickPurpose::Stop, "Stop"),
             WatchAgent => {
-                let names: Vec<String> = if self.in_agents() {
+                let names: Vec<String> = if self.in_agents() && !self.agent_marks.is_empty() {
+                    // Marked agents are already chosen: side by side, in the list's order.
+                    let rows = self.agent_rows();
+                    let marked = rows.iter().filter(|s| self.agent_marks.contains(&s.name) && s.conversation.is_some());
+                    let names: Vec<String> = marked.map(|s| s.name.clone()).collect();
+                    if names.is_empty() {
+                        self.say("No marked agent has a conversation to watch");
+                    }
+                    self.watch_many(names);
+                    return None;
+                } else if self.in_agents() {
                     self.agent_rows().get(self.agent_row).map(|s| vec![s.name.clone()]).unwrap_or_default()
                 } else {
                     let id = self.selected_task_id()?;
@@ -1680,14 +1833,12 @@ impl<'a> Ui<'a> {
                         self.watch(&one);
                     }
                     many => {
-                        let items = many.iter().map(|n| PickItem::new(n, "", format!("watch:{n}"))).collect();
-                        self.pick(
-                            "Watch which agent's conversation? (read-only)",
-                            PickPurpose::Reopen,
-                            items,
-                            0,
-                            false,
-                        );
+                        let items = many.iter().map(|n| PickItem::new(n, "", n)).collect();
+                        self.pick("Watch side by side (read-only)", PickPurpose::Watch, items, 0, false);
+                        // All of them by default; space leaves some out.
+                        if let Some(Dialog::Picker(p)) = &mut self.dialog {
+                            p.marks = Some(many.iter().cloned().collect());
+                        }
                     }
                 }
             }
@@ -1752,14 +1903,16 @@ impl<'a> Ui<'a> {
                     .into_iter()
                     .map(|a| PickItem::new(self.keymap.keys_for(a).join(", "), self.describe(a), a.name()))
                     .collect();
-                let here = match &self.detail {
-                    Some(d) => format!("{} · {}", format_id(d.task), d.tab.label()),
-                    None => self.view.label().to_string(),
+                let here = match (&self.transcript, &self.detail) {
+                    _ if self.live.is_some() => "Terminal".to_string(),
+                    (Some(_), _) => "Conversation".to_string(),
+                    (None, Some(d)) => format!("{} · {}", format_id(d.task), d.tab.label()),
+                    (None, None) => self.view.label().to_string(),
                 };
                 self.pick(&format!("Leader · {here}"), PickPurpose::Leader, items, 0, false);
             }
             UsageRange => {
-                let current = self.app.cfg.ui.usage_range.clone();
+                let current = self.app.cfg.ui.usages.clone();
                 let mut items: Vec<PickItem> = USAGE_RANGES.iter().map(|(v, l)| PickItem::new(*l, "", *v)).collect();
                 let at = items.iter().position(|i| i.value == current).unwrap_or_else(|| {
                     items.push(PickItem::new(range_label(&current), "custom", current.clone()));
@@ -1986,6 +2139,7 @@ impl<'a> Ui<'a> {
             items,
             selected,
             filter: filter.then(TextInput::default),
+            marks: None,
         }));
     }
 
@@ -2344,27 +2498,45 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// A shell in the folder where the task's branch is checked out for `stack`.
-    fn terminal(&mut self, id: TaskId, stack: AgentStack) -> Option<Effect> {
+    /// A shell per side of the task, in the folder where its branch is
+    /// checked out, side by side in the live view. A side without a work
+    /// tree is reported and left out.
+    fn terminals(&mut self, task: &Task) {
         let app = self.app;
-        match review::workdir(&app.ctx(), app.git, id, stack) {
-            Ok(dir) => return Some(Effect::Shell(dir)),
-            Err(e) => self.fail(e),
+        let ctx = app.ctx();
+        let launcher = app.launcher(&ctx);
+        let mut names = Vec::new();
+        let mut failed = None;
+        for stack in task.stack.agent_stacks() {
+            match review::workdir(&ctx, app.git, task.id, *stack)
+                .and_then(|dir| launcher.shell_session(task, *stack, &dir))
+            {
+                Ok(name) => names.push(name),
+                Err(e) => failed = Some(e),
+            }
         }
-        None
+        if let Some(e) = failed {
+            self.fail(e);
+        }
+        if !names.is_empty() {
+            self.open_live(names);
+        }
     }
 
     fn in_agents(&self) -> bool {
         self.view == View::Agents && self.detail.is_none()
     }
 
-    /// Opens several agents side by side in one tmux window.
+    /// Opens running agents' terminals side by side, drawn here.
     fn attach_many(&mut self, names: &[String]) -> Option<Effect> {
         let app = self.app;
-        match app.launcher(&app.ctx()).attach_split(names) {
-            Ok(command) => return Some(Effect::Attach(command)),
-            Err(e) => self.fail(e),
+        let ctx = app.ctx();
+        let launcher = app.launcher(&ctx);
+        if let Err(e) = names.iter().try_for_each(|n| launcher.attach_command(n).map(drop)) {
+            self.fail(e);
+            return None;
         }
+        self.open_live(names.to_vec());
         None
     }
 
@@ -2383,7 +2555,10 @@ impl<'a> Ui<'a> {
         }
         if *purpose == PickPurpose::Attach {
             match app.launcher(&app.ctx()).attach_command(name) {
-                Ok(command) => return Some(Effect::Attach(command)),
+                Ok(_) => {
+                    self.open_live(vec![name.to_string()]);
+                    return None;
+                }
                 Err(e) => match app.store.session(name) {
                     // A past agent whose terminal is gone: watch it, or resume its conversation.
                     Ok(s) if s.launched() && s.conversation.is_some() => {
@@ -2411,25 +2586,461 @@ impl<'a> Ui<'a> {
         None
     }
 
+    /// Keys in the watched conversation. Move keys move its cursor, left
+    /// and right jump between the user's and the agent's turns, n and N
+    /// between search matches; the menu, help and palette open over it.
+    fn transcript_key(&mut self, key: Key) -> Option<Effect> {
+        use Action::*;
+        let t = self.transcript.as_mut()?;
+        // shortcut: n and N are fixed here, not in [keys], since n and N are bound to new and follow-up elsewhere.
+        if !key.ctrl && self.pending.is_empty() && !t.query.is_empty() {
+            if let KeyCode::Char(c @ ('n' | 'N')) = key.code {
+                if !t.next_match(c == 'n') {
+                    self.say("No matches");
+                }
+                return None;
+            }
+        }
+        let action = self.nav(key)?;
+        let by = self.scroll_amount(action);
+        let t = self.transcript.as_mut()?;
+        match action {
+            // Watch mode of live terminals: back to them.
+            Back | Open | WatchAgent if !self.from_live.is_empty() => self.watch_to_live(),
+            Back | Open => {
+                self.transcript = None;
+                self.panes.clear();
+            }
+            Left | Right => t.jump_turn(action == Right),
+            Search | Filter | Tree | ToggleDetails | ToggleLive | ZoomPane | Fullscreen => self.transcript_act(action),
+            NextTab | PrevTab => self.focus_pane(if action == NextTab { 1 } else { -1 }),
+            a if a.group() == "General" => return self.act(a),
+            _ => {
+                if let Some(by) = by {
+                    t.move_by(by);
+                }
+            }
+        }
+        None
+    }
+
+    fn transcript_act(&mut self, action: Action) {
+        let Some(t) = self.transcript.as_mut() else { return };
+        match action {
+            Action::ZoomPane if self.panes.is_empty() => self.say("Only one conversation is open"),
+            Action::ZoomPane => self.watch_zoom = !self.watch_zoom,
+            Action::Fullscreen => self.watch_full = !self.watch_full,
+            Action::ToggleLive => {
+                t.live = !t.live;
+                let live = t.live;
+                if live {
+                    self.refresh_transcript();
+                }
+                self.say(if live { "Live: new turns appear as the agent works" } else { "Live refresh off" });
+            }
+            Action::ToggleDetails => {
+                let entry = t.entry();
+                t.toggle_details();
+                t.refit(entry);
+                let shown = t.details();
+                self.say(if shown { "Showing thinking and tool output" } else { "Hiding thinking and tool output" });
+            }
+            Action::Tree => {
+                let here = t.entry().unwrap_or(0);
+                let mut at = 0;
+                let items: Vec<PickItem> = t
+                    .outline()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, i)| {
+                        if i <= here {
+                            at = n;
+                        }
+                        let e = &t.entries[i];
+                        let first = e.text.lines().next().unwrap_or_default();
+                        let label = match e.kind {
+                            Kind::Prompt => format!("❯ {first}"),
+                            Kind::Summary => format!("  ● {first}"),
+                            _ => format!("    ▸ {first}"),
+                        };
+                        PickItem::new(fit(&label, 100), "", i.to_string())
+                    })
+                    .collect();
+                if items.is_empty() {
+                    self.say("Nothing to outline yet");
+                    return;
+                }
+                self.pick("Outline: prompts, tool calls, summaries", PickPurpose::Outline, items, at, false);
+            }
+            Action::Search => {
+                let field = Field::text("q", "Search", &t.query).hint("Ignores case. Empty clears the search.");
+                self.form(FormPurpose::TranscriptSearch, Form::new("Search the conversation", vec![field]));
+            }
+            Action::Filter => {
+                let mut marks: BTreeSet<String> =
+                    Kind::ALL.iter().filter(|k| !t.hidden.contains(k)).map(|k| k.label().to_string()).collect();
+                if t.only_matches {
+                    marks.insert("matches".into());
+                }
+                self.pick("Show in the conversation", PickPurpose::TranscriptFilter, self.filter_items(), 0, false);
+                if let Some(Dialog::Picker(p)) = &mut self.dialog {
+                    p.marks = Some(marks);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The conversation's filter: each kind, and matches only, marked when shown.
+    fn filter_items(&self) -> Vec<PickItem> {
+        let Some(t) = &self.transcript else { return Vec::new() };
+        let mut items: Vec<PickItem> = Kind::ALL.iter().map(|k| PickItem::new(k.label(), "", k.label())).collect();
+        let q = if t.query.is_empty() { "search first".to_string() } else { format!("“{}”", t.query) };
+        items.push(PickItem::new("Only matches", q, "matches"));
+        items
+    }
+
+    /// Searches the conversation: the cursor goes to the next match and
+    /// the matches are listed to jump between.
+    fn search_transcript(&mut self, query: &str) {
+        let Some(t) = self.transcript.as_mut() else { return };
+        t.query = query.to_string();
+        if query.is_empty() {
+            t.only_matches = false;
+            return;
+        }
+        let found = t.found();
+        if found.is_empty() {
+            self.say(format!("No matches for “{query}”"));
+            return;
+        }
+        t.next_match(true);
+        let here = t.entry().unwrap_or(0);
+        let at = found.iter().position(|&i| i == here).unwrap_or(0);
+        let items = found
+            .iter()
+            .map(|&i| {
+                let e = &t.entries[i];
+                let needle = query.to_lowercase();
+                let line = e.text.lines().find(|l| l.to_lowercase().contains(&needle)).unwrap_or_default().trim();
+                PickItem::new(fit(line, 100), e.kind.label(), i.to_string())
+            })
+            .collect();
+        let title = format!("{} matches for “{query}” · n, N in the conversation", found.len());
+        self.pick(&title, PickPurpose::Matches, items, at, false);
+    }
+
     /// An agent's conversation, read-only from its stored transcript.
     fn watch(&mut self, name: &str) {
+        self.watch_many(vec![name.to_string()]);
+    }
+
+    /// Agents' conversations side by side, the first one focused. One that
+    /// cannot be read is reported and left out.
+    fn watch_many(&mut self, names: Vec<String>) {
+        self.from_live.clear();
         let app = self.app;
-        match usage::watch(&app.ctx(), &app.cfg, app.home.as_deref(), name) {
-            Ok(lines) => {
-                let title = format!("{name} · read-only");
-                // Opens at the end: the latest turns are what one looks for.
-                let scroll = lines.len().saturating_sub(1);
-                self.dialog = Some(Dialog::Text(TextView { title, lines, scroll, diff: false }));
+        let mut open = Vec::new();
+        let mut failed = None;
+        for name in names {
+            match usage::watch(&app.ctx(), &app.cfg, app.home.as_deref(), &name) {
+                Ok((source, entries)) => {
+                    let mut t = Transcript::new(name.clone(), entries);
+                    t.source = Some(source);
+                    // Live while the agent works; a submitted, released or stopped one is read as it is.
+                    t.working = agent_working(app, &name);
+                    t.live = t.working;
+                    open.push(t);
+                }
+                Err(e) => failed = Some(e),
             }
-            Err(e) => self.fail(e),
         }
+        if let Some(e) = failed {
+            self.fail(e);
+        }
+        if open.is_empty() {
+            return;
+        }
+        self.transcript = Some(open.remove(0));
+        self.panes = open;
+        (self.watch_focus, self.watch_zoom, self.watch_full) = (0, false, false);
+    }
+
+    /// Moves the focus to the next or previous conversation side by side.
+    fn focus_pane(&mut self, by: isize) {
+        let Some(t) = self.transcript.take() else { return };
+        self.panes.insert(self.watch_focus, t);
+        self.watch_focus = (self.watch_focus as isize + by).rem_euclid(self.panes.len() as isize) as usize;
+        self.transcript = Some(self.panes.remove(self.watch_focus));
+    }
+
+    /// Reads the watched conversation again, so a working agent's new turns
+    /// appear. A failed read keeps what is shown.
+    /// Live refresh stops by itself when the agent submits, gives the task
+    /// back or is stopped, after reading its last words.
+    fn refresh_transcript(&mut self) {
+        let app = self.app;
+        let mut ended = Vec::new();
+        for t in self.transcript.iter_mut().chain(self.panes.iter_mut()).filter(|t| t.live) {
+            let _ = t.read_more();
+            let working = agent_working(app, &t.agent);
+            if t.working && !working {
+                t.live = false;
+                ended.push(t.agent.clone());
+            }
+            t.working = working;
+        }
+        for agent in ended {
+            self.say(format!("{agent} is no longer working: live refresh off"));
+        }
+    }
+
+    /// Running agents' terminals in panes, boxed, the first one focused.
+    pub(crate) fn open_live(&mut self, names: Vec<String>) {
+        self.transcript = None;
+        self.panes.clear();
+        self.controls.clear();
+        for name in &names {
+            // A client that cannot start leaves its terminal to polling.
+            if let Ok(c) = (self.connect)(&tmux_session(name)) {
+                self.controls.insert(name.clone(), c);
+            }
+        }
+        self.live = Some(Live { terms: names.into_iter().map(Term::new).collect(), focus: 0 });
+        (self.watch_zoom, self.watch_full) = (false, false);
+        self.poll_live();
+    }
+
+    /// Reads every live terminal's screen again, first giving each tmux
+    /// window the size of the pane it is drawn in.
+    pub fn poll_live(&mut self) {
+        let app = self.app;
+        let ctx = app.ctx();
+        let launcher = app.launcher(&ctx);
+        let Some(live) = &mut self.live else { return };
+        let controls = &mut self.controls;
+        for term in &mut live.terms {
+            let size = term.size.get();
+            if size != term.sized && size != (0, 0) && !term.gone {
+                let _ = match controls.get_mut(&term.name) {
+                    Some(c) => {
+                        let line = format!("resize-window -t {} -x {} -y {}", c.target(), size.0, size.1);
+                        c.command(&line).map_err(crate::error::Error::Io)
+                    }
+                    None => launcher.resize(&term.name, Some(size)),
+                };
+                term.sized = size;
+            }
+        }
+        // Every polled pane in one tmux call; the others are read when they write.
+        let polled: Vec<&mut Term> = live.terms.iter_mut().filter(|t| !controls.contains_key(&t.name)).collect();
+        let names: Vec<String> = polled.iter().map(|t| t.name.clone()).collect();
+        let Ok(screens) = launcher.screens(&names) else { return };
+        let mut changed = false;
+        for (term, screen) in polled.into_iter().zip(screens) {
+            let (lines, cursor, gone) = match screen {
+                Some((lines, cursor)) => (lines, cursor, false),
+                None => (std::mem::take(&mut term.lines), None, true),
+            };
+            changed |= lines != term.lines || cursor != term.cursor || gone != term.gone;
+            (term.lines, term.cursor, term.gone) = (lines, cursor, gone);
+        }
+        self.live_quiet = if changed { 0 } else { self.live_quiet.saturating_add(1) };
+    }
+
+    /// Takes what the control-mode clients read and asks for a new screen
+    /// where a pane wrote since; cheap, so it runs often. True when a screen changed.
+    pub fn pump_live(&mut self) -> bool {
+        let Some(live) = &mut self.live else { return false };
+        let mut changed = false;
+        for term in &mut live.terms {
+            let Some(c) = self.controls.get_mut(&term.name) else { continue };
+            let (fresh, dirty, gone) = match c.state.lock() {
+                Ok(mut s) => (s.fresh.take(), s.dirty, s.gone),
+                Err(_) => continue,
+            };
+            if let Some((lines, cursor)) = fresh {
+                changed |= lines != term.lines || cursor != term.cursor;
+                (term.lines, term.cursor) = (lines, cursor);
+            }
+            if gone != term.gone {
+                term.gone = gone;
+                changed = true;
+            }
+            if dirty && !gone {
+                let _ = c.capture();
+            }
+        }
+        changed
+    }
+
+    /// Every control-mode terminal has answered what it was asked and shown what it wrote.
+    pub fn live_settled(&self) -> bool {
+        self.controls.values().all(|c| c.state.lock().is_ok_and(|s| s.settled() || s.gone))
+    }
+
+    /// Whether any live terminal is read through control mode.
+    pub fn live_controlled(&self) -> bool {
+        !self.controls.is_empty()
+    }
+
+    /// How long until the live terminals are read again: a tenth of a
+    /// second while they change or are typed into, a second once they
+    /// have been quiet for a second.
+    pub fn live_every(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(if self.live_quiet >= 10 { 1000 } else { 100 })
+    }
+
+    /// Watch mode: the live terminals' conversations in the watch view, to
+    /// scroll back and search, the focused agent still focused. Shells have
+    /// no conversation and are left out.
+    fn live_to_watch(&mut self) {
+        let Some(live) = &self.live else { return };
+        let names: Vec<String> = live.terms.iter().map(|t| t.name.clone()).collect();
+        let focused = names[live.focus].clone();
+        let store = &self.app.store;
+        let agents: Vec<String> =
+            names.iter().filter(|n| store.session(n).is_ok_and(|s| s.conversation.is_some())).cloned().collect();
+        if !agents.contains(&focused) {
+            self.say("A shell has no conversation to watch");
+            return;
+        }
+        let full = self.watch_full;
+        self.close_live();
+        self.watch_many(agents.clone());
+        self.watch_full = full;
+        for _ in 0..agents.iter().position(|n| *n == focused).unwrap_or(0) {
+            self.focus_pane(1);
+        }
+        self.from_live = names;
+    }
+
+    /// Back from watch mode to the live terminals, on the agent watched last.
+    fn watch_to_live(&mut self) {
+        let focused = self.transcript.take().map(|t| t.agent);
+        self.panes.clear();
+        let names = std::mem::take(&mut self.from_live);
+        let at = names.iter().position(|n| Some(n) == focused.as_ref()).unwrap_or(0);
+        let full = self.watch_full;
+        self.open_live(names);
+        self.watch_full = full;
+        if let Some(live) = &mut self.live {
+            live.focus = at;
+        }
+    }
+
+    /// Focuses the `n`th pane on screen, of the live terminals or the watch view.
+    fn focus_at(&mut self, n: usize) {
+        if let Some(live) = &mut self.live {
+            live.focus = n.min(live.terms.len().saturating_sub(1));
+        } else if self.transcript.is_some() && n <= self.panes.len() {
+            self.focus_pane(n as isize - self.watch_focus as isize);
+        }
+    }
+
+    /// Back from the live terminals; their windows get their own size back.
+    fn close_live(&mut self) {
+        let app = self.app;
+        let ctx = app.ctx();
+        let launcher = app.launcher(&ctx);
+        for term in self.live.take().map(|l| l.terms).unwrap_or_default() {
+            if !term.gone && term.sized != (0, 0) {
+                let _ = launcher.resize(&term.name, None);
+            }
+        }
+        // Dropping a client ends it.
+        self.controls.clear();
+    }
+
+    /// Keys in the live terminals: typing goes to the focused agent; alt
+    /// with a key of the watch view acts on the view (alt-z zoom, alt-M
+    /// fullscreen, alt-tab or alt-h/j/k/l focus, alt-, the menu); ctrl-q goes back.
+    fn live_key(&mut self, key: Key) -> Option<Effect> {
+        use Action::*;
+        if key.ctrl && key.code == KeyCode::Char('q') {
+            self.close_live();
+            return None;
+        }
+        if key.alt {
+            if let Lookup::Action(a) = self.keymap.lookup(&[Key { alt: false, ..key }]) {
+                let by = match a {
+                    NextTab | Right => Some(1),
+                    PrevTab | Left => Some(-1),
+                    Down => Some(2),
+                    Up => Some(-2),
+                    _ => None,
+                };
+                match a {
+                    _ if by.is_some() => {
+                        self.live.as_mut()?.move_focus(by.unwrap_or(0));
+                        return None;
+                    }
+                    Back => {
+                        self.close_live();
+                        return None;
+                    }
+                    ZoomPane | Fullscreen | Attach => return self.live_act(a),
+                    WatchAgent => {
+                        self.live_to_watch();
+                        return None;
+                    }
+                    Leader => return self.act(Leader),
+                    a if a.group() == "General" => return self.act(a),
+                    _ => {}
+                }
+            }
+        }
+        let live = self.live.as_mut()?;
+        let name = live.terms.get(live.focus)?.name.clone();
+        let (keys, literal) = tmux_key(key)?;
+        // Through the control connection when there is one and the text needs no escaping.
+        let over_control = self.controls.get_mut(&name).and_then(|c| {
+            let keys = if literal { format!("-l {}", control::quote(&keys)?) } else { keys.clone() };
+            let line = format!("send-keys -t {} {keys}", c.target());
+            Some(c.command(&line))
+        });
+        let sent = match over_control {
+            Some(result) => result.map_err(crate::error::Error::Io),
+            None => {
+                let app = self.app;
+                app.launcher(&app.ctx()).send_keys(&name, &keys, literal)
+            }
+        };
+        if let Err(e) = sent {
+            self.fail(e);
+        }
+        // What was typed shows at once, not at the next poll, and reads stay quick for a while.
+        self.poll_live();
+        self.live_quiet = 0;
+        None
+    }
+
+    fn live_act(&mut self, action: Action) -> Option<Effect> {
+        let live = self.live.as_ref()?;
+        match action {
+            Action::ZoomPane if live.terms.len() < 2 => self.say("Only one terminal is open"),
+            Action::ZoomPane => self.watch_zoom = !self.watch_zoom,
+            Action::Fullscreen => self.watch_full = !self.watch_full,
+            Action::Attach => {
+                // A real terminal, for what drawing it here cannot show.
+                let name = live.terms.get(live.focus)?.name.clone();
+                self.close_live();
+                let app = self.app;
+                match app.launcher(&app.ctx()).attach_tmux(&name) {
+                    Ok(command) => return Some(Effect::Attach(command)),
+                    Err(e) => self.fail(e),
+                }
+            }
+            _ => {}
+        }
+        None
     }
 
     /// Continues a past agent in its own conversation (it writes to the transcript).
     fn reopen(&mut self, name: &str) -> Option<Effect> {
         let app = self.app;
         match app.launcher(&app.ctx()).reopen(name) {
-            Ok(command) => return Some(Effect::Attach(command)),
+            Ok(_) => self.open_live(vec![name.to_string()]),
             Err(e) => self.fail(e),
         }
         None
@@ -2545,6 +3156,22 @@ impl<'a> Ui<'a> {
                     (KeyCode::Esc, _) => return None,
                     // In the leader menu ctrl-c is the listed quit key.
                     (KeyCode::Char('c'), true) if !leader => return None,
+                    (KeyCode::Enter, _) if p.purpose == PickPurpose::TranscriptFilter => {
+                        let shown = p.marks.unwrap_or_default();
+                        let t = self.transcript.as_mut()?;
+                        let entry = t.entry();
+                        t.hidden = Kind::ALL.into_iter().filter(|k| !shown.contains(k.label())).collect();
+                        t.only_matches = shown.contains("matches");
+                        t.refit(entry);
+                        return None;
+                    }
+                    (KeyCode::Enter, _) if p.marks.as_ref().is_some_and(|m| !m.is_empty()) => {
+                        let marks = p.marks.unwrap_or_default();
+                        let names =
+                            p.items.iter().filter(|i| marks.contains(&i.value)).map(|i| i.value.clone()).collect();
+                        self.watch_many(names);
+                        return None;
+                    }
                     (KeyCode::Enter, _) => {
                         let value = p.visible().get(p.selected).map(|i| i.value.clone())?;
                         return self.picked(p.purpose, &value);
@@ -2575,6 +3202,15 @@ impl<'a> Ui<'a> {
                             };
                         }
                         Some(a) if leader && p.items.iter().any(|i| i.value == a.name()) => return self.act(a),
+                        Some(Action::ToggleCriterion) | Some(Action::ToggleDetails) if p.marks.is_some() => {
+                            if let (Some(marks), Some(v)) = (&mut p.marks, p.items.get(p.selected).map(|i| &i.value)) {
+                                if !marks.remove(v) {
+                                    marks.insert(v.clone());
+                                }
+                            }
+                        }
+                        // The leader menu opens from any list, such as the conversation's outline.
+                        Some(Action::Leader) => return self.act(Action::Leader),
                         Some(a) => {
                             if let Some(by) = self.scroll_amount(a) {
                                 move_by(&mut p.selected, count, by);
@@ -2971,6 +3607,10 @@ impl<'a> Ui<'a> {
                 self.config_row = 0;
                 return Ok(());
             }
+            FormPurpose::TranscriptSearch => {
+                self.search_transcript(form.get("q").trim());
+                return Ok(());
+            }
             FormPurpose::AgentSearch => {
                 self.agent_search = form.get("q").trim().to_string();
                 self.agent_row = 0;
@@ -3153,12 +3793,12 @@ impl<'a> Ui<'a> {
                 }
             }
             PickPurpose::UsageRange if value == "custom" => {
-                let field = Field::text("value", "Range", &app.cfg.ui.usage_range)
+                let field = Field::text("value", "Range", &app.cfg.ui.usages)
                     .hint("A length back from now: 90m, 6h, 3d, 2w; or all, today");
-                self.form(FormPurpose::Setting("ui.usage_range".into()), Form::new("Custom time range", vec![field]));
+                self.form(FormPurpose::Setting("ui.usages".into()), Form::new("Custom time range", vec![field]));
             }
             PickPurpose::UsageRange => {
-                return match config_edit::set(&app.paths, "ui.usage_range", value) {
+                return match config_edit::set(&app.paths, "ui.usages", value) {
                     Ok(_) => Some(Effect::Reload(format!("Usage total: {}", range_label(value)))),
                     Err(e) => {
                         self.fail(e);
@@ -3166,6 +3806,14 @@ impl<'a> Ui<'a> {
                     }
                 };
             }
+            PickPurpose::Watch => self.watch(value),
+            PickPurpose::Outline | PickPurpose::Matches => {
+                if let (Some(t), Ok(i)) = (&mut self.transcript, value.parse::<usize>()) {
+                    t.reveal(i);
+                }
+            }
+            // Applied from its marks on enter.
+            PickPurpose::TranscriptFilter => {}
             PickPurpose::Palette | PickPurpose::Leader => {
                 if let Some(action) = Action::from_name(value) {
                     return self.act(action);
@@ -3202,11 +3850,6 @@ impl<'a> Ui<'a> {
                 Some((_, name)) => return self.reopen(name),
                 None => {}
             },
-            PickPurpose::Terminal(id) => {
-                if let Ok(stack) = value.parse() {
-                    return self.terminal(id, stack);
-                }
-            }
             PickPurpose::Sort => {
                 if let Some((label, dir)) = value.rsplit_once(':') {
                     self.sort = Sort::ALL.iter().copied().find(|s| s.label() == label).unwrap_or(self.sort);
@@ -3410,7 +4053,7 @@ fn fuzzy(text: &str, query: &str) -> bool {
     query.chars().flat_map(char::to_lowercase).filter(|c| !c.is_whitespace()).all(|q| chars.any(|c| c == q))
 }
 
-/// The ranges the usage picker offers, as `(ui.usage_range, label)`.
+/// The ranges the usage picker offers, as `(ui.usages, label)`.
 pub const USAGE_RANGES: &[(&str, &str)] = &[
     ("all", "All time"),
     ("1h", "Last hour"),
@@ -3420,7 +4063,7 @@ pub const USAGE_RANGES: &[(&str, &str)] = &[
     ("30d", "Last 30 days"),
 ];
 
-/// How a `ui.usage_range` reads: `Last 24 hours`, or `Last 90m` for a custom one.
+/// How a `ui.usages` reads: `Last 24 hours`, or `Last 90m` for a custom one.
 pub fn range_label(range: &str) -> String {
     USAGE_RANGES.iter().find(|(v, _)| *v == range).map_or_else(|| format!("Last {range}"), |(_, l)| l.to_string())
 }
