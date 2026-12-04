@@ -147,6 +147,21 @@ fn perform(terminal: &mut DefaultTerminal, ui: &mut Ui, effect: Effect) -> Resul
                 event::read()?;
             }
         }
+        Effect::PickFiles => {
+            ui.say("Choose files in the file chooser window…".to_string());
+            terminal.draw(|f| draw::draw(f, ui))?;
+            match pick_files() {
+                Ok(chosen) => {
+                    ui.toast = None;
+                    ui.files_picked(&chosen);
+                }
+                Err(e) => ui.say(e),
+            }
+            // Keys pressed while the chooser was open belong to it, not the form.
+            while event::poll(Duration::ZERO)? {
+                event::read()?;
+            }
+        }
         Effect::Editor(text) => match outside(terminal, || edit(&text))? {
             Ok(edited) => ui.editor_done(&edited),
             Err(e) => ui.say(format!("Could not open the editor: {e}")),
@@ -171,6 +186,26 @@ fn perform(terminal: &mut DefaultTerminal, ui: &mut Ui, effect: Effect) -> Resul
         },
     }
     Ok(())
+}
+
+/// Runs the desktop file chooser (zenity, else kdialog) and returns the chosen
+/// paths, one per line; empty when it was cancelled.
+fn pick_files() -> std::result::Result<String, String> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let (bin, args): (&str, &[&str]) = if crate::infra::shell::on_path("zenity", &path) {
+        ("zenity", &["--file-selection", "--multiple", "--separator=\n", "--title=Attach files"])
+    } else if crate::infra::shell::on_path("kdialog", &path) {
+        ("kdialog", &["--getopenfilename", ".", "--multiple", "--separate-output", "--title", "Attach files"])
+    } else {
+        return Err("No file chooser found: install zenity (or kdialog) to attach files".to_string());
+    };
+    let out = Command::new(bin)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not open the file chooser: {e}"))?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 fn opener() -> Option<&'static str> {

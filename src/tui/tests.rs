@@ -238,6 +238,13 @@ fn toast(ui: &Ui) -> String {
     ui.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default()
 }
 
+fn form_get(ui: &Ui, key: &str) -> String {
+    match &ui.dialog {
+        Some(Dialog::Form { form, .. }) => form.get(key),
+        other => panic!("expected a form, got {other:?}"),
+    }
+}
+
 fn ui_focus_key(ui: &Ui) -> String {
     match &ui.dialog {
         Some(Dialog::Form { form, .. }) => form.focused().map(|f| f.key.clone()).unwrap_or_default(),
@@ -853,12 +860,11 @@ fn start_dialog_attaches_files_per_agent_when_switched_on() {
     // The first agent's row: role, side, runner, model, prompt, extra, files.
     press(&mut ui, "tab tab tab tab tab tab tab");
     assert_eq!(ui_focus_key(&ui), "files.0");
-    type_text(&mut ui, "/tmp/pkg.deb");
-    press(&mut ui, "enter");
+    assert_eq!(press(&mut ui, "enter"), Some(Effect::PickFiles));
+    ui.files_picked("/tmp/pkg.deb");
     assert!(form_error(&ui).contains("cannot be attached"), "{}", form_error(&ui));
-    press(&mut ui, "ctrl-u");
-    type_text(&mut ui, &spec.display().to_string());
-    press(&mut ui, "enter");
+    ui.files_picked(&spec.display().to_string());
+    press(&mut ui, "ctrl-s");
     let starts: Vec<String> = fx.shell.lines().into_iter().filter(|l| l.contains("tmux new-session")).collect();
     assert_eq!(starts.len(), 2, "{}", toast(&ui));
     assert!(starts[0].contains("## Attached files") && starts[0].contains("spec.pdf"), "{}", starts[0]);
@@ -2604,13 +2610,32 @@ fn rewrite_mode_has_the_agent_write_the_sections_and_creates_the_task() {
     let dir = tempfile::tempdir().unwrap();
     let spec = dir.path().join("spec.pdf");
     std::fs::write(&spec, "x").unwrap();
+    let notes = dir.path().join("notes.md");
+    std::fs::write(&notes, "x").unwrap();
     press(&mut ui, "tab");
     assert_eq!(ui_focus_key(&ui), "files");
-    type_text(&mut ui, "/tmp/setup.exe");
-    ui.rewrite_task();
+    // Paths are not typed: enter (or a click) opens the file chooser, whose choice is added.
+    type_text(&mut ui, "/x");
+    assert_eq!(form_get(&ui, "files"), "", "typing does nothing here");
+    assert_eq!(press(&mut ui, "enter"), Some(Effect::PickFiles));
+    ui.files_picked(&format!("{}\n/tmp/setup.exe\n", spec.display()));
     assert!(form_error(&ui).contains(".exe and .deb files cannot be attached"), "{}", form_error(&ui));
-    press(&mut ui, "ctrl-u");
-    type_text(&mut ui, &spec.display().to_string());
+    assert!(form_get(&ui, "files").ends_with("spec.pdf"), "the rest is attached");
+    // Choosing again adds to the list; a file already there is not added twice.
+    assert_eq!(press(&mut ui, "space"), Some(Effect::PickFiles));
+    ui.files_picked(&format!("{}\n{}", notes.display(), spec.display()));
+    assert_eq!(form_get(&ui, "files").lines().count(), 2);
+    assert!(form_get(&ui, "files").ends_with("notes.md"));
+    press(&mut ui, "backspace");
+    assert!(form_get(&ui, "files").ends_with("spec.pdf") && form_get(&ui, "files").lines().count() == 1);
+    ui.files_picked("");
+    assert_eq!(form_get(&ui, "files").lines().count(), 1, "a cancelled chooser changes nothing");
+    press(&mut ui, "shift-tab");
+    let at = find(&screen(&ui), "spec.pdf");
+    let down = mouse(&mut ui, MouseEventKind::Down(MouseButton::Left), at);
+    let up = mouse(&mut ui, MouseEventKind::Up(MouseButton::Left), at);
+    assert!([down, up].contains(&Some(Effect::PickFiles)), "a click on the list opens the chooser");
+    assert_eq!(ui_focus_key(&ui), "files");
     fx.shell.answer(0, ANSWER, "");
     ui.rewrite_task();
     assert_eq!(toast(&ui), "Created T-4");

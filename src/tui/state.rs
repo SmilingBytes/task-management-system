@@ -131,6 +131,8 @@ pub enum Effect {
     Reload(String),
     /// Run the rewrite agent on the open new-task form; see [`Ui::rewrite_task`].
     Rewrite,
+    /// Open the desktop file chooser; the files go to [`Ui::files_picked`].
+    PickFiles,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -332,6 +334,11 @@ fn sync_form(form: &mut Form, projects: &[Project]) {
             _ => continue,
         };
     }
+}
+
+/// The new-task form's `files` and the start dialog's `files.<n>`.
+fn is_files(key: &str) -> bool {
+    key == "files" || key.starts_with("files.")
 }
 
 /// The start dialog's file fields show only while "Attach files" is on; their text is kept.
@@ -1045,7 +1052,12 @@ impl<'a> Ui<'a> {
                 }
                 p.selected = i;
             }
-            (Some(Hit::Field(i)), Some(Dialog::Form { form, .. })) => form.focus = i,
+            (Some(Hit::Field(i)), Some(Dialog::Form { form, .. })) => {
+                form.focus = i;
+                if form.focused().is_some_and(|f| is_files(&f.key)) {
+                    return Some(Effect::PickFiles);
+                }
+            }
             (Some(Hit::Choice(i, n)), Some(Dialog::Form { form, .. })) => {
                 form.focus = i;
                 let picked = form.fields.get(i).and_then(|f| match &f.kind {
@@ -1944,9 +1956,7 @@ impl<'a> Ui<'a> {
             fields.push(Field::long("request", "Task in your words", "").hint(&format!(
                 "Write it naturally · enter rewrites it with {with} and creates the task · ctrl-e opens your editor"
             )));
-            fields.push(Field::long("files", "Attach files", "").hint(
-                "Optional. One path per line, any format but .exe and .deb; the rewrite agent reads them · ctrl-e opens your editor",
-            ));
+            fields.push(Field::long("files", "Attach files", "").hint(FILES_HINT));
         }
         fields.extend([
             Field::pick("project", "Project", &names, project),
@@ -2060,10 +2070,7 @@ impl<'a> Ui<'a> {
                 "The first message this agent gets: a template from templates/ or [prompts]. `tms prompts` lists them",
             ));
             fields.push(Field::long(&format!("extra.{i}"), &format!("Agent {n} extra prompt"), extra).hint(EXTRA_HINT));
-            fields.push(
-                Field::long(&format!("files.{i}"), &format!("Agent {n} files"), files)
-                    .hint("Paths to attach, one per line; ctrl-e opens your editor. Any format but .exe and .deb"),
-            );
+            fields.push(Field::long(&format!("files.{i}"), &format!("Agent {n} files"), files).hint(FILES_HINT));
         }
         let mut form = Form::new(&format!("Start agents on {}", task.key()), fields);
         sync_attach(&mut form);
@@ -2274,7 +2281,36 @@ impl<'a> Ui<'a> {
 
     // ---- keys inside dialogs ---------------------------------------------
 
-    fn dialog_key(&mut self, dialog: Dialog, key: Key) -> Option<Effect> {
+    fn dialog_key(&mut self, mut dialog: Dialog, key: Key) -> Option<Effect> {
+        // Attach fields are filled by the file chooser, never typed into.
+        if let Dialog::Form { form, .. } = &mut dialog {
+            if let Some(field) = form.focused().filter(|f| is_files(&f.key)).map(|f| f.key.clone()) {
+                let mut list: Vec<String> = form.get(&field).lines().map(str::to_string).collect();
+                let handled = match (key.code, key.ctrl) {
+                    (KeyCode::Enter | KeyCode::Char(' '), false) => {
+                        self.dialog = Some(dialog);
+                        return Some(Effect::PickFiles);
+                    }
+                    (KeyCode::Backspace | KeyCode::Delete, _) => {
+                        list.pop();
+                        true
+                    }
+                    (KeyCode::Char('u'), true) => {
+                        list.clear();
+                        true
+                    }
+                    // Typed text and ctrl-e do nothing: paths come from the chooser.
+                    (KeyCode::Char(_), false) | (KeyCode::Char('e' | 'w' | 'h'), true) => true,
+                    _ => false,
+                };
+                if handled {
+                    form.set(&field, &list.join("\n"));
+                    form.error = None;
+                    self.dialog = Some(dialog);
+                    return None;
+                }
+            }
+        }
         match dialog {
             Dialog::Form { purpose, mut form } => match form.handle(key) {
                 FormEvent::Cancel => {}
@@ -2467,6 +2503,24 @@ impl<'a> Ui<'a> {
             }
         }
         self.dialog = Some(Dialog::Form { purpose, form });
+    }
+
+    /// Adds the files chosen in the file chooser (one path per line) to the
+    /// focused attach field, after those already there; `.exe` and `.deb` are left out and named.
+    pub fn files_picked(&mut self, chosen: &str) {
+        let Some(Dialog::Form { form, .. }) = &mut self.dialog else { return };
+        let Some(key) = form.focused().map(|f| f.key.clone()).filter(|k| is_files(k)) else { return };
+        let mut list: Vec<String> = form.get(&key).lines().map(str::to_string).collect();
+        let mut refused = Vec::new();
+        for path in chosen.lines().map(str::trim).filter(|p| !p.is_empty()) {
+            match files::check(path) {
+                Ok(ok) if list.contains(&ok[0]) => {}
+                Ok(ok) => list.extend(ok),
+                Err(e) => refused.push(e.to_string()),
+            }
+        }
+        form.set(&key, &list.join("\n"));
+        form.error = (!refused.is_empty()).then(|| refused.join("; "));
     }
 
     /// The text that came back from `$EDITOR` goes into the focused field.
@@ -3095,6 +3149,8 @@ const START_HEAD: usize = 1;
 const START_ROW: usize = 7;
 /// One agent row of the start dialog: role, side, runner, model, prompt, extra, files.
 type StartRow = (String, String, String, String, String, String, String);
+
+const FILES_HINT: &str = "Optional. enter or click chooses files and adds them to the list · backspace removes the last, ctrl-u all · any format but .exe and .deb";
 
 const EXTRA_HINT: &str =
     "Optional. Added after this agent's prompt, or typed into it when it is still running. ctrl-e opens your editor";
