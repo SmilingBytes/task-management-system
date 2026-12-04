@@ -3,6 +3,7 @@
 
 pub mod agents;
 pub mod brief;
+pub mod files;
 pub mod launch;
 pub mod projects;
 pub mod review;

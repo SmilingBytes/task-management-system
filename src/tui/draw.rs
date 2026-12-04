@@ -53,7 +53,7 @@ fn short_model(model: &str) -> String {
 }
 
 fn is_agent_cell(key: &str) -> bool {
-    ["role.", "side.", "runner.", "model.", "prompt.", "extra."].iter().any(|p| key.starts_with(p))
+    ["role.", "side.", "runner.", "model.", "prompt.", "extra.", "files."].iter().any(|p| key.starts_with(p))
 }
 
 /// A rectangle of at most `w` × `h` in the middle of `area`.
@@ -2216,25 +2216,26 @@ impl Painter<'_, '_> {
         // Agents as one table: role, side, model and the session name that follows.
         if table {
             y += 1;
-            let cols = [4u16, 12, 6, 12, 12, 14, 18];
+            // The files column shows only while attaching is on.
+            let files = form.fields.iter().any(|x| x.key == "files.0" && !x.hidden);
+            let mut columns: Vec<(&str, u16, &str)> = vec![
+                ("role", 12, "ROLE"),
+                ("side", 6, "SIDE"),
+                ("runner", 12, "RUNNER"),
+                ("model", 12, "MODEL"),
+                ("prompt", 14, "PROMPT"),
+                ("extra", 18, "EXTRA PROMPT"),
+            ];
+            if files {
+                columns.push(("files", 18, "FILES"));
+            }
+            let cols: Vec<u16> = std::iter::once(4u16).chain(columns.iter().map(|c| c.1)).collect();
+            let titles: String = std::iter::once(("", 4u16, "#"))
+                .chain(columns.iter().copied())
+                .map(|(_, w, title)| format!("{title:<w$}", w = w as usize))
+                .collect();
             let head = Line::from(Span::styled(
-                format!(
-                    " {:<c0$}{:<c1$}{:<c2$}{:<c3$}{:<c4$}{:<c5$}{:<c6$}SESSION NAME",
-                    "#",
-                    "ROLE",
-                    "SIDE",
-                    "RUNNER",
-                    "MODEL",
-                    "PROMPT",
-                    "EXTRA PROMPT",
-                    c0 = cols[0] as usize,
-                    c1 = cols[1] as usize,
-                    c2 = cols[2] as usize,
-                    c3 = cols[3] as usize,
-                    c4 = cols[4] as usize,
-                    c5 = cols[5] as usize,
-                    c6 = cols[6] as usize
-                ),
+                format!(" {titles}SESSION NAME"),
                 Style::new().fg(t.faint).add_modifier(Modifier::BOLD),
             ));
             f.render_widget(head, row_rect(y));
@@ -2249,7 +2250,7 @@ impl Painter<'_, '_> {
                     Rect { x, width: cols[0], ..row_rect(ry) },
                 );
                 x += cols[0];
-                for (k, key) in ["role", "side", "runner", "model", "prompt", "extra"].iter().enumerate() {
+                for (k, key) in columns.iter().map(|c| c.0).enumerate() {
                     let id = format!("{key}.{n}");
                     let Some(index) = form.fields.iter().position(|x| x.key == id) else { continue };
                     let field = &form.fields[index];
@@ -2274,8 +2275,8 @@ impl Painter<'_, '_> {
                         }
                         FieldKind::Text { input, .. } => {
                             let (piece, col) = self.text_window(field, input, focused, w as usize - 2);
-                            if piece.is_empty() && !focused && matches!(*key, "model" | "extra") {
-                                let shown = if *key == "model" { " default" } else { " -" };
+                            if piece.is_empty() && !focused && matches!(key, "model" | "extra" | "files") {
+                                let shown = if key == "model" { " default" } else { " -" };
                                 let hint = Span::styled(shown, Style::new().fg(t.faint).bg(t.panel));
                                 f.render_widget(Paragraph::new(Line::from(hint)).style(style), cell);
                             } else {

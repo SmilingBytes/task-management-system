@@ -31,7 +31,7 @@ use crate::services::launch::StartRequest;
 use crate::services::projects::{ProjectInput, ProjectPatch};
 use crate::services::review::RepoDiff;
 use crate::services::tasks::{TaskDetail, TaskInput, TaskPatch};
-use crate::services::{human_actor, projects, review, rewrite, tasks, usage};
+use crate::services::{files, human_actor, projects, review, rewrite, tasks, usage};
 
 fn started_message(started: &[crate::services::launch::Launched]) -> String {
     format!("Started {}", started.iter().map(|l| l.session.name.as_str()).collect::<Vec<_>>().join(", "))
@@ -314,6 +314,7 @@ pub const CONFIG_FILE_ROW: &str = "config.toml";
 /// Hidden values are kept.
 fn sync_form(form: &mut Form, projects: &[Project]) {
     sync_rewrite(form);
+    sync_attach(form);
     let task_form = form.fields.iter().any(|f| f.key == "project");
     let stack = if task_form {
         let name = form.get("project");
@@ -333,12 +334,20 @@ fn sync_form(form: &mut Form, projects: &[Project]) {
     }
 }
 
+/// The start dialog's file fields show only while "Attach files" is on; their text is kept.
+fn sync_attach(form: &mut Form) {
+    let on = form.get("attach") == "on";
+    for f in form.fields.iter_mut().filter(|f| f.key.starts_with("files.")) {
+        f.hidden = !on;
+    }
+}
+
 fn sync_rewrite(form: &mut Form) {
     let on = form.get("rewrite") == "on";
     for f in &mut form.fields {
         match f.key.as_str() {
             "title" | "goal" | "description" | "constraints" | "dod" | "criteria" => f.hidden = on,
-            "request" => f.hidden = !on,
+            "request" | "files" => f.hidden = !on,
             _ => {}
         }
     }
@@ -1424,10 +1433,11 @@ impl<'a> Ui<'a> {
                                 t.model.clone().unwrap_or_default(),
                                 self.app.cfg.agent.default_prompt.clone(),
                                 String::new(),
+                                String::new(),
                             )
                         })
                         .collect();
-                    let form = self.start_form(&t, &rows, 0);
+                    let form = self.start_form(&t, &rows, START_HEAD, false);
                     self.form(FormPurpose::Start(t.id), form);
                 }
             }
@@ -1934,6 +1944,9 @@ impl<'a> Ui<'a> {
             fields.push(Field::long("request", "Task in your words", "").hint(&format!(
                 "Write it naturally · enter rewrites it with {with} and creates the task · ctrl-e opens your editor"
             )));
+            fields.push(Field::long("files", "Attach files", "").hint(
+                "Optional. One path per line, any format but .exe and .deb; the rewrite agent reads them · ctrl-e opens your editor",
+            ));
         }
         fields.extend([
             Field::pick("project", "Project", &names, project),
@@ -2004,7 +2017,7 @@ impl<'a> Ui<'a> {
     }
 
     /// Builds the start dialog: one row of fields per agent.
-    fn start_form(&self, task: &Task, rows: &[StartRow], focus: usize) -> Form {
+    fn start_form(&self, task: &Task, rows: &[StartRow], focus: usize, attach: bool) -> Form {
         let cfg = &self.app.cfg;
         // Every configured runner is offered; one missing from PATH says so.
         let runners: Vec<(String, String)> = cfg
@@ -2017,9 +2030,10 @@ impl<'a> Ui<'a> {
             .collect();
         let prompts: Vec<&str> = cfg.prompts.keys().map(String::as_str).collect();
         let sides: Vec<&str> = task.stack.agent_stacks().iter().map(|s| s.as_str()).collect();
-        let mut fields = Vec::new();
+        let mut fields = vec![Field::pick("attach", "Attach files", &["off", "on"], if attach { "on" } else { "off" })
+            .hint("on: each agent gets a files column; its first prompt lists them, whatever the prompt")];
         debug_assert_eq!(fields.len(), START_HEAD);
-        for (i, (role, side, runner, model, prompt, extra)) in rows.iter().enumerate() {
+        for (i, (role, side, runner, model, prompt, extra, files)) in rows.iter().enumerate() {
             let n = i + 1;
             // The runner's configured models; the task's model stays offered even when it is not listed.
             let mut models = vec![(String::new(), "default".to_string())];
@@ -2046,8 +2060,13 @@ impl<'a> Ui<'a> {
                 "The first message this agent gets: a template from templates/ or [prompts]. `tms prompts` lists them",
             ));
             fields.push(Field::long(&format!("extra.{i}"), &format!("Agent {n} extra prompt"), extra).hint(EXTRA_HINT));
+            fields.push(
+                Field::long(&format!("files.{i}"), &format!("Agent {n} files"), files)
+                    .hint("Paths to attach, one per line; ctrl-e opens your editor. Any format but .exe and .deb"),
+            );
         }
         let mut form = Form::new(&format!("Start agents on {}", task.key()), fields);
+        sync_attach(&mut form);
         form.focus = focus.min(form.fields.len().saturating_sub(1));
         form.footer = "enter start · ctrl-a add agent · ctrl-x remove · esc cancel".to_string();
         form.subtitle = Some((task.title.clone(), format!("{} · {}", task.key(), task.stack.as_str())));
@@ -2118,7 +2137,7 @@ impl<'a> Ui<'a> {
             .take_while(|i| form.fields.iter().any(|f| f.key == format!("role.{i}")))
             .map(|i| {
                 let get = |k: &str| form.get(&format!("{k}.{i}"));
-                (get("role"), get("side"), get("runner"), get("model"), get("prompt"), get("extra"))
+                (get("role"), get("side"), get("runner"), get("model"), get("prompt"), get("extra"), get("files"))
             })
             .collect()
     }
@@ -2265,7 +2284,8 @@ impl<'a> Ui<'a> {
                     let runner_row = form.focused().is_some_and(|f| f.key.starts_with("runner."));
                     if let (FormPurpose::Start(id), true) = (&purpose, runner_row) {
                         if let Some(task) = self.task(*id) {
-                            form = self.start_form(task, &Ui::start_rows(&form), form.focus);
+                            form =
+                                self.start_form(task, &Ui::start_rows(&form), form.focus, form.get("attach") == "on");
                         }
                     }
                     self.dialog = Some(Dialog::Form { purpose, form });
@@ -2402,6 +2422,7 @@ impl<'a> Ui<'a> {
                     task.model.clone().unwrap_or_default(),
                     prompt,
                     String::new(),
+                    String::new(),
                 ));
                 START_HEAD + (rows.len() - 1) * START_ROW
             }
@@ -2412,7 +2433,7 @@ impl<'a> Ui<'a> {
             }
             _ => return None,
         };
-        Some(self.start_form(task, &rows, focus))
+        Some(self.start_form(task, &rows, focus, form.get("attach") == "on"))
     }
 
     /// Has the rewrite agent turn the form's free text into the five task
@@ -2421,7 +2442,8 @@ impl<'a> Ui<'a> {
     /// the generated sections are shown so they can be fixed and saved.
     pub fn rewrite_task(&mut self) {
         let Some(Dialog::Form { purpose, mut form }) = self.dialog.take() else { return };
-        match rewrite::rewrite(&self.app.cfg, self.app.shell, &form.get("request")) {
+        let written = files::check(&form.get("files"));
+        match written.and_then(|f| rewrite::rewrite(&self.app.cfg, self.app.shell, &form.get("request"), &f)) {
             Err(e) => form.error = Some(e.to_string()),
             Ok(r) => {
                 for (key, value) in [
@@ -2800,15 +2822,17 @@ impl<'a> Ui<'a> {
                 format!("Saved project {}", p.name)
             }
             FormPurpose::Start(id) => {
+                let attach = form.get("attach") == "on";
                 let agents = Ui::start_rows(form)
                     .into_iter()
-                    .map(|(role, side, runner, model, prompt, extra)| {
+                    .map(|(role, side, runner, model, prompt, extra, files)| {
                         let model = Some(model.trim().to_string()).filter(|m| !m.is_empty());
                         let runner = Some(runner).filter(|r| !r.is_empty());
                         let prompt = Some(prompt).filter(|p| !p.is_empty());
                         let extra = Some(extra).filter(|e| !e.trim().is_empty());
                         let (role, stack) = (role.trim().to_string(), side.parse()?);
-                        Ok(AgentSpec { role, stack, model, runner, prompt, extra })
+                        let files = if attach { files::check(&files)? } else { Vec::new() };
+                        Ok(AgentSpec { role, stack, model, runner, prompt, extra, files })
                     })
                     .collect::<Result<Vec<_>>>()?;
                 let request = StartRequest { task: *id, agents, ..Default::default() };
@@ -3065,12 +3089,12 @@ pub fn row_changed(changed: &BTreeSet<String>, r: &Setting) -> bool {
 
 const RUNNER_FIELDS: &[&str] = &["bin", "start", "resume", "reopen", "print", "models", "install_hint"];
 
-/// Fields before the agent rows in the start dialog.
-const START_HEAD: usize = 0;
-/// Fields per agent row: role, side, runner, model, prompt, extra.
-const START_ROW: usize = 6;
-/// One agent row of the start dialog: role, side, runner, model, prompt, extra.
-type StartRow = (String, String, String, String, String, String);
+/// Fields before the agent rows in the start dialog: the attach switch.
+const START_HEAD: usize = 1;
+/// Fields per agent row: role, side, runner, model, prompt, extra, files.
+const START_ROW: usize = 7;
+/// One agent row of the start dialog: role, side, runner, model, prompt, extra, files.
+type StartRow = (String, String, String, String, String, String, String);
 
 const EXTRA_HINT: &str =
     "Optional. Added after this agent's prompt, or typed into it when it is still running. ctrl-e opens your editor";

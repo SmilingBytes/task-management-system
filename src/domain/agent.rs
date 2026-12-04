@@ -171,6 +171,8 @@ pub struct AgentSpec {
     pub prompt: Option<String>,
     /// Text typed for this agent alone, added after its prompt.
     pub extra: Option<String>,
+    /// Absolute paths of files listed in this agent's first prompt.
+    pub files: Vec<String>,
 }
 
 impl AgentSpec {
@@ -194,7 +196,15 @@ impl AgentSpec {
         })?;
         check_role(role)?;
         let model = parts.next().map(str::trim).filter(|m| !m.is_empty()).map(str::to_string);
-        Ok(AgentSpec { role: role.to_string(), stack: stack.parse()?, model, runner, prompt, extra: None })
+        Ok(AgentSpec {
+            role: role.to_string(),
+            stack: stack.parse()?,
+            model,
+            runner,
+            prompt,
+            extra: None,
+            files: Vec::new(),
+        })
     }
 }
 

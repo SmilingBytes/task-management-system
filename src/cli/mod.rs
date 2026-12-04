@@ -160,8 +160,9 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
         Command::Tui => return Ok(Outcome::Tui),
         Command::Project(cmd) => project(cmd, app, &ctx, &me, &mut p)?,
         Command::Task(cmd) => task(cmd, app, &ctx, &me, &mut p)?,
-        Command::Run(RunArgs { task, agents: specs, runner, prompt, reuse, new_branch }) => {
+        Command::Run(RunArgs { task, agents: specs, runner, prompt, reuse, new_branch, files }) => {
             let id = parse_id(&task)?;
+            let files = crate::services::files::check(&files.join("\n"))?;
             let t = app.store.task(id)?;
             let specs: Vec<AgentSpec> = if specs.is_empty() {
                 // Default: one agent per side of the task, with the default role.
@@ -175,11 +176,13 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
                         runner: None,
                         prompt: None,
                         extra: None,
+                        files: Vec::new(),
                     })
                     .collect()
             } else {
                 specs.iter().map(|s| AgentSpec::parse(s)).collect::<Result<_>>()?
             };
+            let specs: Vec<AgentSpec> = specs.into_iter().map(|s| AgentSpec { files: files.clone(), ..s }).collect();
             let mut reuse = (reuse || new_branch).then_some(reuse);
             if reuse.is_none() && !p.json && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                 let stacks: Vec<_> = specs.iter().map(|s| s.stack).collect();

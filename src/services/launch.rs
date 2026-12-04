@@ -162,7 +162,9 @@ impl<'a> Launcher<'a> {
         session: &Session,
         start_prompt: Option<&str>,
         extra: &str,
+        files: &[String],
     ) -> Result<Launched> {
+        let files = crate::services::files::section(files);
         let resume = start_prompt.is_none();
         let brief_file = self.write_brief(task, &session.name)?;
         let key = task.key();
@@ -183,6 +185,8 @@ impl<'a> Launcher<'a> {
         if !extra.trim().is_empty() {
             prompt.push_str(&format!("\n\n{}", fill_text(extra, &known)?));
         }
+        prompt.push_str(&files);
+        let prompt = prompt.trim_start().to_string();
         let vars = BTreeMap::from([
             ("model", session.model.clone().unwrap_or_default()),
             ("conversation", session.conversation.clone().unwrap_or_default()),
@@ -358,7 +362,7 @@ impl<'a> Launcher<'a> {
         for (i, (((session, prompt), spec), runner)) in
             sessions.iter().zip(prompts).zip(&req.agents).zip(runners).enumerate()
         {
-            match self.spawn(runner, &task, session, Some(prompt), spec.extra.as_deref().unwrap_or("")) {
+            match self.spawn(runner, &task, session, Some(prompt), spec.extra.as_deref().unwrap_or(""), &spec.files) {
                 Ok(l) => started.push(l),
                 Err(e) => {
                     for s in &sessions[i..] {
@@ -521,7 +525,7 @@ impl<'a> Launcher<'a> {
         let session = agents::register_launch(ctx, actor, task.id, claim, info)?;
         // A fresh conversation is a new agent: it gets the default starting prompt.
         let start = if keep { None } else { Some(self.cfg.prompt(&self.cfg.agent.default_prompt)?) };
-        self.spawn(runner, task, &session, start, extra).inspect_err(|_| {
+        self.spawn(runner, task, &session, start, extra, &[]).inspect_err(|_| {
             let _ = agents::stop(ctx, "system", &session.name, "failed to resume");
         })
     }
@@ -1212,6 +1216,25 @@ pub(crate) mod tests {
         assert!(
             !lines[0].contains("UI first") && lines[1].contains(&format!("Show @{be} the UI first.")),
             "{lines:#?}"
+        );
+    }
+
+    #[test]
+    fn attached_files_reach_the_first_prompt_even_an_empty_one() {
+        let mut f = fixture(&["tmux", "claude"]);
+        f.cfg.prompts.insert("blank".into(), String::new());
+        let t = f.task(Stack::FullStack);
+        let mut agents = vec![AgentSpec::parse("dev:be").unwrap(), AgentSpec::parse("dev:fe#blank").unwrap()];
+        agents[0].files = vec!["/docs/spec.pdf".into()];
+        agents[1].files = vec!["/docs/a.png".into(), "/docs/b.md".into()];
+        f.with(|l| l.start(ME, StartRequest { task: t.id, agents, ..Default::default() })).unwrap();
+        let lines: Vec<String> = f.shell.lines().into_iter().filter(|l| l.contains("new-session")).collect();
+        assert!(lines[0].contains("## Attached files") && lines[0].contains("- /docs/spec.pdf"), "{}", lines[0]);
+        assert!(!lines[0].contains("a.png"), "each agent gets only its own files");
+        assert!(
+            lines[1].contains(r"-fe '\''## Attached files") && lines[1].contains("- /docs/a.png\n- /docs/b.md"),
+            "{}",
+            lines[1]
         );
     }
 

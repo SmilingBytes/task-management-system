@@ -97,7 +97,7 @@ Agents are given as `role:stack[:model][@runner][#prompt]`, for example
 
 | Command | What it does |
 |---|---|
-| `tms run <task> -a <agent>...` | Start agents inside tmux. `--runner` and `--prompt` apply to agents that name none. If the task branch already exists, it asks whether to use it (default yes); `--reuse` or `--new-branch` answers up front, and without a terminal one of them is required. |
+| `tms run <task> -a <agent>...` | Start agents inside tmux. `--runner` and `--prompt` apply to agents that name none. If the task branch already exists, it asks whether to use it (default yes); `--reuse` or `--new-branch` answers up front, and without a terminal one of them is required. `--file <path>` (repeatable) lists the file in every started agent's first prompt; `.exe` and `.deb` are refused. |
 | `tms resume <task> [session]... [-p <text>]` | Resume stopped or stale agents (default: every resumable or running one). The text is added to a restarted agent's prompt or typed into a running one, which is then attached to. |
 | `tms attach [session]...` | Attach to a running agent; two or more open side by side. `--task <task>` attaches every running agent of the task. |
 | `tms reopen <session>` | Open any past agent in its own conversation to prompt it. `--watch` prints the conversation read-only instead. |

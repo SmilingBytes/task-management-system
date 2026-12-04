@@ -385,6 +385,9 @@ pub struct RunArgs {
     /// If the task branch already exists, leave it and start on a new `<branch>-<n>`
     #[arg(long)]
     pub new_branch: bool,
+    /// File every started agent gets in its first prompt, repeatable; .exe and .deb are refused
+    #[arg(long = "file", value_name = "PATH")]
+    pub files: Vec<String>,
 }
 
 #[derive(Debug, Args)]

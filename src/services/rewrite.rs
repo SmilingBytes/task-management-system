@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::ports::Shell;
+use crate::services::files::section;
 use crate::services::template::{fill_text, render};
 
 /// The section headings the agent answers with, in order. All are required.
@@ -26,8 +27,8 @@ pub struct Rewritten {
     pub criteria: Vec<String>,
 }
 
-/// Asks the rewrite agent to structure `request` and checks its answer.
-pub fn rewrite(cfg: &Config, shell: &dyn Shell, request: &str) -> Result<Rewritten> {
+/// Asks the rewrite agent to structure `request`, reading the attached `files`, and checks its answer.
+pub fn rewrite(cfg: &Config, shell: &dyn Shell, request: &str, files: &[String]) -> Result<Rewritten> {
     let request = request.trim();
     if request.is_empty() {
         return Err(Error::Invalid("Write what the task is about first".to_string()));
@@ -43,7 +44,7 @@ pub fn rewrite(cfg: &Config, shell: &dyn Shell, request: &str) -> Result<Rewritt
     if !shell.has(&runner.bin) {
         return Err(Error::MissingTool(format!("{} is not installed. {}", runner.bin, runner.install_hint)));
     }
-    let prompt = fill_text(&rw.prompt, &BTreeMap::from([("request", request.to_string())]))?;
+    let prompt = fill_text(&rw.prompt, &BTreeMap::from([("request", request.to_string())]))? + &section(files);
     let line = render(print, &BTreeMap::from([("model", rw.model.clone()), ("prompt", prompt)]))?;
     let out = shell.run(&line, None, &BTreeMap::new())?;
     if !out.ok() {
@@ -224,35 +225,40 @@ mod tests {
     fn the_configured_runner_model_and_prompt_are_used() {
         let cfg = Config::from_user_toml("[rewrite]\nmodel = \"haiku\"\nprompt = \"Structure: {request}\"").unwrap();
         let a = agent(0, ANSWER);
-        assert_eq!(rewrite(&cfg, &a, "  coupons at checkout ").unwrap().goal, "Customers apply coupons.");
+        assert_eq!(rewrite(&cfg, &a, "  coupons at checkout ", &[]).unwrap().goal, "Customers apply coupons.");
         assert_eq!(a.ran.borrow()[0], "claude -p --model haiku 'Structure: coupons at checkout'");
 
         let cfg = Config::from_user_toml("[rewrite]\nmodel = \"\"").unwrap();
-        rewrite(&cfg, &a, "x").unwrap();
+        rewrite(&cfg, &a, "x", &[]).unwrap();
         assert!(a.ran.borrow()[1].starts_with("claude -p 'Turn the request"), "an empty model is left out");
+        rewrite(&cfg, &a, "x", &["/docs/spec.pdf".into()]).unwrap();
+        assert!(a.ran.borrow()[2].contains("## Attached files") && a.ran.borrow()[2].contains("- /docs/spec.pdf"));
     }
 
     #[test]
     fn failures_say_why_and_run_nothing_when_they_can() {
         let cfg = Config::defaults();
         let a = agent(1, "");
-        assert!(rewrite(&cfg, &a, " \n").unwrap_err().to_string().contains("Write what the task is about"));
+        assert!(rewrite(&cfg, &a, " \n", &[]).unwrap_err().to_string().contains("Write what the task is about"));
         assert!(a.ran.borrow().is_empty());
         let mut out = a.out.clone();
         out.stderr = "rate limited\n".into();
         let a = Agent { out, ran: RefCell::default() };
-        assert_eq!(rewrite(&cfg, &a, "x").unwrap_err().to_string(), "The claude agent failed (exit 1): rate limited");
-        assert!(rewrite(&cfg, &agent(0, "sure!"), "x").unwrap_err().to_string().contains("no Title, Goal"));
+        assert_eq!(
+            rewrite(&cfg, &a, "x", &[]).unwrap_err().to_string(),
+            "The claude agent failed (exit 1): rate limited"
+        );
+        assert!(rewrite(&cfg, &agent(0, "sure!"), "x", &[]).unwrap_err().to_string().contains("no Title, Goal"));
 
         let mut cfg = Config::defaults();
         cfg.runners.get_mut("claude").unwrap().print = None;
-        assert!(rewrite(&cfg, &agent(0, ANSWER), "x")
+        assert!(rewrite(&cfg, &agent(0, ANSWER), "x", &[])
             .unwrap_err()
             .to_string()
             .contains("runners.claude.print is not set"));
         let mut cfg = Config::defaults();
         cfg.runners.get_mut("claude").unwrap().bin = "nope".into();
-        let e = rewrite(&cfg, &agent(0, ANSWER), "x").unwrap_err();
+        let e = rewrite(&cfg, &agent(0, ANSWER), "x", &[]).unwrap_err();
         assert!(matches!(e, Error::MissingTool(_)), "{e}");
     }
 }

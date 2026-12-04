@@ -238,6 +238,13 @@ fn toast(ui: &Ui) -> String {
     ui.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default()
 }
 
+fn ui_focus_key(ui: &Ui) -> String {
+    match &ui.dialog {
+        Some(Dialog::Form { form, .. }) => form.focused().map(|f| f.key.clone()).unwrap_or_default(),
+        other => panic!("expected a form, got {other:?}"),
+    }
+}
+
 fn form_error(ui: &Ui) -> String {
     match &ui.dialog {
         Some(Dialog::Form { form, .. }) => form.error.clone().unwrap_or_default(),
@@ -834,6 +841,31 @@ fn start_dialog_asks_before_using_an_existing_branch() {
 }
 
 #[test]
+fn start_dialog_attaches_files_per_agent_when_switched_on() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    press(&mut ui, "l s shift-tab l");
+    let s = screen(&ui);
+    assert!(s.contains("FILES") && ui_focus_key(&ui) == "attach", "{s}");
+    let dir = tempfile::tempdir().unwrap();
+    let spec = dir.path().join("spec.pdf");
+    std::fs::write(&spec, "x").unwrap();
+    // The first agent's row: role, side, runner, model, prompt, extra, files.
+    press(&mut ui, "tab tab tab tab tab tab tab");
+    assert_eq!(ui_focus_key(&ui), "files.0");
+    type_text(&mut ui, "/tmp/pkg.deb");
+    press(&mut ui, "enter");
+    assert!(form_error(&ui).contains("cannot be attached"), "{}", form_error(&ui));
+    press(&mut ui, "ctrl-u");
+    type_text(&mut ui, &spec.display().to_string());
+    press(&mut ui, "enter");
+    let starts: Vec<String> = fx.shell.lines().into_iter().filter(|l| l.contains("tmux new-session")).collect();
+    assert_eq!(starts.len(), 2, "{}", toast(&ui));
+    assert!(starts[0].contains("## Attached files") && starts[0].contains("spec.pdf"), "{}", starts[0]);
+    assert!(!starts[1].contains("Attached files"), "the other agent got no files");
+}
+
+#[test]
 fn start_dialog_launches_agents_in_tmux() {
     let fx = Fx::seeded();
     let mut ui = fx.ui();
@@ -845,18 +877,23 @@ fn start_dialog_launches_agents_in_tmux() {
         assert!(s.contains(part), "start dialog lacks {part:?}:\n{s}");
     }
     // Add a third agent, give it a role and a model, then remove the second.
+    // Attaching files is off at first: no files column, and the file fields are hidden.
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. })
+        if form.get("attach") == "off" && form.focus == 1
+            && form.fields.iter().filter(|f| f.key.starts_with("files.")).all(|f| f.hidden)));
+    assert!(!s.contains("FILES"), "{s}");
     press(&mut ui, "ctrl-a");
-    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 18 && form.focus == 12));
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 22 && form.focus == 15));
     press(&mut ui, "ctrl-u");
     type_text(&mut ui, "qa");
     // The model is picked from the runner's configured models.
     press(&mut ui, "tab tab tab l l");
     press(&mut ui, "shift-tab shift-tab shift-tab shift-tab ctrl-x");
     assert!(
-        matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 12 && form.get("role.1") == "qa" && form.get("model.1") == "opus")
+        matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 15 && form.get("role.1") == "qa" && form.get("model.1") == "opus")
     );
     press(&mut ui, "ctrl-x ctrl-x");
-    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 6), "the last agent stays");
+    assert!(matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.len() == 8), "the last agent stays");
     // Each agent can get its own extra prompt.
     press(&mut ui, "ctrl-a tab tab tab tab tab");
     type_text(&mut ui, "Focus on the API");
@@ -2558,6 +2595,17 @@ fn rewrite_mode_has_the_agent_write_the_sections_and_creates_the_task() {
     assert!(screen(&ui).contains("it must be private"));
     assert!(tasks::detail(&fx.app.ctx(), 4).is_err());
 
+    // Attached files are checked, then handed to the agent; .exe and .deb are refused.
+    let dir = tempfile::tempdir().unwrap();
+    let spec = dir.path().join("spec.pdf");
+    std::fs::write(&spec, "x").unwrap();
+    press(&mut ui, "tab");
+    assert_eq!(ui_focus_key(&ui), "files");
+    type_text(&mut ui, "/tmp/setup.exe");
+    ui.rewrite_task();
+    assert!(form_error(&ui).contains(".exe and .deb files cannot be attached"), "{}", form_error(&ui));
+    press(&mut ui, "ctrl-u");
+    type_text(&mut ui, &spec.display().to_string());
     fx.shell.answer(0, ANSWER, "");
     ui.rewrite_task();
     assert_eq!(toast(&ui), "Created T-4");
@@ -2565,6 +2613,7 @@ fn rewrite_mode_has_the_agent_write_the_sections_and_creates_the_task() {
     let ran = fx.shell.lines().into_iter().filter(|l| l.starts_with("claude -p --model sonnet")).collect::<Vec<_>>();
     assert_eq!(ran.len(), 3);
     assert!(ran[2].contains("customers keep a wishlist\nit must be private"), "{}", ran[2]);
+    assert!(ran[2].contains("## Attached files") && ran[2].contains("spec.pdf"), "{}", ran[2]);
     let d = tasks::detail(&fx.app.ctx(), 4).unwrap();
     assert_eq!((d.task.title.as_str(), d.task.goal.as_str()), ("Wishlist", "Customers keep a wishlist."));
     assert_eq!(d.task.branch, "feat/t-4-wishlist", "the short title makes a short branch");
@@ -2580,8 +2629,8 @@ fn rewrite_mode_has_the_agent_write_the_sections_and_creates_the_task() {
     assert!(tasks::detail(&fx.app.ctx(), 5).is_err());
 
     // When the task cannot be created, the title and sections the agent wrote are shown to fix.
-    // From the request: project, type, stack, priority, start in, model, link, branch.
-    press(&mut ui, "n tab tab tab tab tab tab tab tab");
+    // From the request: files, project, type, stack, priority, start in, model, link, branch.
+    press(&mut ui, "n tab tab tab tab tab tab tab tab tab");
     type_text(&mut ui, "a..b");
     // Past the hidden fields, round to the request.
     press(&mut ui, "tab tab");
