@@ -2627,9 +2627,8 @@ impl Painter<'_, '_> {
         f.render_widget(Clear, outer);
         f.render_widget(Block::new().style(Style::new().bg(t.panel).fg(t.text)), outer);
         let [body, keys] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(outer);
-        let rects = Layout::horizontal(vec![Constraint::Fill(1); panes.len()]).split(body);
-        for ((tr, on), rect) in panes.into_iter().zip(rects.iter()) {
-            self.transcript(f, *rect, tr, on);
+        for ((tr, on), rect) in panes.iter().zip(pane_grid(body, panes.len())) {
+            self.transcript(f, rect, tr, *on);
         }
         let k = |a: Action| ui.keymap.hint(a);
         // Line moves go without saying; the rest are what this view adds.
@@ -2799,6 +2798,17 @@ impl Painter<'_, '_> {
     }
 }
 
+/// Where `n` panes go: two to a row, rows stacked, so the third sits below
+/// the first and the fourth below the second. One pane takes the whole width.
+fn pane_grid(area: Rect, n: usize) -> Vec<Rect> {
+    let cols = n.min(2);
+    let rows = Layout::vertical(vec![Constraint::Fill(1); n.div_ceil(2).max(1)]).split(area);
+    rows.iter()
+        .flat_map(|r| Layout::horizontal(vec![Constraint::Fill(1); cols.max(1)]).split(*r).to_vec())
+        .take(n)
+        .collect()
+}
+
 /// Text broken at spaces into lines `width` cells wide; a longer word is cut.
 fn word_wrap(text: &str, width: usize) -> Vec<String> {
     let mut out = vec![String::new()];
@@ -2864,6 +2874,18 @@ mod wrap_tests {
         assert_eq!(wrap_text("ab\n", 4, 3), (vec!["ab".to_string(), String::new()], (1, 0)));
         assert_eq!(wrap_text("", 0, 0), (vec![String::new()], (0, 0)));
         assert_eq!(wrap_text("日本語", 4, 2).0, ["日本", "語"], "wide characters count double");
+    }
+
+    #[test]
+    fn panes_sit_two_to_a_row() {
+        use ratatui::layout::Rect;
+        let area = Rect::new(0, 0, 100, 40);
+        let at = |n| super::pane_grid(area, n).iter().map(|r| (r.x, r.y, r.width, r.height)).collect::<Vec<_>>();
+        assert_eq!(at(1), [(0, 0, 100, 40)]);
+        assert_eq!(at(2), [(0, 0, 50, 40), (50, 0, 50, 40)]);
+        assert_eq!(at(3), [(0, 0, 50, 20), (50, 0, 50, 20), (0, 20, 50, 20)], "the third below the first");
+        assert_eq!(at(4)[3], (50, 20, 50, 20), "the fourth below the second");
+        assert_eq!(at(5).len(), 5);
     }
 
     #[test]
