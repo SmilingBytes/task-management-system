@@ -148,6 +148,16 @@ impl<'a> Launcher<'a> {
         BTreeMap::from([("session", tmux_session(name))])
     }
 
+    /// The `tmux::START` line that runs `command` in `dir`. The command
+    /// changes into `dir` itself too: a tmux server whose own directory was
+    /// deleted (a removed work tree) starts panes there despite `-c`.
+    fn start_line(&self, name: &str, dir: &str, command: &str) -> Result<String> {
+        let mut vars = self.tmux_vars(name);
+        vars.insert("dir", dir.to_string());
+        vars.insert("command", format!("cd {} && exec {command}", shell_quote(dir)));
+        render(tmux::START, &vars)
+    }
+
     /// Runs a tmux command line for the session `name`.
     fn tmux(&self, template: &str, name: &str) -> Result<crate::ports::CmdOutput> {
         self.shell.run(&render(template, &self.tmux_vars(name))?, None, &BTreeMap::new())
@@ -261,10 +271,7 @@ impl<'a> Launcher<'a> {
         let command = format!("env {} {}", env_prefix.join(" "), render(template, &vars)?);
 
         let dir = session.workdir.clone().unwrap_or_else(|| ".".to_string());
-        let mut vars = self.tmux_vars(&session.name);
-        vars.insert("dir", dir);
-        vars.insert("command", command);
-        let line = render(tmux::START, &vars)?;
+        let line = self.start_line(&session.name, &dir, &command)?;
         let out = self.shell.run(&line, None, &BTreeMap::new())?;
         if !out.ok() {
             let why = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
@@ -834,13 +841,8 @@ impl<'a> Launcher<'a> {
         self.require_tmux()?;
         let name = format!("shell-{}-{stack}", task.key());
         if !self.alive(&name)? {
-            let mut vars = self.tmux_vars(&name);
-            vars.insert("dir", dir.to_string());
-            vars.insert(
-                "command",
-                std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "sh".into()),
-            );
-            let line = render(tmux::START, &vars)?;
+            let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "sh".into());
+            let line = self.start_line(&name, dir, &shell_quote(&shell))?;
             let out = self.shell.run(&line, None, &BTreeMap::new())?;
             if !out.ok() {
                 return Err(Error::Io(std::io::Error::other(format!(
@@ -920,10 +922,7 @@ impl<'a> Launcher<'a> {
             )));
         }
         let command = render(template, &BTreeMap::from([("conversation", conversation.clone())]))?;
-        let mut vars = self.tmux_vars(name);
-        vars.insert("dir", dir);
-        vars.insert("command", command);
-        let line = render(tmux::START, &vars)?;
+        let line = self.start_line(name, &dir, &command)?;
         let out = self.shell.run(&line, None, &BTreeMap::new())?;
         if !out.ok() {
             let why = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() };
@@ -1293,7 +1292,7 @@ pub(crate) mod tests {
         // The default starting prompt, with the task filled in.
         assert!(be_line.contains("working on task T-1 (Coupon codes) in project shop"), "{be_line}");
         for part in [
-            "TMS_AGENT=dev@feat/t-1-coupon-codes-be",
+            "&& exec env TMS_AGENT=dev@feat/t-1-coupon-codes-be",
             "TMS_TASK=T-1",
             "TMS_DB=",
             "TMS_CONFIG=",
