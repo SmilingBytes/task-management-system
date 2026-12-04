@@ -2,6 +2,7 @@
 //! configured agent (`[rewrite]` and the runner's `print` command).
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use crate::config::Config;
 use crate::error::{Error, Result};
@@ -44,14 +45,49 @@ pub fn rewrite(cfg: &Config, shell: &dyn Shell, request: &str, files: &[String])
     if !shell.has(&runner.bin) {
         return Err(Error::MissingTool(format!("{} is not installed. {}", runner.bin, runner.install_hint)));
     }
-    let prompt = fill_text(&rw.prompt, &BTreeMap::from([("request", request.to_string())]))? + &section(files);
+    // Agents like `claude -p` may only read inside their working folder, so the
+    // files are copied into a fresh one the agent runs in.
+    let work = if files.is_empty() { None } else { Some(Workdir::with(files)?) };
+    let copies = work.as_ref().map_or(&[][..], |w| &w.files[..]);
+    let prompt = fill_text(&rw.prompt, &BTreeMap::from([("request", request.to_string())]))? + &section(copies);
     let line = render(print, &BTreeMap::from([("model", rw.model.clone()), ("prompt", prompt)]))?;
-    let out = shell.run(&line, None, &BTreeMap::new())?;
+    let out = shell.run(&line, work.as_ref().map(|w| w.dir.as_path()), &BTreeMap::new())?;
     if !out.ok() {
         let why = [out.stderr.trim(), out.stdout.trim()].into_iter().find(|s| !s.is_empty()).unwrap_or("no output");
         return Err(Error::Invalid(format!("The {} agent failed (exit {}): {why}", rw.runner, out.code)));
     }
     parse(&out.stdout)
+}
+
+/// A temporary working folder holding copies of the attached files; removed when dropped.
+struct Workdir {
+    dir: PathBuf,
+    files: Vec<String>,
+}
+
+impl Workdir {
+    /// Copies each file to `<dir>/<n>/<name>`, so equal names cannot clash.
+    fn with(files: &[String]) -> Result<Workdir> {
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let dir = std::env::temp_dir().join(format!("tms-rewrite-{}-{stamp}", std::process::id()));
+        let mut work = Workdir { dir, files: Vec::new() };
+        for (n, file) in files.iter().enumerate() {
+            let src = Path::new(file);
+            let name = src.file_name().ok_or_else(|| Error::Invalid(format!("{file} is not a file")))?;
+            let to = work.dir.join(n.to_string());
+            std::fs::create_dir_all(&to)?;
+            let to = to.join(name);
+            std::fs::copy(src, &to).map_err(|e| Error::Invalid(format!("{file} could not be copied: {e}")))?;
+            work.files.push(to.display().to_string());
+        }
+        Ok(work)
+    }
+}
+
+impl Drop for Workdir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 /// Splits the agent's answer into its sections. Text before the first
@@ -202,23 +238,34 @@ mod tests {
         assert!(parse(&twice).unwrap_err().to_string().contains("twice"));
     }
 
+    #[derive(Default)]
     struct Agent {
         out: CmdOutput,
         ran: RefCell<Vec<String>>,
+        dirs: RefCell<Vec<Option<std::path::PathBuf>>>,
+        /// Contents of `<dir>/<n>/spec.pdf` while the agent ran.
+        seen: RefCell<Vec<String>>,
     }
 
     impl Shell for Agent {
         fn has(&self, bin: &str) -> bool {
             bin == "claude"
         }
-        fn run(&self, line: &str, _: Option<&Path>, _: &BTreeMap<String, String>) -> Result<CmdOutput> {
+        fn run(&self, line: &str, dir: Option<&Path>, _: &BTreeMap<String, String>) -> Result<CmdOutput> {
             self.ran.borrow_mut().push(line.to_string());
+            self.dirs.borrow_mut().push(dir.map(Path::to_path_buf));
+            for n in 0.. {
+                let Some(body) = dir.and_then(|d| std::fs::read_to_string(d.join(format!("{n}/spec.pdf"))).ok()) else {
+                    break;
+                };
+                self.seen.borrow_mut().push(body);
+            }
             Ok(self.out.clone())
         }
     }
 
     fn agent(code: i32, stdout: &str) -> Agent {
-        Agent { out: CmdOutput { code, stdout: stdout.into(), stderr: String::new() }, ran: RefCell::default() }
+        Agent { out: CmdOutput { code, stdout: stdout.into(), stderr: String::new() }, ..Default::default() }
     }
 
     #[test]
@@ -231,8 +278,40 @@ mod tests {
         let cfg = Config::from_user_toml("[rewrite]\nmodel = \"\"").unwrap();
         rewrite(&cfg, &a, "x", &[]).unwrap();
         assert!(a.ran.borrow()[1].starts_with("claude -p 'Turn the request"), "an empty model is left out");
-        rewrite(&cfg, &a, "x", &["/docs/spec.pdf".into()]).unwrap();
-        assert!(a.ran.borrow()[2].contains("## Attached files") && a.ran.borrow()[2].contains("- /docs/spec.pdf"));
+        let src = tempfile::tempdir().unwrap();
+        let (one, two) = (src.path().join("a/spec.pdf"), src.path().join("b/spec.pdf"));
+        for (f, body) in [(&one, "first"), (&two, "second")] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, body).unwrap();
+        }
+        let files = [one.display().to_string(), two.display().to_string()];
+        rewrite(&cfg, &a, "x", &files).unwrap();
+        // The agent runs in a folder holding copies, which it lists in the prompt; the folder is gone after.
+        let dir = a.dirs.borrow()[2].clone().expect("runs in the copies' folder");
+        let line = &a.ran.borrow()[2];
+        let (c1, c2) = (dir.join("0/spec.pdf"), dir.join("1/spec.pdf"));
+        assert!(line.contains("## Attached files"), "{line}");
+        assert!(line.contains(&format!("- {}\n- {}", c1.display(), c2.display())), "{line}");
+        assert_eq!(a.seen.borrow().as_slice(), ["first", "second"], "the copies hold the files while the agent runs");
+        assert!(!dir.exists(), "the copies are removed afterwards");
+        assert_eq!(a.dirs.borrow()[1], None, "without files the agent runs where tms does");
+    }
+
+    /// Runs the real `claude` without user settings, so only default permissions apply.
+    /// `cargo test real_claude_reads_attached_files -- --ignored`
+    #[test]
+    #[ignore = "calls the real claude CLI"]
+    fn real_claude_reads_attached_files() {
+        let cfg = Config::from_user_toml(
+            "[runners.claude]\nprint = \"claude -p --setting-sources '' [--model {model}] {prompt} < /dev/null\"",
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let note = dir.path().join("note.txt");
+        std::fs::write(&note, "Feature request: add a coupon field. Its code name is PELICAN-7741.").unwrap();
+        let request = "Build the feature described in the attached note. Put its code name in the title and the goal.";
+        let r = rewrite(&cfg, &crate::infra::shell::SystemShell, request, &[note.display().to_string()]).unwrap();
+        assert!(format!("{} {}", r.title, r.goal).contains("PELICAN"), "{r:?}");
     }
 
     #[test]
@@ -243,7 +322,7 @@ mod tests {
         assert!(a.ran.borrow().is_empty());
         let mut out = a.out.clone();
         out.stderr = "rate limited\n".into();
-        let a = Agent { out, ran: RefCell::default() };
+        let a = Agent { out, ..Default::default() };
         assert_eq!(
             rewrite(&cfg, &a, "x", &[]).unwrap_err().to_string(),
             "The claude agent failed (exit 1): rate limited"

@@ -2224,8 +2224,9 @@ fn shots() {
     // The header names the project instead of "all projects".
     ui.project = Some(fx.app.store.find_project("plexor").unwrap().id);
     ui.reload();
-    let dump = |ui: &Ui, name: &str| {
-        let (w, h) = (140u16, 30u16);
+    // Forms only get their blank lines between fields when the terminal is tall enough.
+    let dump_tall = |ui: &Ui, name: &str, h: u16| {
+        let w = 140u16;
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
         terminal.draw(|f| draw(f, ui)).unwrap();
         let buf = terminal.backend().buffer().clone();
@@ -2248,6 +2249,7 @@ fn shots() {
         let out = serde_json::json!({"w": w, "h": h, "cells": cells});
         std::fs::write(format!("{dir}/{name}.json"), out.to_string()).unwrap();
     };
+    let dump = |ui: &Ui, name: &str| dump_tall(ui, name, 30);
     dump(&ui, "board");
     press(&mut ui, "l l");
     press(&mut ui, "enter");
@@ -2273,7 +2275,10 @@ fn shots() {
     ui.editor_done(
         "Customers save products to a wishlist from the product page.\nThey find the list again on their account page.\nLists are private; guests get none for now.",
     );
-    dump(&ui, "rewrite");
+    press(&mut ui, "tab");
+    ui.editor_done("~/designs/wishlist-mockup.png\n~/docs/wishlist-spec.pdf");
+    press(&mut ui, "shift-tab");
+    dump_tall(&ui, "rewrite", 46);
 }
 
 #[test]
