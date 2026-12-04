@@ -1176,6 +1176,94 @@ impl<'a> Ui<'a> {
         }
     }
 
+    /// The leader menu section of an action where the user is now, with its
+    /// rank: this view's own commands first, then finding, then the global ones.
+    pub fn menu_group(&self, action: Action) -> (u8, &'static str) {
+        use Action::*;
+        let view = if self.detail.is_none() { Some(self.view) } else { None };
+        match action {
+            ViewBoard | ViewList | ViewReview | ViewAgents | ViewProjects | ViewConfig | ToggleView | PickProject => {
+                (4, "Go to")
+            }
+            Palette | Help | UsageRange | CycleTheme | Refresh | Quit => (5, "General"),
+            Search | Filter | Sort => (3, "Find"),
+            _ => match action.group() {
+                "Task" if view == Some(View::Projects) => (0, "Project"),
+                "Task" if view == Some(View::Config) => (0, "Settings"),
+                "Task" | "Agents" if view == Some(View::Agents) => (1, "Agent"),
+                "Agents" => (1, "Agents"),
+                "Review" => (2, "Review"),
+                _ => (0, "Task"),
+            },
+        }
+    }
+
+    /// An action's short name in the leader menu: `copy-branch` reads
+    /// "Copy branch", `view-board` "Board"; a few read as what they do here.
+    pub fn menu_label(&self, action: Action) -> String {
+        let here = match action {
+            Action::ToggleCriterion if self.in_agents() => "Mark",
+            Action::ToggleCriterion => "Tick criterion",
+            Action::Archive if self.detail.is_none() && self.view == View::Config => "Remove",
+            Action::New if self.detail.is_some() => "Note",
+            _ => "",
+        };
+        if !here.is_empty() {
+            return here.to_string();
+        }
+        let words = action.name().strip_prefix("view-").unwrap_or(action.name()).replace('-', " ");
+        let mut chars = words.chars();
+        chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+    }
+
+    /// What an action does where the user is now, for the leader menu.
+    pub fn describe(&self, action: Action) -> String {
+        use Action::*;
+        let view = if self.detail.is_none() { Some(self.view) } else { None };
+        let (runner, price) = if view == Some(View::Config) {
+            (self.config_runner().is_some(), self.config_price().is_some())
+        } else {
+            (false, false)
+        };
+        let text = match (action, view) {
+            (New, None) => "Add a note to the task",
+            (New, Some(View::Projects)) => "New project",
+            (New, Some(View::Config)) if runner => "New agent runner",
+            (New, Some(View::Config)) if price => "Prices for another model",
+            (New, Some(View::Config)) => "New starting prompt template",
+            (New, _) => "New task",
+            (Edit, Some(View::Projects)) => "Edit the selected project",
+            (Edit, Some(View::Config)) if runner => "Edit the selected runner",
+            (Edit, Some(View::Config)) if price => "Edit the selected model's prices",
+            (Edit, Some(View::Config)) => "Change the selected setting",
+            (Edit, _) => "Edit the task",
+            (Archive, Some(View::Projects)) => "Archive the selected project and hide its tasks",
+            (Archive, Some(View::Config)) if runner => "Remove the selected runner",
+            (Archive, Some(View::Config)) => "Remove the selected model's prices",
+            (ToggleCriterion, Some(View::Agents)) => "Mark or unmark the agent",
+            (ToggleCriterion, _) => "Tick or untick the selected criterion",
+            (Search, Some(View::Agents)) => "Search agents by session, task, role or model",
+            (Search, Some(View::Config)) => "Search settings",
+            (Search, _) => "Search tasks by title, branch or id",
+            (Filter, Some(View::Agents)) => "Show agents by status or task",
+            (Filter, Some(View::Config)) => "Show one category, or only changed settings",
+            (Filter, _) => "Filter tasks by stack; show archived ones",
+            (Sort, Some(View::Agents)) => "Sort and group agents",
+            (Sort, _) => "Change the order of tasks",
+            (Resume, Some(View::Agents)) => "Resume the selected agent, or continue its conversation",
+            (Attach, Some(View::Agents)) => "Attach to the agent's terminal (marked agents side by side)",
+            (StopAgent, Some(View::Agents)) => "Stop the selected agent",
+            (WatchAgent, Some(View::Agents)) => "Watch the agent's conversation read-only",
+            (Resume, _) => "Resume the task's agents, or continue their conversations",
+            (Attach, _) => "Attach to an agent's terminal",
+            (StopAgent, _) => "Stop one of the task's agents, or all of them",
+            (WatchAgent, _) => "Watch an agent's conversation read-only",
+            (Help, _) => "Every key, in a window",
+            _ => action.description(),
+        };
+        text.to_string()
+    }
+
     pub fn act(&mut self, action: Action) -> Option<Effect> {
         use Action::*;
         match action {
@@ -1657,10 +1745,12 @@ impl<'a> Ui<'a> {
             }
             Leader => {
                 // Move keys are left out: they move through the menu itself.
-                let items = Action::ALL
-                    .iter()
-                    .filter(|a| a.group() != "Move" && self.available(**a))
-                    .map(|a| PickItem::new(self.keymap.keys_for(*a).join(", "), a.description(), a.name()))
+                let mut actions: Vec<Action> =
+                    Action::ALL.iter().copied().filter(|a| a.group() != "Move" && self.available(*a)).collect();
+                actions.sort_by_key(|a| self.menu_group(*a).0);
+                let items = actions
+                    .into_iter()
+                    .map(|a| PickItem::new(self.keymap.keys_for(a).join(", "), self.describe(a), a.name()))
                     .collect();
                 let here = match &self.detail {
                     Some(d) => format!("{} · {}", format_id(d.task), d.tab.label()),
@@ -2469,6 +2559,21 @@ impl<'a> Ui<'a> {
                     _ => match self.nav(key) {
                         Some(Action::Back) => return None,
                         Some(Action::Leader) if leader => return None,
+                        // h and l jump to the first command of the next or previous group.
+                        Some(a @ (Action::Left | Action::Right)) if leader && count > 0 => {
+                            let group =
+                                |i: usize| Action::from_name(&p.items[i].value).map_or("", |a| self.menu_group(a).1);
+                            let start =
+                                |at: usize| (0..=at).rev().take_while(|&i| group(i) == group(at)).last().unwrap_or(at);
+                            let here = start(p.selected);
+                            p.selected = if a == Action::Right {
+                                (here..count).find(|&i| group(i) != group(here)).unwrap_or(here)
+                            } else if here > 0 {
+                                start(here - 1)
+                            } else {
+                                0
+                            };
+                        }
                         Some(a) if leader && p.items.iter().any(|i| i.value == a.name()) => return self.act(a),
                         Some(a) => {
                             if let Some(by) = self.scroll_amount(a) {

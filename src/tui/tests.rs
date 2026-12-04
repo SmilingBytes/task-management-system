@@ -1427,8 +1427,34 @@ fn leader_menu_lists_actions_and_runs_them() {
     assert!(s.lines().any(|l| l.contains("y b") && l.contains("Copy branch") && l.contains("Copy the branch name")));
     assert!(s.contains("Go to the list view") && !s.contains("quit view"), "{s}");
 
-    // j/k and arrows move, enter runs: the third item is the review queue.
-    press(&mut ui, "j k j down enter");
+    // This view's own commands come first, the global ones last.
+    let order: Vec<&str> = ["TASK", "AGENTS", "REVIEW", "FIND", "GO TO", "GENERAL"]
+        .iter()
+        .map(|h| s.find(&format!(" {h} ─")).map(|_| *h).unwrap_or("missing"))
+        .collect();
+    assert!(!order.contains(&"missing"), "{order:?}");
+    let at = |h: &str| s.find(&format!(" {h} ─")).unwrap();
+    assert!(at("TASK") < at("AGENTS") && at("REVIEW") < at("FIND") && at("FIND") < at("GO TO"));
+    assert!(at("GO TO") < at("GENERAL"));
+    let selected = |ui: &Ui| match &ui.dialog {
+        Some(Dialog::Picker(p)) => p.items[p.selected].value.clone(),
+        _ => panic!("no menu"),
+    };
+    assert_eq!(selected(&ui), "new");
+    // l and h jump a group, j/k and the arrows move one row.
+    press(&mut ui, "l");
+    assert_eq!(selected(&ui), "start-agents");
+    press(&mut ui, "j h");
+    assert_eq!(selected(&ui), "new", "h from inside a group goes to the previous group's start");
+    press(&mut ui, "h");
+    assert_eq!(selected(&ui), "new", "stays put at the first group");
+    press(&mut ui, "l l l l");
+    assert_eq!(selected(&ui), "view-board");
+    press(&mut ui, "l l");
+    assert_eq!(selected(&ui), "palette", "stays at the last group");
+    press(&mut ui, "h left");
+    assert_eq!(selected(&ui), "search");
+    press(&mut ui, "l j k j down enter");
     assert_eq!(ui.view, View::Review);
     assert!(ui.dialog.is_none());
     // A listed key runs its action, sequences included.
@@ -1468,8 +1494,14 @@ fn leader_menu_lists_actions_and_runs_them() {
     let projects = listed(&ui);
     assert!(projects.iter().any(|a| a == "edit") && projects.iter().any(|a| a == "archive"));
     assert!(!projects.iter().any(|a| a == "copy-branch" || a == "search" || a == "sort"), "{projects:?}");
-    assert!(screen(&ui).contains("Leader · Projects"));
+    let s = screen(&ui);
+    assert!(s.contains("Leader · Projects") && s.contains(" PROJECT ─"), "{s}");
+    // Descriptions say what the key does here: the project, not a task.
+    assert!(s.contains("Archive the selected project") && s.contains("Edit the selected project"), "{s}");
+    assert!(!s.contains("Archive the task") && !s.contains(" TASK ─"), "{s}");
     press(&mut ui, "esc 4 ,");
+    let s = screen(&ui);
+    assert!(s.contains("Mark or unmark the agent") && s.contains("Search agents"), "{s}");
     let agents = listed(&ui);
     assert!(agents.iter().any(|a| a == "search") && !agents.iter().any(|a| a == "attach" || a == "new"), "{agents:?}");
     press(&mut ui, "esc 1 enter ,");

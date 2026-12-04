@@ -2461,7 +2461,7 @@ impl Painter<'_, '_> {
         let mut lines = Vec::new();
         let mut group = "";
         for (i, item) in items.iter().enumerate() {
-            let g = Action::from_name(&item.value).map_or("", |a| a.group());
+            let g = Action::from_name(&item.value).map_or("", |a| self.ui.menu_group(a).1);
             if g != group {
                 if !group.is_empty() {
                     lines.push(Row::Gap);
@@ -2472,7 +2472,11 @@ impl Painter<'_, '_> {
             lines.push(Row::Item(i));
         }
         let key_w = items.iter().map(|i| i.label.width()).max().unwrap_or(1).max(3);
-        let name_w = items.iter().map(|i| label_of(&i.value).width()).max().unwrap_or(0);
+        let name_w = items
+            .iter()
+            .map(|i| Action::from_name(&i.value).map_or(String::new(), |a| self.ui.menu_label(a)).width())
+            .max()
+            .unwrap_or(0);
         let width = 84.min(area.width.saturating_sub(4));
         let rows = (lines.len() as u16).min(area.height.saturating_sub(8)).max(1);
         // One blank row above and below the list, then the keys line.
@@ -2499,7 +2503,7 @@ impl Painter<'_, '_> {
                     } else {
                         Style::new().bg(t.selection).fg(t.accent).add_modifier(Modifier::BOLD)
                     };
-                    let name = label_of(&item.value);
+                    let name = Action::from_name(&item.value).map_or(String::new(), |a| self.ui.menu_label(a));
                     let help = if item.value.starts_with("view-") && item.detail == name {
                         format!("Go to the {} view", name.to_lowercase())
                     } else {
@@ -2507,7 +2511,9 @@ impl Painter<'_, '_> {
                     };
                     let used = 2 + key_w + 2 + 2 + name_w + 2;
                     let mut spans = vec![Span::styled(if selected { "▌ " } else { "  " }, Style::new().fg(t.accent))];
-                    spans.extend(self.pill(format!(" {:>key_w$} ", item.label), cap));
+                    // The cap hugs its key; the column is padded outside it so caps line up on the right.
+                    spans.push(Span::raw(" ".repeat(key_w - item.label.width())));
+                    spans.extend(self.pill(format!(" {} ", item.label), cap));
                     let name_style = if selected {
                         Style::new().fg(t.text).add_modifier(Modifier::BOLD)
                     } else {
@@ -2529,7 +2535,7 @@ impl Painter<'_, '_> {
             let rect = Rect { y: inner.y + 1, height: 1, ..inner };
             f.render_widget(Span::styled("  nothing to do here", Style::new().fg(t.faint)), rect);
         }
-        self.keys_line(f, inner, "j/k move · enter run · esc close");
+        self.keys_line(f, inner, "h/l group · j/k move · enter run · esc close");
     }
 
     fn confirm(&self, f: &mut Frame, area: Rect, c: &Confirm) {
@@ -2600,14 +2606,6 @@ fn bar(frac: f64, width: usize) -> String {
         s.push(['▏', '▎', '▍', '▌', '▋', '▊', '▉'][eighths % 8 - 1]);
     }
     format!("{s:<width$}")
-}
-
-/// An action's name as a menu label: `copy-branch` reads "Copy branch",
-/// `view-board` reads "Board".
-fn label_of(name: &str) -> String {
-    let words = name.strip_prefix("view-").unwrap_or(name).replace('-', " ");
-    let mut chars = words.chars();
-    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 #[cfg(test)]

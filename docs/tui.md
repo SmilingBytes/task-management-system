@@ -53,9 +53,12 @@ Run `tms` to open the board.
 | `U` | Time range of the footer's token and cost total |
 
 Press `,` (the leader key) in any view for a menu of the commands that work
-there, grouped, each with its key and a short description: press a listed key, or move with `j`/`k` or the
-arrows and press `enter`. `esc`, `q` or `,` again closes it. Rebind it with
-`leader = ["\\"]` under [`[keys]`](configuration.md#keys).
+there, each with its key and a description of what it does in that view. The
+view's own commands come first; search, filter and sort next; going to
+another view and the general keys last. Press a listed key, or move with
+`j`/`k` or the arrows and press `enter`; `h`/`l` jump to the previous or next
+group. `esc`, `q` or `,` again closes it. Rebind it with `leader = ["\\"]`
+under [`[keys]`](configuration.md#keys).
 
 The footer's right end shows tokens used and their estimated cost. Press `U`
 (or click the total) to pick the time range it covers: all time, last hour,
