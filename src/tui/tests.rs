@@ -2400,3 +2400,24 @@ fn past_agents_can_be_viewed_read_only_or_resumed_in_their_conversation() {
     assert!(fx.shell.lines().iter().any(|l| l.contains("new-session") && l.contains(&format!("--resume {conv}"))));
     assert_eq!(fx.app.store.session(&dev).unwrap().state, crate::domain::SessionState::Submitted);
 }
+
+#[test]
+fn config_view_icons_are_a_grid_and_prices_a_table() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    press(&mut ui, "6");
+    config_row(&mut ui, "icons.done");
+    let s = screen(&ui);
+    let line = s.lines().find(|l| l.contains(" done ")).unwrap_or_else(|| panic!("{s}"));
+    assert!(line.contains("backlog") && line.contains("review"), "several icons share a line:\n{s}");
+
+    let first = ui.config_rows().iter().position(|r| r.group == "pricing").unwrap();
+    ui.config_row = first;
+    let s = screen(&ui);
+    assert!(s.contains("input $") && s.contains("context"), "a header names the columns:\n{s}");
+    let line = s.lines().find(|l| l.contains("claude-fable-5-1*")).unwrap_or_else(|| panic!("{s}"));
+    for v in ["10.0", "50.0", "0.25", "1.00M"] {
+        assert!(line.contains(v), "one line holds the model's prices ({v}):\n{line}");
+    }
+    assert!(ui.config_rows()[first].key.ends_with(".input"), "prices run in column order");
+}

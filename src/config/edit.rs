@@ -14,6 +14,9 @@ use crate::tui::keymap::Keymap;
 /// left to the file: there are too many to list one by one.
 pub const GROUPS: &[&str] = &["ui", "agent", "rewrite", "runners", "prompts", "keys", "time", "icons", "pricing"];
 
+/// Fields of a price, in the order the configuration view's columns show them.
+pub const PRICE_FIELDS: &[&str] = &["input", "output", "cache_write", "cache_write_1h", "cache_read", "context_window"];
+
 /// What the plain settings mean.
 const ABOUT: &[(&str, &str)] = &[
     ("ui.theme", "Colour theme"),
@@ -119,6 +122,18 @@ impl Config {
                     value: text.clone(),
                     about: "Starting prompt template".to_string(),
                 })),
+                "pricing" => {
+                    // Each model's fields in column order, not alphabetically.
+                    let models = all.get(group).and_then(|v| v.as_table()).cloned().unwrap_or_default();
+                    for (model, price) in &models {
+                        for field in PRICE_FIELDS {
+                            if let Some(v) = price.get(*field) {
+                                let path = ["pricing", model.as_str(), field];
+                                out.push(Setting { group, key: dotted(&path), value: text(v), about: about(&path) });
+                            }
+                        }
+                    }
+                }
                 _ => {
                     if let Some(v) = all.get(group) {
                         leaves(group, &mut vec![group.to_string()], v, &mut out);

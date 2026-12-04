@@ -17,6 +17,7 @@ use super::keymap::Key;
 use super::markdown;
 use super::state::{Confirm, ConfirmPurpose, Detail, Dialog, Hit, Picker, Tab, TextView, Ui, View};
 use crate::cli::render::ago;
+use crate::config::edit::PRICE_FIELDS;
 use crate::config::icons::IconSet;
 use crate::domain::agent::{combined_progress, is_paused};
 use crate::domain::naming::short_name;
@@ -1433,39 +1434,98 @@ impl Painter<'_, '_> {
         let mut list: Vec<Section> = Vec::new();
         // y: the page line of the next row; a new box adds the last one's bottom border, the gap and its top border.
         let (mut sel_y, mut y) = (0usize, 0usize);
+        // Icons are a grid of cells; prices a table, one line per model.
+        let icon_w = 20;
+        let icon_cols = (width / icon_w).max(1);
+        let price_w = 12;
+        let model_w = width.saturating_sub(price_w * PRICE_FIELDS.len()).clamp(8, 36);
+        let mut in_group = 0;
+        let mut model = String::new();
+        let cell = |text: &str, w: usize| format!("{:<w$}", fit(text, w));
         for (index, r) in rows.into_iter().enumerate() {
             if list.last().is_none_or(|s| s.title != r.group) {
                 y += if list.is_empty() { 1 } else { 3 };
                 list.push(Section { title: r.group.to_string(), lines: Vec::new(), accent: false, hits: Vec::new() });
+                in_group = 0;
+                model.clear();
             }
             let s = list.last_mut().expect("pushed above");
-            if !s.lines.is_empty() {
-                s.lines.push(Line::default());
-                y += 1;
-            }
             let selected = index == ui.config_row;
             // Settings the user changed stand out from the defaults.
             let changed = r.group != "file" && changed_keys.contains(&r.key);
-            let shown = r.value.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
             let mut style = Style::new();
             if selected {
                 style = style.bg(t.selection).add_modifier(Modifier::BOLD);
                 s.accent = true;
-                sel_y = y;
             }
-            y += 1;
-            let cell = |text: &str, w: usize| format!("{:<w$}", fit(text, w));
-            s.hits.push((s.lines.len(), Hit::Row(index)));
-            s.lines.push(Line::from(vec![
-                Span::styled(
-                    cell(r.key.strip_prefix(&format!("{}.", r.group)).unwrap_or(&r.key), key_w),
-                    style.fg(t.blue),
-                ),
-                Span::styled("  ", style),
-                Span::styled(cell(shown, value_w), style.fg(if changed { t.accent } else { t.text })),
-                Span::styled("  ", style),
-                Span::styled(cell(&r.about, about_w), style.fg(t.muted)),
-            ]));
+            let value_fg = if changed { t.accent } else { t.text };
+            let name = r.key.strip_prefix(&format!("{}.", r.group)).unwrap_or(&r.key).to_string();
+            match r.group {
+                "icons" => {
+                    if in_group % icon_cols == 0 {
+                        s.hits.push((s.lines.len(), Hit::Row(index)));
+                        s.lines.push(Line::default());
+                        y += 1;
+                    }
+                    let glyph = if r.value.is_empty() { self.icon(&name).to_string() } else { r.value.clone() };
+                    let line = s.lines.last_mut().expect("pushed above");
+                    line.spans.push(Span::styled(format!("{} ", fit(&glyph, 2)), style.fg(value_fg)));
+                    line.spans.push(Span::styled(cell(&name, icon_w - 4), style.fg(t.blue)));
+                    line.spans.push(Span::raw(" "));
+                }
+                "pricing" => {
+                    let (m, field) = name.rsplit_once('.').unwrap_or((&name, ""));
+                    let m = m.trim_matches('"');
+                    if s.lines.is_empty() {
+                        let mut head = vec![Span::styled(cell("model", model_w), Style::new().fg(t.faint))];
+                        for label in ["input $", "output $", "cache w $", "cache 1h $", "cache r $", "context"] {
+                            head.push(Span::styled(format!("{label:>w$}", w = price_w), Style::new().fg(t.faint)));
+                        }
+                        s.lines.push(Line::from(head));
+                        y += 1;
+                    }
+                    if m != model {
+                        model = m.to_string();
+                        s.hits.push((s.lines.len(), Hit::Row(index)));
+                        s.lines.push(Line::from(Span::styled(cell(m, model_w), Style::new().fg(t.blue))));
+                        y += 1;
+                        in_group = 0;
+                    }
+                    // Fields a model leaves unset keep their column empty.
+                    let col = PRICE_FIELDS.iter().position(|f| *f == field).unwrap_or(in_group);
+                    let line = s.lines.last_mut().expect("pushed above");
+                    for _ in in_group..col {
+                        line.spans.push(Span::raw(" ".repeat(price_w)));
+                    }
+                    in_group = col;
+                    let shown = match (field, r.value.parse::<u64>()) {
+                        ("context_window", Ok(n)) => format_tokens(n),
+                        _ => r.value.clone(),
+                    };
+                    let shown = format!("{:>w$}", fit(&shown, price_w - 1), w = price_w);
+                    line.spans.push(Span::styled(shown, style.fg(value_fg)));
+                }
+                _ => {
+                    if !s.lines.is_empty() {
+                        s.lines.push(Line::default());
+                        y += 1;
+                    }
+                    let shown = r.value.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+                    s.hits.push((s.lines.len(), Hit::Row(index)));
+                    s.lines.push(Line::from(vec![
+                        Span::styled(cell(&name, key_w), style.fg(t.blue)),
+                        Span::styled("  ", style),
+                        Span::styled(cell(shown, value_w), style.fg(value_fg)),
+                        Span::styled("  ", style),
+                        Span::styled(cell(&r.about, about_w), style.fg(t.muted)),
+                    ]));
+                    y += 1;
+                }
+            }
+            in_group += 1;
+            if selected {
+                sel_y = y - 1;
+            }
         }
         let body = Rect { y: area.y + 2, height: area.height.saturating_sub(2), ..area };
         // Keep the selected row and the bottom border of its box in view.
