@@ -177,6 +177,12 @@ pub enum ProjectCmd {
         name: String,
         #[arg(short, long, default_value = "")]
         description: String,
+        /// backend, frontend, fullstack or standalone (default: from the paths given)
+        #[arg(long)]
+        stack: Option<String>,
+        /// Path of the repository of a standalone project (or monorepo)
+        #[arg(long, value_name = "PATH")]
+        path: Option<String>,
         /// Path of the backend repository
         #[arg(long, value_name = "PATH")]
         backend: Option<String>,
@@ -200,6 +206,12 @@ pub enum ProjectCmd {
         name: Option<String>,
         #[arg(short, long)]
         description: Option<String>,
+        /// backend, frontend, fullstack or standalone
+        #[arg(long)]
+        stack: Option<String>,
+        /// Repository path of a standalone project ("" clears it)
+        #[arg(long, value_name = "PATH")]
+        path: Option<String>,
         /// Backend repository path ("" clears it)
         #[arg(long, value_name = "PATH")]
         backend: Option<String>,

@@ -19,7 +19,18 @@ use crate::domain::{
 };
 use crate::error::{Error, Result};
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
+
+/// Added in schema 5: the project stack and a standalone project's path.
+/// Older projects get the stack their repository paths imply.
+const PROJECT_STACK: &str = r#"
+ALTER TABLE projects ADD COLUMN stack TEXT NOT NULL DEFAULT 'backend';
+ALTER TABLE projects ADD COLUMN path TEXT;
+UPDATE projects SET stack = CASE
+    WHEN COALESCE(backend_path, '') <> '' AND COALESCE(frontend_path, '') <> '' THEN 'fullstack'
+    WHEN COALESCE(frontend_path, '') <> '' THEN 'frontend'
+    ELSE 'backend' END;
+"#;
 
 /// Added in schema 4: review feedback and the agents chosen to act on it.
 const DISPATCHES: &str = r#"
@@ -229,7 +240,7 @@ fn get_pct(row: &Row<'_>, idx: usize) -> rusqlite::Result<u8> {
 }
 
 const PROJECT_COLS: &str =
-    "id, name, description, backend_path, frontend_path, base_branch, metadata, archived, created_at, worktrunk";
+    "id, name, description, backend_path, frontend_path, base_branch, metadata, archived, created_at, worktrunk, stack, path";
 
 fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
     let meta: String = row.get(6)?;
@@ -244,6 +255,8 @@ fn project_row(row: &Row<'_>) -> rusqlite::Result<Project> {
         archived: row.get(7)?,
         created_at: get_ts(row, 8)?,
         worktrunk: row.get(9)?,
+        stack: row.get::<_, String>(10)?.parse().map_err(|e| conv_err(10, e))?,
+        path: row.get(11)?,
     })
 }
 
@@ -379,17 +392,21 @@ impl Store {
                 0 => {
                     s.conn.execute_batch(SCHEMA)?;
                     s.conn.execute_batch(DISPATCHES)?;
+                    s.conn.execute_batch(PROJECT_STACK)?;
                     s.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                     Ok(())
                 }
-                1..=3 => {
+                1..=4 => {
                     if version == 1 {
                         s.conn.execute_batch("ALTER TABLE tasks ADD COLUMN parent_id INTEGER REFERENCES tasks(id)")?;
                     }
                     if version <= 2 {
                         s.conn.execute_batch("ALTER TABLE projects ADD COLUMN worktrunk INTEGER")?;
                     }
-                    s.conn.execute_batch(DISPATCHES)?;
+                    if version <= 3 {
+                        s.conn.execute_batch(DISPATCHES)?;
+                    }
+                    s.conn.execute_batch(PROJECT_STACK)?;
                     s.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                     Ok(())
                 }
@@ -429,9 +446,21 @@ impl Store {
     pub fn insert_project(&self, p: &Project) -> Result<i64> {
         let meta = serde_json::to_string(&p.metadata).unwrap_or_else(|_| "{}".into());
         let res = self.conn.execute(
-            "INSERT INTO projects (name, description, backend_path, frontend_path, base_branch, metadata, archived, created_at, worktrunk)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![p.name, p.description, p.backend_path, p.frontend_path, p.base_branch, meta, p.archived, ts(p.created_at), p.worktrunk],
+            "INSERT INTO projects (name, description, backend_path, frontend_path, base_branch, metadata, archived, created_at, worktrunk, stack, path)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                p.name,
+                p.description,
+                p.backend_path,
+                p.frontend_path,
+                p.base_branch,
+                meta,
+                p.archived,
+                ts(p.created_at),
+                p.worktrunk,
+                p.stack.as_str(),
+                p.path
+            ],
         );
         match res {
             Ok(_) => Ok(self.conn.last_insert_rowid()),
@@ -446,7 +475,7 @@ impl Store {
         let meta = serde_json::to_string(&p.metadata).unwrap_or_else(|_| "{}".into());
         let res = self.conn.execute(
             "UPDATE projects SET name=?1, description=?2, backend_path=?3, frontend_path=?4, base_branch=?5,
-             metadata=?6, archived=?7, worktrunk=?9 WHERE id=?8",
+             metadata=?6, archived=?7, worktrunk=?9, stack=?10, path=?11 WHERE id=?8",
             params![
                 p.name,
                 p.description,
@@ -456,7 +485,9 @@ impl Store {
                 meta,
                 p.archived,
                 p.id,
-                p.worktrunk
+                p.worktrunk,
+                p.stack.as_str(),
+                p.path
             ],
         );
         match res {
@@ -1005,7 +1036,7 @@ fn is_unique_violation(e: &rusqlite::Error) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::domain::{EvidenceKind, LogLevel, NoteKind, SessionState, TaskType};
+    use crate::domain::{EvidenceKind, LogLevel, NoteKind, ProjectStack, SessionState, TaskType};
 
     pub(crate) fn t0() -> DateTime<Utc> {
         DateTime::from_timestamp(1_767_225_600, 0).unwrap()
@@ -1016,6 +1047,8 @@ pub(crate) mod tests {
             id: 0,
             name: name.into(),
             description: "desc".into(),
+            stack: ProjectStack::Backend,
+            path: None,
             backend_path: Some("/srv/api".into()),
             frontend_path: None,
             base_branch: "main".into(),
@@ -1355,6 +1388,33 @@ pub(crate) mod tests {
         assert!(s.dispatches(child).unwrap().is_empty(), "schema 4 adds the dispatches table");
         let version: i64 = s.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn migration_to_5_infers_the_project_stack_from_its_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tms.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute_batch(DISPATCHES).unwrap();
+            conn.pragma_update(None, "user_version", 4).unwrap();
+            for (name, be, fe) in [("a", "/be", "/fe"), ("b", "", "/fe"), ("c", "/be", ""), ("d", "", "")] {
+                conn.execute(
+                    "INSERT INTO projects (name, backend_path, frontend_path, created_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![name, be, fe, ts(t0())],
+                )
+                .unwrap();
+            }
+        }
+        let s = Store::open(&path).unwrap();
+        let stacks: Vec<_> = ["a", "b", "c", "d"].iter().map(|n| s.find_project(n).unwrap().stack).collect();
+        use ProjectStack::*;
+        assert_eq!(stacks, [FullStack, Frontend, Backend, Backend]);
+        let mut p = s.find_project("d").unwrap();
+        (p.stack, p.path) = (Standalone, Some("/mono".into()));
+        s.update_project(&p).unwrap();
+        assert_eq!(s.find_project("d").unwrap(), p);
     }
 
     #[test]

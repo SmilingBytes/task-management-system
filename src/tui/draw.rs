@@ -1380,6 +1380,7 @@ impl Painter<'_, '_> {
                     Cell::from(open.to_string()),
                     Cell::from(Span::styled(done.to_string(), Style::new().fg(t.green))),
                     Cell::from(Span::styled(p.base_branch.clone(), Style::new().fg(t.muted))),
+                    Cell::from(Span::styled(p.stack.as_str(), Style::new().fg(t.muted))),
                     path(&p.backend_path),
                     path(&p.frontend_path),
                     Cell::from(Span::styled(p.description.clone(), Style::new().fg(t.muted))),
@@ -1387,12 +1388,13 @@ impl Painter<'_, '_> {
             })
             .collect();
         use Constraint::{Length, Min, Percentage};
-        let widths = [Length(20), Length(5), Length(5), Length(10), Percentage(22), Percentage(22), Min(10)];
+        let widths =
+            [Length(20), Length(5), Length(5), Length(10), Length(11), Percentage(20), Percentage(20), Min(10)];
         self.table(
             f,
             area,
             &format!("Projects · {}", ui.data.projects.len()),
-            &["PROJECT", "OPEN", "DONE", "BASE", "BACKEND", "FRONTEND", "DESCRIPTION"],
+            &["PROJECT", "OPEN", "DONE", "BASE", "STACK", "BACKEND", "FRONTEND", "DESCRIPTION"],
             &widths,
             rows,
             ui.project_row,
@@ -1801,7 +1803,7 @@ impl Painter<'_, '_> {
             ])
         };
         let or_dash = |v: &Option<String>| v.clone().unwrap_or_else(|| "-".to_string());
-        let repos: Vec<String> = [&data.project.backend_path, &data.project.frontend_path]
+        let repos: Vec<String> = [&data.project.path, &data.project.backend_path, &data.project.frontend_path]
             .iter()
             .filter_map(|p| p.as_deref())
             .map(|p| p.trim_end_matches('/').rsplit('/').next().unwrap_or(p).to_string())

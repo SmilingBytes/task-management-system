@@ -6,7 +6,40 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use super::agent::AgentStack;
+use super::task::Stack;
 use crate::error::{Error, Result};
+
+str_enum! {
+    /// What a project is made of. Decides which repository paths it asks for
+    /// and whether its tasks pick a stack.
+    pub enum ProjectStack("project stack") {
+        Backend => "backend" | "be",
+        Frontend => "frontend" | "fe",
+        FullStack => "fullstack" | "full-stack" | "full" | "fs",
+        /// One repository (also a monorepo): only the project path.
+        Standalone => "standalone" | "monorepo",
+    }
+}
+
+impl ProjectStack {
+    /// The stack for a project that only says which repository paths it has.
+    pub fn infer(backend: bool, frontend: bool) -> ProjectStack {
+        match (backend, frontend) {
+            (true, true) => ProjectStack::FullStack,
+            (false, true) => ProjectStack::Frontend,
+            _ => ProjectStack::Backend,
+        }
+    }
+
+    /// The stack every task of this project has; `None` when tasks choose.
+    pub fn task_stack(self) -> Option<Stack> {
+        match self {
+            ProjectStack::Backend | ProjectStack::Standalone => Some(Stack::Backend),
+            ProjectStack::Frontend => Some(Stack::Frontend),
+            ProjectStack::FullStack => None,
+        }
+    }
+}
 
 /// A product or code base that tasks belong to.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -14,6 +47,9 @@ pub struct Project {
     pub id: i64,
     pub name: String,
     pub description: String,
+    pub stack: ProjectStack,
+    /// The one repository of a standalone project.
+    pub path: Option<String>,
     pub backend_path: Option<String>,
     pub frontend_path: Option<String>,
     /// Branch that task branches start from and merge back into.
@@ -31,6 +67,7 @@ impl Project {
     /// Repository an agent of the given stack works in.
     pub fn repo_for(&self, stack: AgentStack) -> Result<&str> {
         let (path, flag, label) = match stack {
+            _ if self.stack == ProjectStack::Standalone => (&self.path, "--path", "project"),
             AgentStack::Be => (&self.backend_path, "--backend", "backend"),
             AgentStack::Fe => (&self.frontend_path, "--frontend", "frontend"),
         };
@@ -95,6 +132,8 @@ mod tests {
             id: 1,
             name: "shop".into(),
             description: String::new(),
+            stack: ProjectStack::Backend,
+            path: None,
             backend_path: Some("/srv/shop-api".into()),
             frontend_path: None,
             base_branch: "main".into(),
@@ -114,6 +153,24 @@ mod tests {
         assert!(e.to_string().contains("--frontend"), "{e}");
         p.backend_path = Some(String::new());
         assert!(p.repo_for(AgentStack::Be).unwrap_err().to_string().contains("--backend"));
+        p.stack = ProjectStack::Standalone;
+        assert!(p.repo_for(AgentStack::Be).unwrap_err().to_string().contains("--path"));
+        p.path = Some("/srv/shop".into());
+        assert_eq!(p.repo_for(AgentStack::Fe).unwrap(), "/srv/shop");
+    }
+
+    #[test]
+    fn stacks() {
+        assert_eq!(
+            ProjectStack::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
+            ["backend", "frontend", "fullstack", "standalone"]
+        );
+        assert_eq!("monorepo".parse::<ProjectStack>().unwrap(), ProjectStack::Standalone);
+        assert_eq!(ProjectStack::infer(true, true), ProjectStack::FullStack);
+        assert_eq!(ProjectStack::infer(false, true), ProjectStack::Frontend);
+        assert_eq!(ProjectStack::infer(false, false), ProjectStack::Backend);
+        assert_eq!(ProjectStack::Standalone.task_stack(), Some(Stack::Backend));
+        assert_eq!(ProjectStack::FullStack.task_stack(), None);
     }
 
     #[test]

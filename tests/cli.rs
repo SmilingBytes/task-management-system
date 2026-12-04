@@ -175,7 +175,13 @@ fn project_lifecycle() {
     let shown = env.json(&["project", "show", "shop"]);
     assert_eq!(shown["backend_path"], be.display().to_string(), "relative paths become absolute");
     assert_eq!(shown["metadata"]["team"], "core");
+    assert_eq!(shown["stack"], "backend", "inferred from the paths given");
     assert!(shown["worktrunk"].is_null(), "auto by default");
+    env.ok(&["project", "add", "mono", "--stack", "monorepo", "--path", "be"]);
+    let mono = env.json(&["project", "show", "mono"]);
+    assert_eq!((mono["stack"].as_str(), mono["path"].as_str()), (Some("standalone"), Some(&*be.display().to_string())));
+    env.fails(&["project", "edit", "mono", "--stack", "desktop"], 2);
+    env.ok(&["project", "edit", "mono", "--archive"]);
     env.ok(&["project", "edit", "shop", "--worktrunk", "on"]);
     assert_eq!(env.json(&["project", "show", "shop"])["worktrunk"], true);
     assert!(env.ok(&["project", "show", "shop"]).contains("worktrunk    on"));

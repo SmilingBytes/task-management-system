@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use super::{non_empty, Ctx};
 use crate::domain::naming::check_branch;
 use crate::domain::project::check_project_name;
-use crate::domain::Project;
+use crate::domain::{Project, ProjectStack};
 use crate::error::{Error, Result};
 
 /// Fields for a new project.
@@ -13,6 +13,10 @@ use crate::error::{Error, Result};
 pub struct ProjectInput {
     pub name: String,
     pub description: String,
+    /// `None`: inferred from which repository paths are given.
+    pub stack: Option<ProjectStack>,
+    /// The one repository of a standalone project.
+    pub path: Option<String>,
     pub backend_path: Option<String>,
     pub frontend_path: Option<String>,
     /// Defaults to `main`.
@@ -28,6 +32,8 @@ pub struct ProjectInput {
 pub struct ProjectPatch {
     pub name: Option<String>,
     pub description: Option<String>,
+    pub stack: Option<ProjectStack>,
+    pub path: Option<String>,
     pub backend_path: Option<String>,
     pub frontend_path: Option<String>,
     pub base_branch: Option<String>,
@@ -41,12 +47,16 @@ pub struct ProjectPatch {
 pub fn create(ctx: &Ctx, actor: &str, input: ProjectInput) -> Result<Project> {
     let base_branch = non_empty(input.base_branch).unwrap_or_else(|| "main".to_string());
     check_branch(&base_branch)?;
+    let backend_path = non_empty(input.backend_path);
+    let frontend_path = non_empty(input.frontend_path);
     let mut p = Project {
         id: 0,
         name: check_project_name(&input.name)?,
         description: input.description.trim().to_string(),
-        backend_path: non_empty(input.backend_path),
-        frontend_path: non_empty(input.frontend_path),
+        stack: input.stack.unwrap_or_else(|| ProjectStack::infer(backend_path.is_some(), frontend_path.is_some())),
+        path: non_empty(input.path),
+        backend_path,
+        frontend_path,
         base_branch,
         metadata: BTreeMap::from_iter(input.metadata),
         worktrunk: input.worktrunk,
@@ -69,6 +79,12 @@ pub fn edit(ctx: &Ctx, actor: &str, key: &str, patch: ProjectPatch) -> Result<Pr
         }
         if let Some(d) = patch.description {
             p.description = d.trim().to_string();
+        }
+        if let Some(stack) = patch.stack {
+            p.stack = stack;
+        }
+        if patch.path.is_some() {
+            p.path = non_empty(patch.path);
         }
         if patch.backend_path.is_some() {
             p.backend_path = non_empty(patch.backend_path);
@@ -109,6 +125,8 @@ fn describe_changes(a: &Project, b: &Project) -> String {
     };
     field("name", a.name != b.name);
     field("description", a.description != b.description);
+    field("stack", a.stack != b.stack);
+    field("project path", a.path != b.path);
     field("backend path", a.backend_path != b.backend_path);
     field("frontend path", a.frontend_path != b.frontend_path);
     field("base branch", a.base_branch != b.base_branch);
@@ -137,12 +155,14 @@ mod tests {
                 base_branch: None,
                 metadata: vec![("team".into(), "core".into())],
                 worktrunk: None,
+                ..Default::default()
             },
         )
         .unwrap();
         assert_eq!((p.name.as_str(), p.description.as_str(), p.base_branch.as_str()), ("shop", "The shop", "main"));
         assert_eq!(p.backend_path.as_deref(), Some("/srv/api"));
         assert_eq!(p.frontend_path, None);
+        assert_eq!(p.stack, ProjectStack::Backend, "inferred from the paths given");
         assert_eq!(w.store.find_project("shop").unwrap(), p);
         let ev = w.store.recent_events(1).unwrap();
         assert_eq!((ev[0].kind.as_str(), ev[0].actor.as_str(), ev[0].detail.as_str()), ("project.created", ME, "shop"));
@@ -175,10 +195,13 @@ mod tests {
                 base_branch: Some("develop".into()),
                 set_meta: vec![("tracker".into(), "https://t".into())],
                 worktrunk: Some(Some(false)),
+                stack: Some(ProjectStack::Standalone),
+                path: Some(" /srv/mono ".into()),
                 ..Default::default()
             },
         )
         .unwrap();
+        assert_eq!((p.stack, p.path.as_deref()), (ProjectStack::Standalone, Some("/srv/mono")));
         assert_eq!(p.description, "new");
         assert_eq!(p.frontend_path, None);
         assert_eq!(p.backend_path.as_deref(), Some("/srv/shop-api"));
@@ -187,7 +210,10 @@ mod tests {
         assert_eq!(p.worktrunk, Some(false));
         let ev = &w.store.recent_events(1).unwrap()[0];
         assert_eq!(ev.kind, "project.edited");
-        assert_eq!(ev.detail, "shop: description, frontend path, base branch, metadata, worktrunk");
+        assert_eq!(
+            ev.detail,
+            "shop: description, stack, project path, frontend path, base branch, metadata, worktrunk"
+        );
 
         let p = edit(
             &w.ctx(),
