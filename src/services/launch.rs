@@ -37,10 +37,11 @@ mod tmux {
     pub const SPLIT_START: &str = "tmux new-session -d -s {session} -x 240 -y 60 {command}";
     pub const SPLIT_ADD: &str =
         "tmux split-window -h -t ={session}: {command} && tmux select-layout -t ={session}: even-horizontal";
-    /// The visible screen with its colours, then the cursor (`x y shown`) on the last line.
-    /// {format} is tmux's own, passed as a value since templates read braces.
-    pub const CAPTURE: &str =
-        "tmux capture-pane -p -e -t ={session}: && tmux display-message -p -t ={session}: {format}";
+    /// One pane's visible screen with its colours, then a marker line with
+    /// its cursor. Several are joined into one tmux call with `\;`. {format}
+    /// is tmux's own, passed as a value since templates read braces.
+    pub const CAPTURE: &str = r"capture-pane -p -e -t ={session}: \; display-message -p -t ={session}: {format}";
+    pub const CURSOR: &str = "@@tms-cursor #{cursor_x} #{cursor_y} #{cursor_flag}";
     /// The agent's window takes the size of the pane tms draws it in.
     pub const RESIZE: &str = "tmux resize-window -t ={session}: -x {width} -y {height}";
     /// Back to the size of the terminals attached to it, once tms no longer draws it.
@@ -744,19 +745,46 @@ impl<'a> Launcher<'a> {
     /// A running agent's screen, drawn inside tms: its lines with their
     /// colour codes, and the cursor when it is shown.
     pub fn screen(&self, name: &str) -> Result<Screen> {
-        let mut vars = self.tmux_vars(name);
-        vars.insert("format", "#{cursor_x} #{cursor_y} #{cursor_flag}".into());
-        let out = self.shell.run(&render(tmux::CAPTURE, &vars)?, None, &BTreeMap::new())?;
-        if !out.ok() {
-            return Err(Error::NotAllowed(format!("'{name}' is not running in tmux")));
+        self.screens(&[name.to_string()])?
+            .pop()
+            .flatten()
+            .ok_or_else(|| Error::NotAllowed(format!("'{name}' is not running in tmux")))
+    }
+
+    /// Several running terminals' screens from one tmux call, in order;
+    /// `None` for one whose session has ended. tmux stops at a missing
+    /// session, so the ones after it are read again in another call.
+    pub fn screens(&self, names: &[String]) -> Result<Vec<Option<Screen>>> {
+        if names.is_empty() {
+            return Ok(Vec::new());
         }
-        let mut lines: Vec<String> = out.stdout.lines().map(str::to_string).collect();
-        let cursor = lines.pop().and_then(|l| {
-            let mut n = l.split_whitespace().map(|w| w.parse::<u16>().ok());
-            let (x, y, shown) = (n.next()??, n.next()??, n.next()??);
-            (shown == 1).then_some((x, y))
-        });
-        Ok((lines, cursor))
+        let mut parts = Vec::new();
+        for name in names {
+            let mut vars = self.tmux_vars(name);
+            vars.insert("format", tmux::CURSOR.into());
+            parts.push(render(tmux::CAPTURE, &vars)?);
+        }
+        let out = self.shell.run(&format!("tmux {}", parts.join(r" \; ")), None, &BTreeMap::new())?;
+        let mut screens: Vec<Option<Screen>> = Vec::new();
+        let mut lines = Vec::new();
+        for line in out.stdout.lines() {
+            match line.strip_prefix("@@tms-cursor ") {
+                Some(at) => {
+                    let n: Vec<Option<u16>> = at.split_whitespace().map(|w| w.parse().ok()).collect();
+                    let cursor = match n[..] {
+                        [Some(x), Some(y), Some(1)] => Some((x, y)),
+                        _ => None,
+                    };
+                    screens.push(Some((std::mem::take(&mut lines), cursor)));
+                }
+                None => lines.push(line.to_string()),
+            }
+        }
+        if screens.len() < names.len() {
+            screens.push(None);
+            screens.extend(self.screens(&names[screens.len()..])?);
+        }
+        Ok(screens)
     }
 
     /// Sizes a running agent's window to the pane it is drawn in, or, with
@@ -1007,12 +1035,20 @@ pub(crate) mod tests {
                 return Ok(self.answer.borrow().clone());
             }
             // A running agent's screen: a coloured prompt line, then the cursor.
+            // Plays tmux: commands joined by `\;` run in turn and stop at a missing session.
             if line.contains("capture-pane") {
-                let session = Self::word_after(line, "-t").trim_end_matches(':').trim_matches('\'');
-                if !self.sessions.borrow().contains(session) {
-                    return Ok(CmdOutput { code: 1, ..Default::default() });
+                let mut stdout = String::new();
+                for part in line.split(r" \; ") {
+                    let session = Self::word_after(part, "-t").trim_end_matches(':').trim_matches('\'');
+                    if !self.sessions.borrow().contains(session) {
+                        return Ok(CmdOutput { code: 1, stdout, ..Default::default() });
+                    }
+                    if part.contains("capture-pane") {
+                        stdout.push_str(&format!("\x1b[1;32m❯\x1b[0m screen of {session}\n\n"));
+                    } else {
+                        stdout.push_str("@@tms-cursor 2 0 1\n");
+                    }
                 }
-                let stdout = format!("\x1b[1;32m❯\x1b[0m screen of {session}\n\n2 0 1\n");
                 return Ok(CmdOutput { code: 0, stdout, ..Default::default() });
             }
             let code = if line.contains("new-session") {
@@ -1053,6 +1089,13 @@ pub(crate) mod tests {
             assert_eq!((lines.len(), cursor), (2, Some((2, 0))));
             assert!(lines[0].contains("screen of dev"));
             assert!(l.screen("gone").is_err());
+            // One tmux call for every pane; a pane whose session ended does not hide the others.
+            f.shell.sessions.borrow_mut().insert("qa".into());
+            let before = f.shell.lines().len();
+            let all = l.screens(&["dev".into(), "gone".into(), "qa".into()]).unwrap();
+            assert_eq!(all.iter().map(Option::is_some).collect::<Vec<_>>(), [true, false, true]);
+            assert!(all[2].as_ref().unwrap().0[0].contains("screen of qa"));
+            assert_eq!(f.shell.lines().len() - before, 2, "one call, and one more after the ended session");
             l.resize("dev", Some((80, 20))).unwrap();
             l.resize("dev", None).unwrap();
             l.send_keys("dev", "it's", true).unwrap();
@@ -1061,7 +1104,10 @@ pub(crate) mod tests {
         });
         let lines = f.shell.lines();
         assert!(
-            lines.iter().any(|l| l.contains("display-message -p -t =dev: '#{cursor_x} #{cursor_y} #{cursor_flag}'")),
+            lines
+                .iter()
+                .any(|l| l
+                    .contains(r"\; display-message -p -t =dev: '@@tms-cursor #{cursor_x} #{cursor_y} #{cursor_flag}'")),
             "{lines:#?}"
         );
         assert!(lines.iter().any(|l| l == "tmux resize-window -t =dev: -x 80 -y 20"), "{lines:#?}");

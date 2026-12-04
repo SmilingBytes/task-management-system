@@ -80,14 +80,13 @@ pub fn run(app: &mut App, notice: Option<Error>) -> Result<()> {
 fn event_loop(terminal: &mut DefaultTerminal, ui: &mut Ui) -> Result<Option<String>> {
     let interval = Duration::from_millis(ui.app.cfg.ui.refresh_ms.max(100));
     // Live terminals are read more often than the rest refreshes, so they keep up with the agent.
-    let live_every = Duration::from_millis(100);
     let mut last_tick = Instant::now();
     let mut last_live = Instant::now();
     loop {
         terminal.draw(|f| draw::draw(f, ui))?;
         let mut wait = interval.saturating_sub(last_tick.elapsed());
         if ui.live.is_some() {
-            wait = wait.min(live_every.saturating_sub(last_live.elapsed()));
+            wait = wait.min(ui.live_every().saturating_sub(last_live.elapsed()));
         }
         if event::poll(wait)? {
             let effect = match event::read()? {
@@ -103,7 +102,7 @@ fn event_loop(terminal: &mut DefaultTerminal, ui: &mut Ui) -> Result<Option<Stri
                 None => {}
             }
         }
-        if ui.live.is_some() && last_live.elapsed() >= live_every {
+        if ui.live.is_some() && last_live.elapsed() >= ui.live_every() {
             ui.poll_live();
             last_live = Instant::now();
         }

@@ -3313,6 +3313,20 @@ fn attached_agents_run_live_in_panes_with_the_watch_views_keys_under_alt() {
     ui.poll_live();
     assert!(fx.shell.lines().iter().any(|l| l.contains("resize-window") && l.contains(&names[0])));
 
+    // One tmux call reads every pane; quiet terminals are read once a second, typing makes it quick again.
+    let before = fx.shell.lines().len();
+    ui.poll_live();
+    let reads: Vec<String> =
+        fx.shell.lines()[before..].iter().filter(|l| l.contains("capture-pane")).cloned().collect();
+    assert_eq!(reads.len(), 1, "{reads:#?}");
+    assert!(reads[0].contains(&names[0]) && reads[0].contains(&names[1]));
+    for _ in 0..10 {
+        ui.poll_live();
+    }
+    assert_eq!(ui.live_every().as_millis(), 1000);
+    press(&mut ui, "space");
+    assert_eq!(ui.live_every().as_millis(), 100);
+
     // Plain keys, esc included, are typed into the focused agent.
     let before = fx.shell.lines().len();
     press(&mut ui, "h i enter esc ctrl-c");

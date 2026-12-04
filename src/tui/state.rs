@@ -467,6 +467,9 @@ pub struct Ui<'a> {
     /// Running agents' terminals, drawn here like the watch view (and with
     /// its zoom and fullscreen); typing goes to the focused one.
     pub live: Option<Live>,
+    /// Reads of the live terminals in a row that found nothing new; the
+    /// longer they are quiet, the less often they are read.
+    live_quiet: u32,
     /// The live terminals the watch view was switched to from (alt-W), to
     /// switch back to; empty when it was opened on its own.
     pub from_live: Vec<String>,
@@ -548,6 +551,7 @@ impl<'a> Ui<'a> {
             watch_zoom: false,
             watch_full: false,
             live: None,
+            live_quiet: 0,
             from_live: Vec::new(),
             dialog: None,
             pending: Vec::new(),
@@ -1197,6 +1201,7 @@ impl<'a> Ui<'a> {
                 self.fail(e);
             }
             self.poll_live();
+            self.live_quiet = 0;
             return None;
         }
         let mut effect = None;
@@ -2801,11 +2806,27 @@ impl<'a> Ui<'a> {
                 let _ = launcher.resize(&term.name, Some(size));
                 term.sized = size;
             }
-            match launcher.screen(&term.name) {
-                Ok((lines, cursor)) => (term.lines, term.cursor, term.gone) = (lines, cursor, false),
-                Err(_) => term.gone = true,
-            }
         }
+        // Every pane in one tmux call.
+        let names: Vec<String> = live.terms.iter().map(|t| t.name.clone()).collect();
+        let Ok(screens) = launcher.screens(&names) else { return };
+        let mut changed = false;
+        for (term, screen) in live.terms.iter_mut().zip(screens) {
+            let (lines, cursor, gone) = match screen {
+                Some((lines, cursor)) => (lines, cursor, false),
+                None => (std::mem::take(&mut term.lines), None, true),
+            };
+            changed |= lines != term.lines || cursor != term.cursor || gone != term.gone;
+            (term.lines, term.cursor, term.gone) = (lines, cursor, gone);
+        }
+        self.live_quiet = if changed { 0 } else { self.live_quiet.saturating_add(1) };
+    }
+
+    /// How long until the live terminals are read again: a tenth of a
+    /// second while they change or are typed into, a second once they
+    /// have been quiet for a second.
+    pub fn live_every(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(if self.live_quiet >= 10 { 1000 } else { 100 })
     }
 
     /// Watch mode: the live terminals' conversations in the watch view, to
@@ -2908,8 +2929,9 @@ impl<'a> Ui<'a> {
         if let Err(e) = app.launcher(&app.ctx()).send_keys(&name, &keys, literal) {
             self.fail(e);
         }
-        // What was typed shows at once, not at the next poll.
+        // What was typed shows at once, not at the next poll, and reads stay quick for a while.
         self.poll_live();
+        self.live_quiet = 0;
         None
     }
 
