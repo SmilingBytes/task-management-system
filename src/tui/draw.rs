@@ -174,7 +174,7 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         for cell in f.buffer_mut().content.iter_mut() {
             cell.set_fg(t.faint);
         }
-        p.transcript(f, area, tr);
+        p.watch(f, area, tr);
     }
     if let Some(dialog) = &ui.dialog {
         // Push the screen behind the dialog back so the dialog reads first.
@@ -2409,10 +2409,12 @@ impl Painter<'_, '_> {
         let t = &self.ui.theme;
         let items = p.visible();
         let extra = if p.filter.is_some() { 2 } else { 0 };
-        let label_width = items.iter().map(|i| i.label.width()).max().unwrap_or(10);
+        let label_width = items.iter().map(|i| i.label.width() + 2).max().unwrap_or(10);
         let detail_width = items.iter().map(|i| i.detail.width()).max().unwrap_or(0);
-        let width = ((label_width + detail_width + 10).max(p.title.width() + 6).max(36) as u16)
-            .min(area.width.saturating_sub(4));
+        let width =
+            ((label_width + detail_width + 10).max(p.title.width() + 6).max(if p.marks.is_some() { 48 } else { 36 })
+                as u16)
+                .min(area.width.saturating_sub(4));
         let rows = (p.items.len() as u16).min(area.height.saturating_sub(8)).max(1);
         let inner = self.popup(f, area, &p.title, width, rows + extra + 3);
         let mut y = inner.y;
@@ -2433,7 +2435,12 @@ impl Painter<'_, '_> {
             let style = if selected { Style::new().bg(t.selection).add_modifier(Modifier::BOLD) } else { Style::new() };
             let marker = if selected { self.icon("selected") } else { " " };
             let room = (inner.width as usize).saturating_sub(3);
-            let label = fit(&item.label, room);
+            let label = match &p.marks {
+                Some(m) if m.contains(&item.value) => format!("● {}", item.label),
+                Some(_) => format!("○ {}", item.label),
+                None => item.label.clone(),
+            };
+            let label = fit(&label, room);
             let gap = room.saturating_sub(label.width() + item.detail.width()).max(1);
             let line = Line::from(vec![
                 Span::styled(format!("{marker} "), Style::new().fg(t.accent)),
@@ -2451,7 +2458,13 @@ impl Painter<'_, '_> {
                 Rect { y, height: 1, ..inner },
             );
         }
-        self.keys_line(f, inner, "enter choose · esc cancel");
+        let mark = self.ui.keymap.hint(Action::ToggleCriterion);
+        let keys = if p.marks.is_some() {
+            format!("{mark} mark · enter open · esc cancel")
+        } else {
+            "enter choose · esc cancel".into()
+        };
+        self.keys_line(f, inner, &keys);
     }
 
     /// The leader menu: actions in their groups, each a key cap, a name and
@@ -2594,9 +2607,59 @@ impl Painter<'_, '_> {
 
     /// A watched conversation: each kind of entry in its own style, the
     /// cursor's row highlighted, search matches marked.
-    fn transcript(&self, f: &mut Frame, area: Rect, tr: &Transcript) {
+    /// The watch view: conversations side by side, the focused one
+    /// highlighted, boxed in a window or on the whole screen, its keys below.
+    fn watch(&self, f: &mut Frame, area: Rect, focused: &Transcript) {
+        let ui = self.ui;
+        let t = &ui.theme;
+        let mut panes: Vec<(&Transcript, bool)> = ui.panes.iter().map(|p| (p, false)).collect();
+        panes.insert(ui.watch_focus.min(panes.len()), (focused, true));
+        if ui.watch_zoom {
+            panes.retain(|(_, on)| *on);
+        }
+        let outer = if ui.watch_full {
+            area
+        } else {
+            let most = if panes.len() > 1 { area.width } else { 150 };
+            centered(area, area.width.saturating_sub(4).clamp(20, most), area.height.saturating_sub(2))
+        };
+        ui.hit(outer, Hit::Dialog);
+        f.render_widget(Clear, outer);
+        f.render_widget(Block::new().style(Style::new().bg(t.panel).fg(t.text)), outer);
+        let [body, keys] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(outer);
+        let rects = Layout::horizontal(vec![Constraint::Fill(1); panes.len()]).split(body);
+        for ((tr, on), rect) in panes.into_iter().zip(rects.iter()) {
+            self.transcript(f, *rect, tr, on);
+        }
+        let k = |a: Action| ui.keymap.hint(a);
+        // Line moves go without saying; the rest are what this view adds.
+        let mut line = format!(
+            "{}/{} turn · {} {} · {} details · {} outline · {} search · {} filter",
+            k(Action::Left),
+            k(Action::Right),
+            k(Action::ToggleLive),
+            if focused.live { "pause" } else { "live" },
+            k(Action::ToggleDetails),
+            k(Action::Tree),
+            k(Action::Search),
+            k(Action::Filter)
+        );
+        if !focused.query.is_empty() {
+            line.push_str(" · n/N match");
+        }
+        if !ui.panes.is_empty() {
+            let zoom = if ui.watch_zoom { "all" } else { "zoom" };
+            line.push_str(&format!(" · {} pane · {} {zoom}", k(Action::NextTab), k(Action::ZoomPane)));
+        }
+        let full = if ui.watch_full { "boxed" } else { "fullscreen" };
+        line.push_str(&format!(" · {} {full} · {} menu · esc close", k(Action::Fullscreen), k(Action::Leader)));
+        self.keys_line(f, keys, &line);
+    }
+
+    /// One conversation in its pane: each kind of entry in its own style,
+    /// the cursor's row highlighted in the focused pane, matches marked.
+    fn transcript(&self, f: &mut Frame, rect: Rect, tr: &Transcript, focused: bool) {
         let t = &self.ui.theme;
-        let width = area.width.saturating_sub(4).clamp(20, 150);
         let mut notes = Vec::new();
         if tr.live {
             notes.push("● live".to_string());
@@ -2612,12 +2675,16 @@ impl Painter<'_, '_> {
         }
         notes.insert(0, "read-only".to_string());
         let title = format!("{} · {}", tr.agent, notes.join(" · "));
-        let inner = self.popup(f, area, &title, width, area.height.saturating_sub(2));
-        let body = Rect { height: inner.height.saturating_sub(2), ..inner };
+        let block = self.panel(&title, focused).style(Style::new().bg(t.panel).fg(t.text));
+        let inner = block.inner(rect);
+        f.render_widget(block, rect);
+        let body = Rect { height: inner.height.saturating_sub(1), ..inner };
         let rows = tr.rows();
         let w = body.width as usize;
         let h = body.height as usize;
-        self.ui.page.set(h);
+        if focused {
+            self.ui.page.set(h);
+        }
         // Only the rows on screen are wrapped and styled, however long the conversation.
         let render = |n: usize| -> Vec<Line<'static>> {
             let r = &rows[n];
@@ -2631,7 +2698,7 @@ impl Painter<'_, '_> {
                 .map(|(k, piece)| {
                     let mut spans = if k == 0 { lead.clone() } else { vec![Span::styled(more.clone(), lead[0].style)] };
                     spans.extend(mark(&piece, style, &tr.query, Style::new().bg(t.yellow).fg(t.bg)));
-                    if n == tr.cursor {
+                    if n == tr.cursor && focused {
                         let used: usize = spans.iter().map(|s| s.content.width()).sum();
                         spans.push(Span::raw(" ".repeat(w.saturating_sub(used))));
                         spans = spans
@@ -2679,24 +2746,6 @@ impl Painter<'_, '_> {
         }
         shown.truncate(h);
         f.render_widget(Paragraph::new(shown), body);
-        let k = |a: Action| self.ui.keymap.hint(a);
-        // Line moves go without saying; the rest are what this view adds.
-        let mut keys = format!(
-            "{}/{} turn · {} {} · {} details · {} outline · {} search · {} filter",
-            k(Action::Left),
-            k(Action::Right),
-            k(Action::ToggleLive),
-            if tr.live { "pause" } else { "live" },
-            k(Action::ToggleDetails),
-            k(Action::Tree),
-            k(Action::Search),
-            k(Action::Filter)
-        );
-        if !tr.query.is_empty() {
-            keys.push_str(" · n/N match");
-        }
-        keys.push_str(&format!(" · {} menu · esc close", k(Action::Leader)));
-        self.keys_line(f, inner, &keys);
         let y = inner.y + inner.height.saturating_sub(1);
         let at = format!("{}/{}", (tr.cursor + 1).min(rows.len()), rows.len());
         f.render_widget(Span::styled(at, Style::new().fg(t.faint)), Rect { y, height: 1, ..inner });

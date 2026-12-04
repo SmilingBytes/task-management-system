@@ -92,6 +92,8 @@ actions! {
 
     ToggleDetails => ("details", "Transcript", ["x"], "Watching a conversation: show or hide thinking and tool output"),
     ToggleLive => ("live", "Transcript", ["L"], "Watching a conversation: refresh it live as the agent works, or stop"),
+    ZoomPane => ("zoom", "Transcript", ["z"], "Watching side by side: the focused conversation alone, or back to all"),
+    Fullscreen => ("fullscreen", "Transcript", ["M"], "Watching a conversation: the whole screen, or boxed in a window"),
     Tree => ("tree", "Transcript", ["T"], "Watching a conversation: outline of prompts, tool calls and summaries to jump to"),
 
     Palette => ("palette", "General", [":"], "Command palette"),

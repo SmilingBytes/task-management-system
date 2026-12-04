@@ -3185,3 +3185,66 @@ fn a_long_conversation_scrolls_with_the_cursor() {
     press(&mut ui, "G");
     assert!(screen(&ui).contains("prompt number 499"));
 }
+
+#[test]
+fn a_tasks_agents_are_watched_side_by_side_with_zoom_and_fullscreen() {
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let ctx = fx.app.ctx();
+    let agents = ["dev:be", "qa:be"].map(|a| crate::domain::AgentSpec::parse(a).unwrap()).to_vec();
+    let request = crate::services::launch::StartRequest { task: t.id, agents, ..Default::default() };
+    let names: Vec<String> =
+        fx.app.launcher(&ctx).start(ME, request).unwrap().into_iter().map(|s| s.session.name).collect();
+    let dir = fx.data.path().join(".claude/projects/-srv-shop");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, said) in names.iter().zip(["Dev writes code", "QA runs tests"]) {
+        let conv = fx.app.store.session(name).unwrap().conversation.unwrap();
+        let line = format!(r#"{{"type":"user","message":{{"content":"{said}"}}}}"#);
+        std::fs::write(dir.join(format!("{conv}.jsonl")), line).unwrap();
+    }
+
+    let mut ui = fx.ui();
+    // Every agent is marked at first; enter opens them side by side.
+    press(&mut ui, "W");
+    let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("no picker: {:?}", ui.dialog) };
+    assert_eq!((p.purpose.clone(), p.marks.as_ref().map(|m| m.len())), (PickPurpose::Watch, Some(2)));
+    assert!(screen(&ui).contains("space  mark") && screen(&ui).contains("● qa@"), "{}", screen(&ui));
+    press(&mut ui, "enter");
+    let s = screen(&ui);
+    assert!(s.contains("Dev writes code") && s.contains("QA runs tests"), "{s}");
+    assert_eq!((ui.transcript.as_ref().unwrap().agent.as_str(), ui.panes.len()), (names[0].as_str(), 1));
+
+    // tab moves the focus; keys act on the focused conversation.
+    press(&mut ui, "tab");
+    assert_eq!(ui.transcript.as_ref().unwrap().agent, names[1]);
+    press(&mut ui, "x");
+    assert!(ui.transcript.as_ref().unwrap().details && !ui.panes[0].details);
+    press(&mut ui, "shift-tab");
+    assert_eq!(ui.transcript.as_ref().unwrap().agent, names[0]);
+
+    // z zooms the focused one and back; M fills the screen and back to the box.
+    press(&mut ui, "z");
+    let s = screen(&ui);
+    assert!(s.contains("Dev writes code") && !s.contains("QA runs tests"), "{s}");
+    press(&mut ui, "z");
+    assert!(screen(&ui).contains("QA runs tests"));
+    let boxed = screen(&ui);
+    press(&mut ui, "M");
+    assert!(ui.watch_full && screen(&ui) != boxed);
+    assert!(!screen(&ui).contains("TMS"), "the header is covered");
+    press(&mut ui, "M");
+    assert_eq!(screen(&ui), boxed);
+
+    // The menu lists them; esc closes every pane.
+    press(&mut ui, ",");
+    assert!(matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.items.iter().any(|i| i.value == "zoom")));
+    press(&mut ui, "esc esc");
+    assert!(ui.transcript.is_none() && ui.panes.is_empty());
+
+    // Space leaves one out.
+    press(&mut ui, "W space enter");
+    assert_eq!((ui.transcript.as_ref().unwrap().agent.as_str(), ui.panes.len()), (names[1].as_str(), 0));
+    press(&mut ui, "z");
+    assert!(ui.toast.as_ref().is_some_and(|t| t.text.contains("Only one")));
+}

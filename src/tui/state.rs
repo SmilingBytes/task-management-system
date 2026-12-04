@@ -211,6 +211,8 @@ pub enum PickPurpose {
     ConfigFilter,
     /// A past agent whose terminal is gone: `watch:<name>` or `resume:<name>`.
     Reopen,
+    /// A task's agents whose conversations to watch side by side; values are session names.
+    Watch,
     /// The watched conversation's prompts, tool calls and summaries; values are entry indices.
     Outline,
     /// The entries that match the watched conversation's search.
@@ -240,6 +242,8 @@ pub struct Picker {
     pub selected: usize,
     /// Present when typing narrows the list.
     pub filter: Option<TextInput>,
+    /// Present when several items can be marked (space) and chosen together (enter).
+    pub marks: Option<BTreeSet<String>>,
 }
 
 impl Picker {
@@ -452,6 +456,14 @@ pub struct Ui<'a> {
     pub detail: Option<Detail>,
     /// An agent's conversation, watched read-only over the views; dialogs open on top of it.
     pub transcript: Option<Transcript>,
+    /// Conversations watched side by side with `transcript`, the focused one,
+    /// which is drawn at `watch_focus` among them.
+    pub panes: Vec<Transcript>,
+    pub watch_focus: usize,
+    /// Only the focused conversation is drawn.
+    pub watch_zoom: bool,
+    /// The watch view fills the screen instead of a window.
+    pub watch_full: bool,
     pub dialog: Option<Dialog>,
     pub pending: Vec<Key>,
     pub toast: Option<Toast>,
@@ -469,6 +481,14 @@ pub struct Ui<'a> {
     me: String,
     version: i64,
     ticks: u64,
+}
+
+/// Whether an agent is starting or working (stale counts: it still holds its task).
+fn agent_working(app: &App, name: &str) -> bool {
+    let ctx = app.ctx();
+    app.store.session(name).is_ok_and(|s| {
+        matches!(s.status(ctx.now(), ctx.lease), AgentStatus::Starting | AgentStatus::Working | AgentStatus::Stale)
+    })
 }
 
 fn clamp(index: &mut usize, len: usize) {
@@ -517,6 +537,10 @@ impl<'a> Ui<'a> {
             config_filter: None,
             detail: None,
             transcript: None,
+            panes: Vec::new(),
+            watch_focus: 0,
+            watch_zoom: false,
+            watch_full: false,
             dialog: None,
             pending: Vec::new(),
             toast: None,
@@ -537,6 +561,7 @@ impl<'a> Ui<'a> {
         ui.column = Stage::ALL.iter().position(|s| !ui.column_tasks(*s).is_empty()).unwrap_or(0);
         if ask_icons {
             ui.dialog = Some(Dialog::Picker(Picker {
+                marks: None,
                 title: "Which line shows three clear symbols?".to_string(),
                 purpose: PickPurpose::Icons,
                 items: [IconSet::Nerd, IconSet::Unicode, IconSet::Ascii]
@@ -699,7 +724,7 @@ impl<'a> Ui<'a> {
                 self.toast = None;
             }
         }
-        if self.ticks.is_multiple_of(WATCH_EVERY) && self.transcript.as_ref().is_some_and(|t| t.live) {
+        if self.ticks.is_multiple_of(WATCH_EVERY) {
             self.refresh_transcript();
         }
         let due = self.ticks.is_multiple_of(SYNC_EVERY);
@@ -1190,7 +1215,7 @@ impl<'a> Ui<'a> {
         }
         match action {
             Leader => false,
-            Tree | ToggleDetails | ToggleLive => false,
+            Tree | ToggleDetails | ToggleLive | ZoomPane | Fullscreen => false,
             PickProject => lists && matches!(view, View::Board | View::List | View::Review),
             Search | Filter => lists && view != View::Projects,
             Sort => lists && matches!(view, View::Board | View::List | View::Review | View::Agents),
@@ -1305,13 +1330,15 @@ impl<'a> Ui<'a> {
 
     pub fn act(&mut self, action: Action) -> Option<Effect> {
         use Action::*;
-        if self.transcript.is_some() && matches!(action, Search | Filter | Tree | ToggleDetails | ToggleLive) {
+        if self.transcript.is_some()
+            && matches!(action, Search | Filter | Tree | ToggleDetails | ToggleLive | ZoomPane | Fullscreen)
+        {
             self.transcript_act(action);
             return None;
         }
         match action {
             // They act only on a watched conversation.
-            Tree | ToggleDetails | ToggleLive => {}
+            Tree | ToggleDetails | ToggleLive | ZoomPane | Fullscreen => {}
             Quit => return Some(Effect::Quit),
             Back => return self.back(),
             Down | Up | Top | Bottom | HalfDown | HalfUp => self.move_selection(action),
@@ -1725,14 +1752,12 @@ impl<'a> Ui<'a> {
                         self.watch(&one);
                     }
                     many => {
-                        let items = many.iter().map(|n| PickItem::new(n, "", format!("watch:{n}"))).collect();
-                        self.pick(
-                            "Watch which agent's conversation? (read-only)",
-                            PickPurpose::Reopen,
-                            items,
-                            0,
-                            false,
-                        );
+                        let items = many.iter().map(|n| PickItem::new(n, "", n)).collect();
+                        self.pick("Watch side by side (read-only)", PickPurpose::Watch, items, 0, false);
+                        // All of them by default; space leaves some out.
+                        if let Some(Dialog::Picker(p)) = &mut self.dialog {
+                            p.marks = Some(many.iter().cloned().collect());
+                        }
                     }
                 }
             }
@@ -2032,6 +2057,7 @@ impl<'a> Ui<'a> {
             items,
             selected,
             filter: filter.then(TextInput::default),
+            marks: None,
         }));
     }
 
@@ -2476,9 +2502,13 @@ impl<'a> Ui<'a> {
         let by = self.scroll_amount(action);
         let t = self.transcript.as_mut()?;
         match action {
-            Back | Open => self.transcript = None,
+            Back | Open => {
+                self.transcript = None;
+                self.panes.clear();
+            }
             Left | Right => t.jump_turn(action == Right),
-            Search | Filter | Tree | ToggleDetails | ToggleLive => self.transcript_act(action),
+            Search | Filter | Tree | ToggleDetails | ToggleLive | ZoomPane | Fullscreen => self.transcript_act(action),
+            NextTab | PrevTab => self.focus_pane(if action == NextTab { 1 } else { -1 }),
             a if a.group() == "General" => return self.act(a),
             _ => {
                 if let Some(by) = by {
@@ -2492,6 +2522,9 @@ impl<'a> Ui<'a> {
     fn transcript_act(&mut self, action: Action) {
         let Some(t) = self.transcript.as_mut() else { return };
         match action {
+            Action::ZoomPane if self.panes.is_empty() => self.say("Only one conversation is open"),
+            Action::ZoomPane => self.watch_zoom = !self.watch_zoom,
+            Action::Fullscreen => self.watch_full = !self.watch_full,
             Action::ToggleLive => {
                 t.live = !t.live;
                 let live = t.live;
@@ -2597,18 +2630,45 @@ impl<'a> Ui<'a> {
 
     /// An agent's conversation, read-only from its stored transcript.
     fn watch(&mut self, name: &str) {
+        self.watch_many(vec![name.to_string()]);
+    }
+
+    /// Agents' conversations side by side, the first one focused. One that
+    /// cannot be read is reported and left out.
+    fn watch_many(&mut self, names: Vec<String>) {
         let app = self.app;
-        match usage::watch(&app.ctx(), &app.cfg, app.home.as_deref(), name) {
-            Ok((source, entries)) => {
-                let mut t = Transcript::new(name.to_string(), entries);
-                t.source = Some(source);
-                // Live while the agent works; a submitted, released or stopped one is read as it is.
-                t.working = self.agent_working(name);
-                t.live = t.working;
-                self.transcript = Some(t);
+        let mut open = Vec::new();
+        let mut failed = None;
+        for name in names {
+            match usage::watch(&app.ctx(), &app.cfg, app.home.as_deref(), &name) {
+                Ok((source, entries)) => {
+                    let mut t = Transcript::new(name.clone(), entries);
+                    t.source = Some(source);
+                    // Live while the agent works; a submitted, released or stopped one is read as it is.
+                    t.working = agent_working(app, &name);
+                    t.live = t.working;
+                    open.push(t);
+                }
+                Err(e) => failed = Some(e),
             }
-            Err(e) => self.fail(e),
         }
+        if let Some(e) = failed {
+            self.fail(e);
+        }
+        if open.is_empty() {
+            return;
+        }
+        self.transcript = Some(open.remove(0));
+        self.panes = open;
+        (self.watch_focus, self.watch_zoom, self.watch_full) = (0, false, false);
+    }
+
+    /// Moves the focus to the next or previous conversation side by side.
+    fn focus_pane(&mut self, by: isize) {
+        let Some(t) = self.transcript.take() else { return };
+        self.panes.insert(self.watch_focus, t);
+        self.watch_focus = (self.watch_focus as isize + by).rem_euclid(self.panes.len() as isize) as usize;
+        self.transcript = Some(self.panes.remove(self.watch_focus));
     }
 
     /// Reads the watched conversation again, so a working agent's new turns
@@ -2616,25 +2676,20 @@ impl<'a> Ui<'a> {
     /// Live refresh stops by itself when the agent submits, gives the task
     /// back or is stopped, after reading its last words.
     fn refresh_transcript(&mut self) {
-        let Some(t) = &mut self.transcript else { return };
-        let _ = t.read_more();
-        let agent = t.agent.clone();
-        let working = self.agent_working(&agent);
-        let Some(t) = &mut self.transcript else { return };
-        let ended = t.working && !working;
-        t.working = working;
-        if ended && t.live {
-            t.live = false;
+        let app = self.app;
+        let mut ended = Vec::new();
+        for t in self.transcript.iter_mut().chain(self.panes.iter_mut()).filter(|t| t.live) {
+            let _ = t.read_more();
+            let working = agent_working(app, &t.agent);
+            if t.working && !working {
+                t.live = false;
+                ended.push(t.agent.clone());
+            }
+            t.working = working;
+        }
+        for agent in ended {
             self.say(format!("{agent} is no longer working: live refresh off"));
         }
-    }
-
-    /// Whether an agent is starting or working (stale counts: it still holds its task).
-    fn agent_working(&self, name: &str) -> bool {
-        let ctx = self.app.ctx();
-        self.app.store.session(name).is_ok_and(|s| {
-            matches!(s.status(ctx.now(), ctx.lease), AgentStatus::Starting | AgentStatus::Working | AgentStatus::Stale)
-        })
     }
 
     /// Continues a past agent in its own conversation (it writes to the transcript).
@@ -2757,6 +2812,13 @@ impl<'a> Ui<'a> {
                     (KeyCode::Esc, _) => return None,
                     // In the leader menu ctrl-c is the listed quit key.
                     (KeyCode::Char('c'), true) if !leader => return None,
+                    (KeyCode::Enter, _) if p.marks.as_ref().is_some_and(|m| !m.is_empty()) => {
+                        let marks = p.marks.unwrap_or_default();
+                        let names =
+                            p.items.iter().filter(|i| marks.contains(&i.value)).map(|i| i.value.clone()).collect();
+                        self.watch_many(names);
+                        return None;
+                    }
                     (KeyCode::Enter, _) => {
                         let value = p.visible().get(p.selected).map(|i| i.value.clone())?;
                         return self.picked(p.purpose, &value);
@@ -2787,6 +2849,13 @@ impl<'a> Ui<'a> {
                             };
                         }
                         Some(a) if leader && p.items.iter().any(|i| i.value == a.name()) => return self.act(a),
+                        Some(Action::ToggleCriterion) if p.marks.is_some() => {
+                            if let (Some(marks), Some(v)) = (&mut p.marks, p.items.get(p.selected).map(|i| &i.value)) {
+                                if !marks.remove(v) {
+                                    marks.insert(v.clone());
+                                }
+                            }
+                        }
                         // The leader menu opens from any list, such as the conversation's outline.
                         Some(Action::Leader) => return self.act(Action::Leader),
                         Some(a) => {
@@ -3384,6 +3453,7 @@ impl<'a> Ui<'a> {
                     }
                 };
             }
+            PickPurpose::Watch => self.watch(value),
             PickPurpose::Outline | PickPurpose::Matches => {
                 if let (Some(t), Ok(i)) = (&mut self.transcript, value.parse::<usize>()) {
                     t.reveal(i);

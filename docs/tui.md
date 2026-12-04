@@ -68,7 +68,7 @@ before the total, e.g. `24h · 1.2M tokens`.
 
 ### Watching a conversation
 
-`W` opens an agent's conversation read-only, at its latest turn, and, while the agent is starting or working, keeps it up to date (`● live` in the title): at the last line the view follows new turns, elsewhere it stays put. A submitted, released or stopped agent's conversation opens paused, and live refresh turns itself off when the agent submits, gives the task back or is stopped, after its last words are shown. Only what the agent appended is read on each refresh, and only the lines on screen are drawn, so long conversations stay quick. Prompts,
+On a task with several agents, `W` lists them all marked: `space` leaves one out or puts it back, and `enter` opens the marked ones side by side in one window, each in its own pane. `W` opens an agent's conversation read-only, at its latest turn, and, while the agent is starting or working, keeps it up to date (`● live` in the title): at the last line the view follows new turns, elsewhere it stays put. A submitted, released or stopped agent's conversation opens paused, and live refresh turns itself off when the agent submits, gives the task back or is stopped, after its last words are shown. Only what the agent appended is read on each refresh, and only the lines on screen are drawn, so long conversations stay quick. Prompts,
 the agent's messages, its turn summaries, tool calls, thinking and tool output
 each have their own mark and colour.
 
@@ -77,6 +77,9 @@ each have their own mark and colour.
 | `j`, `k`, `g g`, `G`, `ctrl-d`, `ctrl-u` | Move the cursor a line, to the first or last line, half a page |
 | `h`, `l` | Previous or next turn: where the user's prompt or the agent's reply begins |
 | `L` | Live refresh on or off |
+| `tab`, `shift-tab` | Side by side: focus the next or previous conversation; keys act on the focused one |
+| `z` | Side by side: the focused conversation alone, or back to all |
+| `M` | Fill the whole screen, or back to the window (the default) |
 | `x` | Show or hide thinking and tool output (long output shows its first lines) |
 | `T` | Outline of prompts, tool calls and summaries; `enter` jumps to one |
 | `/` | Search, ignoring case; lists the matches, then `n`/`N` go to the next or previous one |
