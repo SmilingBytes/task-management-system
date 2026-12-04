@@ -145,7 +145,7 @@ fn the_tui_runs_in_a_real_terminal() {
     for _ in 0..5 {
         pane.keys(&["Tab"]);
     }
-    pane.wait("ctrl-e opens your editor");
+    pane.wait("opens your editor"); // the hint wraps after "ctrl-e" at 140 columns
     pane.keys(&["Tab", "C-e"]);
     pane.wait("written in the editor");
     pane.keys(&["Enter"]);
