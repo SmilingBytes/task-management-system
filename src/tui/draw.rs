@@ -15,7 +15,7 @@ use super::action::Action;
 use super::form::{FieldKind, Form};
 use super::keymap::Key;
 use super::markdown;
-use super::state::{Confirm, ConfirmPurpose, Detail, Dialog, Hit, Picker, Tab, TextView, Ui, View};
+use super::state::{is_files, Confirm, ConfirmPurpose, Detail, Dialog, Hit, Picker, Tab, TextView, Ui, View};
 use crate::cli::render::ago;
 use crate::config::icons::IconSet;
 use crate::domain::agent::{combined_progress, is_paused};
@@ -324,6 +324,37 @@ impl Painter<'_, '_> {
 
     /// A filled pill such as ` key `: in the Nerd tier its end spaces become
     /// rounded caps in the fill colour, so the width stays the same.
+    /// Attached files as one row of tags showing their names, cut to `width`
+    /// with "+N more"; a focused field ends with "+ add files".
+    fn file_tags(&self, paths: &str, width: usize, focused: bool) -> Vec<Span<'static>> {
+        let t = &self.ui.theme;
+        let names: Vec<&str> =
+            paths.lines().filter(|l| !l.trim().is_empty()).map(|l| l.trim().rsplit('/').next().unwrap_or(l)).collect();
+        let add = if focused { "+ add files" } else { "" };
+        if names.is_empty() {
+            let text = if focused { add } else { "-" };
+            return vec![Span::styled(text.to_string(), Style::new().fg(if focused { t.muted } else { t.faint }))];
+        }
+        let tag = Style::new().bg(if focused { t.bg } else { t.selection }).fg(t.text);
+        let (mut spans, mut used) = (Vec::new(), 0);
+        for (n, name) in names.iter().enumerate() {
+            let left = names.len() - n - 1;
+            // Room is kept for the "+N more" a later cut would need.
+            let tail = if left > 0 { format!("+{left} more").width() + 1 } else { add.width() + 1 };
+            let room = width.saturating_sub(used + tail + 3);
+            if room < 4 {
+                spans.push(Span::styled(format!("+{} more", names.len() - n), Style::new().fg(t.muted)));
+                return spans;
+            }
+            let label = fit(name, room.min(28));
+            used += label.width() + 3;
+            spans.extend(self.pill(format!(" {label} "), tag));
+            spans.push(Span::raw(" "));
+        }
+        spans.push(Span::styled(add.to_string(), Style::new().fg(t.muted)));
+        spans
+    }
+
     fn pill(&self, padded: String, style: Style) -> Vec<Span<'static>> {
         let inner = padded.strip_prefix(' ').and_then(|s| s.strip_suffix(' '));
         match (style.bg, inner) {
@@ -2087,7 +2118,8 @@ impl Painter<'_, '_> {
         // Multi-line fields get a text box and fields a blank line between them; on short
         // screens the gaps go first, then the boxes shrink, down to the compact one-row form.
         let layout = |rows: u16, gap: u16| {
-            let heights: Vec<u16> = plain.iter().map(|(_, x)| if x.is_multiline() { rows } else { 1 }).collect();
+            let heights: Vec<u16> =
+                plain.iter().map(|(_, x)| if x.is_multiline() && !is_files(&x.key) { rows } else { 1 }).collect();
             let all = heights.iter().sum::<u16>() + gap * heights.len().saturating_sub(1) as u16;
             (heights, gap, all)
         };
@@ -2170,6 +2202,9 @@ impl Painter<'_, '_> {
                             spans.push(Span::styled(" ▾", Style::new().fg(t.faint)));
                         }
                     }
+                }
+                FieldKind::Text { input, .. } if is_files(&field.key) => {
+                    spans.extend(self.file_tags(&input.value(), value_width, focused));
                 }
                 FieldKind::Text { input, multiline: true } => {
                     // A text box under the value column, filled darker like an input well.
@@ -2272,6 +2307,11 @@ impl Painter<'_, '_> {
                                 Paragraph::new(format!(" {}", fit(&text, w as usize - 1))).style(style),
                                 cell,
                             );
+                        }
+                        FieldKind::Text { input, .. } if key == "files" => {
+                            let mut tags = vec![Span::raw(" ")];
+                            tags.extend(self.file_tags(&input.value(), w as usize - 1, focused));
+                            f.render_widget(Paragraph::new(Line::from(tags)).style(style), cell);
                         }
                         FieldKind::Text { input, .. } => {
                             let (piece, col) = self.text_window(field, input, focused, w as usize - 2);

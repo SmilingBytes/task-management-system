@@ -337,7 +337,7 @@ fn sync_form(form: &mut Form, projects: &[Project]) {
 }
 
 /// The new-task form's `files` and the start dialog's `files.<n>`.
-fn is_files(key: &str) -> bool {
+pub(super) fn is_files(key: &str) -> bool {
     key == "files" || key.starts_with("files.")
 }
 

@@ -2281,8 +2281,17 @@ fn shots() {
     ui.editor_done(
         "Customers save products to a wishlist from the product page.\nThey find the list again on their account page.\nLists are private; guests get none for now.",
     );
+    let attached = tempfile::tempdir().unwrap();
+    let picked: Vec<String> = ["wishlist-mockup.png", "wishlist-spec.pdf", "account-page.fig"]
+        .iter()
+        .map(|n| {
+            let p = attached.path().join(n);
+            std::fs::write(&p, "x").unwrap();
+            p.display().to_string()
+        })
+        .collect();
     press(&mut ui, "tab");
-    ui.editor_done("~/designs/wishlist-mockup.png\n~/docs/wishlist-spec.pdf");
+    ui.files_picked(&picked.join("\n"));
     press(&mut ui, "shift-tab");
     dump_tall(&ui, "rewrite", 46);
 }
