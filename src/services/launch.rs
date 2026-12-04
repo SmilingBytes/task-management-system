@@ -48,6 +48,10 @@ mod tmux {
     /// {keys} is a tmux key name such as `Enter` or `C-c`; `TEXT` types {text} as it is.
     pub const KEYS: &str = "tmux send-keys -t ={session}: {keys}";
     pub const TEXT: &str = "tmux send-keys -t ={session}: -l {text}";
+    /// Pasted text arrives as one paste (bracketed, when the program asks
+    /// for it), so its lines are not each sent with Enter.
+    pub const PASTE: &str =
+        "tmux set-buffer -b tms-paste -- {text} && tmux paste-buffer -p -d -b tms-paste -t ={session}:";
     pub const SEND: &str =
         "tmux send-keys -t ={session}: -l {text} && sleep 0.3 && tmux send-keys -t ={session}: Enter";
     /// Run after a session starts; {session} is filled in as one shell word.
@@ -148,7 +152,9 @@ impl<'a> Launcher<'a> {
     /// add conveniences, so a failing one does not stop the agent.
     fn setup(&self, name: &str) {
         let session = shell_quote(&self.tmux_vars(name)["session"]);
-        for cmd in tmux::SETUP {
+        // With the mouse off in tms, a real tmux terminal leaves it to the terminal too.
+        let off = self.cfg.ui.mouse == "off";
+        for cmd in tmux::SETUP.iter().filter(|c| !(off && c.ends_with("mouse on"))) {
             let _ = self.shell.run(&cmd.replace("{session}", &session), None, &BTreeMap::new());
         }
     }
@@ -769,6 +775,17 @@ impl<'a> Launcher<'a> {
         Ok(())
     }
 
+    /// Pastes text into a running agent or shell as one paste.
+    pub fn paste(&self, name: &str, text: &str) -> Result<()> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        let mut vars = self.tmux_vars(name);
+        vars.insert("text", text.to_string());
+        self.shell.run(&render(tmux::PASTE, &vars)?, None, &BTreeMap::new())?;
+        Ok(())
+    }
+
     /// Types into a running agent: tmux key names, or literal text.
     pub fn send_keys(&self, name: &str, keys: &str, literal: bool) -> Result<()> {
         let mut vars = self.tmux_vars(name);
@@ -1040,6 +1057,7 @@ pub(crate) mod tests {
             l.resize("dev", None).unwrap();
             l.send_keys("dev", "it's", true).unwrap();
             l.send_keys("dev", "C-c", false).unwrap();
+            l.paste("dev", "one\ntwo").unwrap();
         });
         let lines = f.shell.lines();
         assert!(
@@ -1050,6 +1068,10 @@ pub(crate) mod tests {
         assert!(lines.iter().any(|l| l == "tmux set-option -w -t =dev: window-size latest"));
         assert!(lines.iter().any(|l| l.starts_with("tmux send-keys -t =dev: -l ") && l.contains("it")), "{lines:#?}");
         assert!(lines.iter().any(|l| l == "tmux send-keys -t =dev: C-c"));
+        assert!(
+            lines.iter().any(|l| l.contains("set-buffer -b tms-paste -- 'one\ntwo' && tmux paste-buffer -p")),
+            "{lines:#?}"
+        );
     }
 
     struct Fixture {

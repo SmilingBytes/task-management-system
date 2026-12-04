@@ -130,12 +130,23 @@ base = "tokyo-night"
 accent = "#ff9e64"
 ```
 
+## Mouse
+
+`ui.mouse` sets how much the TUI uses the mouse:
+
+| Value | What the mouse does |
+|---|---|
+| `auto` (default) | Clicks, the wheel, drag to copy, and every key cap is a button: in agent terminals, shells and watch mode too, so `ctrl-q detach`, `alt-z zoom`, `alt-W watch` and the rest can be clicked |
+| `on` | All of `auto`, and in agent terminals, shells and the watch view a click focuses a pane, the wheel scrolls the pane under it (up on a live terminal opens watch mode there to scroll back) |
+| `off` | No mouse: the terminal's own selection works, and real tmux terminals leave the mouse alone too |
+
 ## Example
 
 ```toml
 [ui]
 theme = "catppuccin-mocha"
 icons = "nerd"
+mouse = "on"
 
 [agent]
 default_runner = "claude"

@@ -9,6 +9,7 @@ theme = "tokyo-night"
 # auto | nerd | unicode | ascii. "auto" asks once whether Nerd Font glyphs
 # render in your terminal and remembers the answer.
 icons = "auto"
+mouse = "auto"
 # How often the TUI checks the database for changes made by agents.
 refresh_ms = 1000
 # Time range of the token and cost total in the footer: "all", "today", or a

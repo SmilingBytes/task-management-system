@@ -3327,6 +3327,13 @@ fn attached_agents_run_live_in_panes_with_the_watch_views_keys_under_alt() {
     );
     assert!(ui.live.is_some(), "esc does not leave");
 
+    // A paste of several lines is one paste, not a message per line.
+    let before = fx.shell.lines().len();
+    ui.handle_paste("first line\r\nsecond line");
+    let sent = &fx.shell.lines()[before..];
+    assert!(sent.iter().any(|l| l.contains("paste-buffer -p") && l.contains("first line\nsecond line")), "{sent:#?}");
+    assert!(sent.iter().all(|l| !l.contains("send-keys")), "no line is sent with Enter: {sent:#?}");
+
     // alt and a watch key act on the view: focus, zoom, fullscreen, the menu.
     press(&mut ui, "alt-tab");
     assert_eq!(ui.live.as_ref().unwrap().focus, 1);
@@ -3385,4 +3392,54 @@ fn attached_agents_run_live_in_panes_with_the_watch_views_keys_under_alt() {
     press(&mut ui, "ctrl-q");
     assert!(ui.live.is_none());
     assert!(fx.shell.lines().iter().any(|l| l.contains("window-size latest")));
+}
+
+#[test]
+fn the_mouse_detaches_everywhere_and_when_fully_on_focuses_and_scrolls_panes() {
+    let mut fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let ctx = fx.app.ctx();
+    let agents = ["dev:be", "qa:be"].map(|a| crate::domain::AgentSpec::parse(a).unwrap()).to_vec();
+    let request = crate::services::launch::StartRequest { task: t.id, agents, ..Default::default() };
+    let names: Vec<String> =
+        fx.app.launcher(&ctx).start(ME, request).unwrap().into_iter().map(|s| s.session.name).collect();
+    let dir = fx.data.path().join(".claude/projects/-srv-shop");
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in &names {
+        let conv = fx.app.store.session(name).unwrap().conversation.unwrap();
+        std::fs::write(dir.join(format!("{conv}.jsonl")), r#"{"type":"user","message":{"content":"Hi"}}"#).unwrap();
+    }
+
+    // auto: the key caps are buttons, detach included; the panes do not take clicks.
+    {
+        let mut ui = fx.ui();
+        press(&mut ui, "A enter");
+        click(&mut ui, &format!("screen of {}", names[1]));
+        assert_eq!(ui.live.as_ref().unwrap().focus, 0);
+        click(&mut ui, "watch");
+        assert!(ui.transcript.is_some() && ui.live.is_none(), "watch mode by mouse");
+        click(&mut ui, "terminals");
+        click(&mut ui, "detach");
+        assert!(ui.live.is_none());
+    }
+
+    // on: a click focuses a pane, the wheel up on a live terminal scrolls back in watch mode.
+    fx.app.cfg.ui.mouse = "on".into();
+    let mut ui = fx.ui();
+    press(&mut ui, "A enter");
+    click(&mut ui, &format!("screen of {}", names[1]));
+    assert_eq!(ui.live.as_ref().unwrap().focus, 1);
+    let at = find(&screen(&ui), &format!("screen of {}", names[0]));
+    mouse(&mut ui, MouseEventKind::ScrollUp, at);
+    assert!(ui.live.is_none() && !ui.from_live.is_empty());
+    assert_eq!(ui.transcript.as_ref().unwrap().agent, names[0], "the pane under the wheel");
+    click(&mut ui, "terminals");
+    assert!(ui.live.is_some());
+
+    // off: real tmux terminals leave the mouse to the terminal as well.
+    fx.app.cfg.ui.mouse = "off".into();
+    let before = fx.shell.lines().len();
+    fx.app.launcher(&fx.app.ctx()).attach_command(&names[0]).unwrap();
+    assert!(fx.shell.lines()[before..].iter().all(|l| !l.ends_with("mouse on")));
 }

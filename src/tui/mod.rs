@@ -17,7 +17,9 @@ use std::io::{IsTerminal, Write};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyEventKind,
+};
 use ratatui::crossterm::execute;
 use ratatui::DefaultTerminal;
 
@@ -46,6 +48,7 @@ pub fn run(app: &mut App, notice: Option<Error>) -> Result<()> {
             Ok(ui) => ui,
             Err(e) => break Err(e),
         };
+        mouse(&app.cfg);
         if let Some((view, row)) = kept {
             ui.view = view;
             ui.config_row = row;
@@ -90,6 +93,7 @@ fn event_loop(terminal: &mut DefaultTerminal, ui: &mut Ui) -> Result<Option<Stri
             let effect = match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => ui.handle_key(key.into()),
                 Event::Mouse(m) => ui.handle_mouse(m),
+                Event::Paste(text) => ui.handle_paste(&text),
                 _ => None,
             };
             match effect {
@@ -113,13 +117,22 @@ fn event_loop(terminal: &mut DefaultTerminal, ui: &mut Ui) -> Result<Option<Stri
 /// Takes over the terminal: alternate screen, raw mode and mouse reports.
 /// Shift-drag still selects text natively in most terminals.
 fn init() -> DefaultTerminal {
-    let terminal = ratatui::init();
-    let _ = execute!(std::io::stdout(), EnableMouseCapture);
-    terminal
+    ratatui::init()
+}
+
+/// Mouse reports on, unless `ui.mouse` is off: then the terminal's own
+/// selection works. Pastes arrive whole (bracketed), not as typed keys.
+fn mouse(cfg: &crate::config::Config) {
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    let _ = if cfg.ui.mouse == "off" {
+        execute!(std::io::stdout(), DisableMouseCapture)
+    } else {
+        execute!(std::io::stdout(), EnableMouseCapture)
+    };
 }
 
 fn restore() {
-    let _ = execute!(std::io::stdout(), DisableMouseCapture);
+    let _ = execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
 }
 
@@ -137,6 +150,7 @@ fn perform(terminal: &mut DefaultTerminal, ui: &mut Ui, effect: Effect) -> Resul
         Effect::Quit | Effect::Reload(_) => {}
         Effect::Attach(command) => {
             let status = outside(terminal, || Command::new("sh").arg("-c").arg(&command).status())?;
+            mouse(&ui.app.cfg);
             match status {
                 Ok(s) if s.success() => {}
                 Ok(s) => ui.say(format!("tmux ended with {s}")),
@@ -168,7 +182,7 @@ fn perform(terminal: &mut DefaultTerminal, ui: &mut Ui, effect: Effect) -> Resul
                 event::read()?;
             }
         }
-        Effect::Editor(text) => match outside(terminal, || edit(&text))? {
+        Effect::Editor(text) => match outside(terminal, || edit(&text)).inspect(|_| mouse(&ui.app.cfg))? {
             Ok(edited) => ui.editor_done(&edited),
             Err(e) => ui.say(format!("Could not open the editor: {e}")),
         },

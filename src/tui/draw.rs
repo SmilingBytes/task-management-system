@@ -2091,12 +2091,19 @@ impl Painter<'_, '_> {
     }
 
     fn keys_line(&self, f: &mut Frame, inner: Rect, text: &str) {
-        let spans = self.caps(text);
+        // Too wide: the first hints go, so what is drawn is what is clicked.
+        let mut parts: Vec<&str> = text.split(" · ").collect();
+        let width =
+            |parts: &[&str]| self.caps(&parts.join(" · ")).iter().map(|s| s.content.width() as u16).sum::<u16>();
+        while parts.len() > 1 && width(&parts) > inner.width {
+            parts.remove(0);
+        }
+        let text = parts.join(" · ");
+        let spans = self.caps(&text);
         let total: u16 = spans.iter().map(|s| s.content.width() as u16).sum();
         let y = inner.y + inner.height.saturating_sub(1);
         // Each cap is clickable and acts like its key.
         let mut x = (inner.x + inner.width).saturating_sub(total).max(inner.x);
-        let parts: Vec<&str> = text.split(" · ").collect();
         for (n, part) in parts.iter().enumerate() {
             // Same widths as `caps`: the cap is the key plus two, then a space, the label and its gap.
             let (key, label) = part.split_once(' ').unwrap_or((part, ""));
@@ -2623,7 +2630,9 @@ impl Painter<'_, '_> {
             panes.retain(|(_, on)| *on);
         }
         let (rects, keys) = self.pane_frame(f, area, panes.len());
-        for ((tr, on), rect) in panes.iter().zip(rects) {
+        let first = if ui.watch_zoom { ui.watch_focus } else { 0 };
+        for (n, ((tr, on), rect)) in panes.iter().zip(rects).enumerate() {
+            ui.hit(rect, Hit::Pane(first + n));
             self.transcript(f, rect, tr, *on);
         }
         let k = |a: Action| ui.keymap.hint(a);
@@ -2684,6 +2693,7 @@ impl Painter<'_, '_> {
         }
         let (rects, keys) = self.pane_frame(f, area, terms.len());
         for ((n, term), rect) in terms.into_iter().zip(rects) {
+            ui.hit(rect, Hit::Pane(n));
             let focused = n == live.focus;
             let note = if term.gone { "ended" } else { "live terminal" };
             let block =

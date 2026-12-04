@@ -114,6 +114,8 @@ pub enum Hit {
     Field(usize),
     /// One option of a choice field: field index and option index.
     Choice(usize, usize),
+    /// A pane of the watch view or the live terminals, by position on screen.
+    Pane(usize),
     /// A key cap or button: acts as if the key was pressed.
     Press(Key),
 }
@@ -1012,6 +1014,15 @@ impl<'a> Ui<'a> {
             }
             return self.dialog_key(dialog, key);
         }
+        // With the mouse fully on, the wheel acts on the pane under it: a live
+        // terminal scrolls back through watch mode, a conversation scrolls.
+        let full = self.app.cfg.ui.mouse == "on";
+        if let (true, Some(Hit::Pane(n))) = (full, self.hit_at(at.x, at.y)) {
+            self.focus_at(n);
+            if self.live.is_some() && !down {
+                self.live_to_watch();
+            }
+        }
         if self.live.is_some() {
             return None;
         }
@@ -1037,9 +1048,13 @@ impl<'a> Ui<'a> {
             return self.dialog_click(hit);
         }
         if self.transcript.is_some() || self.live.is_some() {
-            // Only its key caps take clicks; the views behind it do not.
+            // Only its key caps take clicks (and its panes, with the mouse fully on); the views behind it do not.
             return match hit {
                 Some(Hit::Press(key)) => self.handle_key(key),
+                Some(Hit::Pane(n)) if self.app.cfg.ui.mouse == "on" => {
+                    self.focus_at(n);
+                    None
+                }
                 _ => None,
             };
         }
@@ -1099,7 +1114,7 @@ impl<'a> Ui<'a> {
             }
             Hit::Action(a) => return self.act(a),
             Hit::Press(key) => return self.handle_key(key),
-            Hit::Dialog | Hit::Item(_) | Hit::Field(_) | Hit::Choice(..) => {}
+            Hit::Dialog | Hit::Item(_) | Hit::Field(_) | Hit::Choice(..) | Hit::Pane(_) => {}
         }
         None
     }
@@ -1168,6 +1183,31 @@ impl<'a> Ui<'a> {
         };
         self.clamp_selection();
         self.load_preview();
+        effect
+    }
+
+    /// Pasted text. A live terminal gets it as one paste, so a text of
+    /// several lines is not sent line by line; elsewhere it is typed in.
+    pub fn handle_paste(&mut self, text: &str) -> Option<Effect> {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        if let (None, Some(live)) = (&self.dialog, &self.live) {
+            let name = live.terms.get(live.focus)?.name.clone();
+            let app = self.app;
+            if let Err(e) = app.launcher(&app.ctx()).paste(&name, &text) {
+                self.fail(e);
+            }
+            self.poll_live();
+            return None;
+        }
+        let mut effect = None;
+        for c in text.chars() {
+            let code = match c {
+                '\n' => KeyCode::Enter,
+                '\t' => KeyCode::Tab,
+                c => KeyCode::Char(c),
+            };
+            effect = self.handle_key(Key::plain(code));
+        }
         effect
     }
 
@@ -2799,6 +2839,15 @@ impl<'a> Ui<'a> {
         self.open_live(names);
         if let Some(live) = &mut self.live {
             live.focus = at;
+        }
+    }
+
+    /// Focuses the `n`th pane on screen, of the live terminals or the watch view.
+    fn focus_at(&mut self, n: usize) {
+        if let Some(live) = &mut self.live {
+            live.focus = n.min(live.terms.len().saturating_sub(1));
+        } else if self.transcript.is_some() && n <= self.panes.len() {
+            self.focus_pane(n as isize - self.watch_focus as isize);
         }
     }
 

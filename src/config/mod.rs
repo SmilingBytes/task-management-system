@@ -34,6 +34,9 @@ pub struct UiConfig {
     pub theme: String,
     /// `auto`, `nerd`, `unicode` or `ascii`.
     pub icons: String,
+    /// `auto`: clicks, the wheel and key caps; `on`: also focusing and
+    /// scrolling the panes of agent terminals and shells; `off`: no mouse.
+    pub mouse: String,
     pub refresh_ms: u64,
     /// Time range of the footer's token and cost total: `all`, `today`, `24h`, `30d` …
     pub usage_range: String,
@@ -267,6 +270,9 @@ impl Config {
         if !["auto", "nerd", "unicode", "ascii"].contains(&self.ui.icons.as_str()) {
             return bad(format!("ui.icons = \"{}\" must be auto, nerd, unicode or ascii", self.ui.icons));
         }
+        if !["auto", "on", "off"].contains(&self.ui.mouse.as_str()) {
+            return bad(format!("ui.mouse = \"{}\" must be auto, on or off", self.ui.mouse));
+        }
         if self.agent.lease_secs < 10 {
             return bad("agent.lease_secs must be at least 10".to_string());
         }
@@ -449,6 +455,7 @@ mod tests {
             ("[ui]\nthem = \"x\"", "unknown field"),
             ("not toml at all [", "expected"),
             ("[ui]\nicons = \"emoji\"", "auto, nerd, unicode or ascii"),
+            ("[ui]\nmouse = \"yes\"", "auto, on or off"),
             ("[ui]\ntheme = \"missing\"", "theme 'missing'"),
             ("[ui]\nrefresh_ms = 5", "at least 100"),
             ("[agent]\nlease_secs = 1", "at least 10"),
