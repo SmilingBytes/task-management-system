@@ -14,7 +14,6 @@ refresh_ms = 1000
 lease_secs = 900        # a claim without a heartbeat for this long is stale
 require_evidence = true # agents must attach evidence before submitting
 default_role = "dev"
-default_host = "tmux"   # tmux | herdr | tuios | rex, or one you define below
 default_runner = "claude"
 default_prompt = "default" # entry of [prompts] new agents start with
 
@@ -40,15 +39,6 @@ timezone = "Europe/Berlin"    # IANA timezone; default UTC
 base = "tokyo-night"
 accent = "#ff9e64"
 selection = "#33467c"
-
-# Another session host. {session}, {dir} and {command} are filled in by tms.
-# [hosts.zellij]
-# bin = "zellij"
-# start = "cd {dir} && zellij --session {session} run -- sh -c {command}"
-# attach = "zellij attach {session}"
-# stop = "zellij delete-session --force {session}"
-# install_hint = "Arch: sudo pacman -S zellij"
-# replace = { "/" = "_", "@" = "_" }
 
 # The agent that rewrites a task written in plain words into its five
 # sections (new-task form, "Rewrite task details"). It runs the runner's

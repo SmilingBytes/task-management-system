@@ -2,7 +2,7 @@
 //!
 //! The crate is layered: [`domain`] holds pure types and rules, [`services`]
 //! the use cases, [`infra`] the SQLite store and the adapters for git,
-//! session hosts and agent runners, and [`cli`] / [`tui`] the two front ends.
+//! tmux and agent runners, and [`cli`] / [`tui`] the two front ends.
 
 pub mod cli;
 pub mod config;

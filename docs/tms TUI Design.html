@@ -92,7 +92,7 @@ pre{margin:0;background:var(--bg);border:1px solid var(--line);border-radius:8px
   <span class="eyebrow">Phase 1 of 3 · UI design · revision 3 · design approved</span>
   <h1>tms: a task board for humans and AI agents</h1>
   <p class="lede">The terminal UI and CLI surface for a Rust task manager where a human defines work, starts agents on it, and reviews the evidence before anything merges. <code>tms</code> is a working name.</p>
-  <div class="new"><b>What changed in this revision.</b> The look is rebuilt: rounded cards, more whitespace, one accent colour per element instead of colour everywhere, quieter bars. You can now start agents on a task from the TUI, choose model, role and count, and resume a task whose agents stopped. Agent sessions and branches follow your naming pattern. <b>Revision 3:</b> the session host (tmux, herdr, rex, tuios, or your own) is chosen in the start dialog and saved with the task, and each task tracks tokens and cost, with cached tokens priced separately.</div>
+  <div class="new"><b>What changed in this revision.</b> The look is rebuilt: rounded cards, more whitespace, one accent colour per element instead of colour everywhere, quieter bars. You can now start agents on a task from the TUI, choose model, role and count, and resume a task whose agents stopped. Agent sessions and branches follow your naming pattern. <b>Revision 3:</b> agents run in tmux, which tms installs when it is missing, and each task tracks tokens and cost, with cached tokens priced separately.</div>
   <p class="gate">Nothing has been written to the repository. Section 10 lists the decisions that need your answer; once you approve, Phase 2 (architecture and plan) starts.</p>
   <nav aria-label="Sections">
     <a href="#ref">1 Reference study</a><a href="#life">2 Lifecycle</a><a href="#naming">3 Naming</a><a href="#board">4 Board</a><a href="#run">5 Start &amp; resume</a><a href="#detail">6 Task detail</a><a href="#review">7 Review</a><a href="#agents">8 Agents &amp; forms</a><a href="#keys">9 Keys, themes, CLI</a><a href="#open">10 Decisions</a>
@@ -212,7 +212,6 @@ pre{margin:0;background:var(--bg);border:1px solid var(--line);border-radius:8px
       <div class="gap"></div>
       <div class="ln"><span class="k">branch</span><span class="cy el">feat/t-42-coupon-codes</span><span class="mu">new, from main, in both repos</span></div>
       <div class="ln"><span class="k">runner</span><span class="el">claude <span class="mu">▾</span></span></div>
-      <div class="ln"><span class="k">host</span><span class="el">tmux <span class="mu">▾</span> &nbsp;<span class="mu">herdr · rex · tuios</span></span><span class="gr">✓ installed</span></div>
       <div class="gap"></div>
       <div class="ln mu"><span style="width:22px">#</span><span style="width:88px">ROLE</span><span style="width:62px">STACK</span><span style="width:90px">MODEL</span><span>SESSION NAME</span></div>
       <div class="ln cur"><span style="width:22px" class="mu">1</span><span style="width:88px">dev <span class="mu">▾</span></span><span style="width:62px">be</span><span style="width:90px">sonnet <span class="mu">▾</span></span><span class="el">dev@feat/t-42-coupon-codes-be</span></div>
@@ -223,18 +222,14 @@ pre{margin:0;background:var(--bg);border:1px solid var(--line);border-radius:8px
       <div class="ln"><span class="btn">Start 3 agents</span><span class="sp"></span><span class="hint"><span class="kc">h l</span>change</span><span class="hint"><span class="kc">a</span>add</span><span class="hint"><span class="kc">d</span>remove</span><span class="hint"><span class="kc">enter</span>start</span><span class="hint"><span class="kc">esc</span>cancel</span></div>
     </fieldset>
   </div></div>
-  <h3>Session host</h3>
-  <p>The host is the terminal multiplexer the agents run inside. tms bundles none of them. The start dialog lists the hosts defined in your config, marks which are installed, and remembers your choice on the task, so resume, attach and stop always go to the same place. If the chosen host is missing, nothing starts and you get a plain message:</p>
-<pre><span class="re b">herdr is not installed</span>
+  <h3>tmux</h3>
+  <p>Agents always run in tmux. When tmux is missing, the TUI, <code>tms run</code>, <code>tms resume</code> and <code>tms attach</code> install it with the system package manager first (brew, apt-get, dnf, yum, pacman, zypper or apk). If that fails, nothing starts and you get a plain message:</p>
+<pre><span class="re b">tmux is not installed and installing it failed</span>
 
-T-42 is set to run its agents in herdr, but the "herdr" command
-was not found on your PATH.
-
-  Install it       <span class="cy">see the install line for herdr in your config</span>
-  Or switch host   press <span class="ac">h</span> / <span class="ac">l</span> on the host row. Installed here: <span class="gr">tmux</span>
+  To install it    <span class="cy">macOS: brew install tmux · Debian/Ubuntu: sudo apt-get install tmux · …</span>
 
 Nothing was started.</pre>
-  <p class="cap">The same message is printed by <code>tms run</code> on the command line, with a non-zero exit code. A host is a small set of command templates (start, attach, is-alive, stop) plus an install hint, so adding another multiplexer is a config entry, not a code change.</p>
+  <p class="cap">The command exits with status 6.</p>
   <div class="two">
     <div>
       <h3>What start does</h3>
@@ -312,7 +307,6 @@ Nothing was started.</pre>
           <div class="ln"><span class="k">stack</span><span>full-stack</span></div>
           <div class="ln"><span class="k">branch</span><span class="el cy">feat/t-42-coupon-codes</span></div>
           <div class="ln"><span class="k">repos</span><span class="el">shop-api · shop-web</span></div>
-          <div class="ln"><span class="k">host</span><span>tmux</span></div>
           <div class="ln"><span class="k">link</span><span class="el ac">linear.app/shop/SF-311</span></div>
           <div class="ln"><span class="k">created</span><span class="mu">today 14:02 · you</span></div>
         </fieldset>
@@ -538,12 +532,6 @@ toggle_theme  = []   <span class="mu"># unbind</span>
 [agents]
 roles = ["dev", "tester", "reviewer"]
 default_runner = "claude"
-default_host   = "tmux"
-
-[hosts.tmux]         <span class="mu"># one entry per multiplexer</span>
-start  = "tmux new-session -d -s {session} -c {dir} {command}"
-attach = "tmux attach -t {session}"
-install_hint = "sudo pacman -S tmux"
 
 [pricing.sonnet]     <span class="mu"># USD per million tokens</span>
 input = …  output = …  cache_write = …  cache_read = …
@@ -595,7 +583,7 @@ tms agent submit T-42 -m "ready for review"</pre>
     <tr><th>#</th><th>Question</th><th>Recommendation</th></tr>
     <tr><td class="m">1</td><td>Name and binary. <code>tms</code> is a placeholder from the repository name.</td><td>Keep <code>tms</code> unless you have a name in mind.</td></tr>
     <tr><td class="m">2</td><td>Stage set: Backlog, Ready, In progress, Review, Done; Blocked as a flag; Paused derived; Cancelled archived.</td><td>As drawn. Fixed stages keep the agent protocol simple.</td></tr>
-    <tr><td class="m">3</td><td>Where do agent sessions run?</td><td><b style="color:var(--green)">Settled.</b> Configurable host, chosen in the start dialog, saved with the task, never bundled, clear message when missing.</td></tr>
+    <tr><td class="m">3</td><td>Where do agent sessions run?</td><td><b style="color:var(--green)">Settled.</b> Always tmux, installed with the system package manager when missing; a clear message if that fails.</td></tr>
     <tr><td class="m">4</td><td>Should approving ever run git?</td><td>Optionally. "Approve and merge" does a local <code>git merge --no-ff</code> into the base branch in each repo, never a push. Approve-only is the default.</td></tr>
     <tr><td class="m">5</td><td>Nerd Font detection, which no terminal can report.</td><td>Default to Nerd icons on a UTF-8 terminal with a one-time first-run prompt to switch to Unicode. Alternative: Unicode by default, Nerd opt-in.</td></tr>
     <tr><td class="m">6</td><td>Two agents with the same role and stack on one task would get the same name, and would also share one checkout of the branch.</td><td>The second gets a number: <code>dev@feat/t-42-coupon-codes-be-2</code>. The start dialog warns that two writing agents in one repository can collide, and suggests a different role instead.</td></tr>

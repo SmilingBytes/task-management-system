@@ -338,7 +338,7 @@ pub struct Data {
     pub preview: Option<Preview>,
 }
 
-/// How many ticks pass between checks of the session hosts and transcripts.
+/// How many ticks pass between checks of tmux and the transcripts.
 const SYNC_EVERY: u64 = 10;
 const TOAST_TICKS: u8 = 8;
 
@@ -578,7 +578,7 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// Checks the session hosts and reads token usage of running agents.
+    /// Checks tmux and reads token usage of running agents.
     fn sync(&mut self) {
         let app = self.app;
         let ctx = app.ctx();
@@ -1132,7 +1132,7 @@ impl<'a> Ui<'a> {
             }
             Search if self.in_agents() => {
                 let field = Field::text("q", "Search", &self.agent_search)
-                    .hint("Matches session, task id or title, role, host or model. Empty clears it.");
+                    .hint("Matches session, task id or title, role or model. Empty clears it.");
                 self.form(FormPurpose::AgentSearch, Form::new("Search agents", vec![field]));
             }
             Filter if self.in_agents() => {
@@ -2065,7 +2065,7 @@ impl<'a> Ui<'a> {
         self.view == View::Agents && self.detail.is_none()
     }
 
-    /// Opens several agents side by side in one window of their host.
+    /// Opens several agents side by side in one tmux window.
     fn attach_many(&mut self, names: &[String]) -> Option<Effect> {
         let app = self.app;
         match app.launcher(&app.ctx()).attach_split(names) {

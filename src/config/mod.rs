@@ -409,12 +409,12 @@ mod tests {
             theme = "mine"
             [agent]
             lease_secs = 60
-            default_host = "herdr"
+            default_host = "x"
             [keys]
             quit = ["Q"]
 
-            [hosts.zellij]
-            bin = "zellij"
+            [hosts.x]
+            bin = "x"
             [pricing."my-model"]
             input = 1.0
             output = 2.0
@@ -430,7 +430,7 @@ mod tests {
         assert_eq!(c.keys["quit"], vec!["Q"]);
         let merged = c.to_toml();
         assert!(
-            !merged.contains("default_host") && !merged.contains("zellij"),
+            !merged.contains("default_host") && !merged.contains("[hosts"),
             "host choices of older files are dropped"
         );
         assert_eq!(c.pricing["my-model"].cache_read, None);

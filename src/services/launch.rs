@@ -764,7 +764,7 @@ pub(crate) mod tests {
         pub(crate) fn lines(&self) -> Vec<String> {
             self.lines.borrow().clone()
         }
-        /// Every terminal session ends, as if the host was restarted.
+        /// Every terminal session ends, as if tmux was restarted.
         pub(crate) fn end_all(&self) {
             self.sessions.borrow_mut().clear();
         }
@@ -1137,7 +1137,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_host_failure_stops_that_session_and_reports_the_rest() {
+    fn a_tmux_failure_stops_that_session_and_reports_the_rest() {
         let f = fixture(&["tmux", "claude"]);
         let t = f.task(Stack::FullStack);
         *f.shell.fail_start.borrow_mut() = Some("coupon-codes-fe".into());
@@ -1167,11 +1167,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn sync_leaves_sessions_alone_when_their_host_is_gone() {
+    fn sync_leaves_sessions_alone_when_tmux_is_gone() {
         let mut f = fixture(&["tmux", "claude"]);
         let t = f.task(Stack::Backend);
         f.start(t.id, &["dev:be"]).unwrap();
-        // The host was uninstalled: tms cannot ask it, so it changes nothing.
+        // tmux was uninstalled: tms cannot ask it, so it changes nothing.
         f.shell = FakeShell::with(&["claude"]);
         assert!(f.with(|l| l.sync()).unwrap().is_empty());
         assert_eq!(f.w.store.sessions_for(t.id).unwrap()[0].state, SessionState::Starting);
@@ -1190,7 +1190,7 @@ pub(crate) mod tests {
         );
         assert!(f.with(|l| l.sync()).unwrap().is_empty(), "both sessions are alive");
 
-        // A person stops one: the host session is killed and the agent is resumable.
+        // A person stops one: the tmux session is killed and the agent is resumable.
         let after = f.with(|l| l.stop(ME, &be, "pausing")).unwrap();
         assert_eq!(after.stage, Stage::InProgress);
         assert!(f.shell.lines().iter().any(|l| l == &format!("tmux kill-session -t ={be}")));
@@ -1215,7 +1215,7 @@ pub(crate) mod tests {
         assert!(f.with(|l| l.sync()).unwrap().is_empty());
         f.with(|l| l.stop(ME, &manual, "")).unwrap();
 
-        // Stopping twice is refused before the host is asked to kill anything.
+        // Stopping twice is refused before tmux is asked to kill anything.
         let kills = f.shell.lines().len();
         assert_eq!(f.with(|l| l.stop(ME, &be, "")).unwrap_err().exit_code(), 4);
         assert_eq!(f.shell.lines().len(), kills);
@@ -1265,7 +1265,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn resume_reuses_the_name_host_and_conversation() {
+    fn resume_reuses_the_name_and_conversation() {
         let f = fixture(&["tmux", "claude"]);
         let t = f.task(Stack::FullStack);
         let l = f.start(t.id, &["dev:be:opus", "dev:fe"]).unwrap();

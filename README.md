@@ -46,7 +46,7 @@ from one keyboard-driven TUI or a scriptable CLI.
 |---|---|
 | Rust 1.89 or newer | Building TMS. SQLite is bundled. |
 | git | Branches and worktrees for agents. |
-| [tmux](https://github.com/tmux/tmux) | The default session host for agents. Other hosts are supported. |
+| [tmux](https://github.com/tmux/tmux) | Where agents run. Installed automatically when missing. |
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | The default agent runner, and the default agent for writing tasks. |
 
 The board and the CLI work without tmux and Claude Code; you need them only to start agents and to write tasks with AI.
@@ -181,7 +181,7 @@ Press `?` in any view for the full list. Every key can be rebound.
 ```text
 tms project  add | edit | list | show
 tms task     add | edit | list | show | move | block | archive | criterion | note | branch
-tms run | resume | attach | stop | agents | hosts | prompts
+tms run | resume | attach | stop | agents | prompts
 tms diff | approve | reject | feedback | audit | usage | brief
 tms agent    next | claim | progress | log | decide | criterion | evidence | usage | submit | release
 tms config [--default | --keys | --icons] | get <key> | set <key> <value>
@@ -197,7 +197,7 @@ Add `--json` to any command that reports data, and run `tms <command> --help` fo
 | `3` | Not found |
 | `4` | Not allowed |
 | `5` | Claim conflict |
-| `6` | Session host or agent runner missing |
+| `6` | tmux or agent runner missing |
 
 ## 🤖 Working with agents
 
@@ -211,7 +211,7 @@ Add `--json` to any command that reports data, and run `tms <command> --help` fo
 - **Extra prompt per agent:** the start dialog has an **EXTRA PROMPT** column, and resuming (`R`) asks for one per agent. It is added after the agent's prompt and may use the placeholders below.
 - An agent silent for 15 minutes is marked stale and can be resumed or taken over.
 
-**Back to TMS from an agent:** press `Ctrl-q`, or click **⏎ back to tms** at the right of the agent's tmux status bar. It returns to the tmux session TMS runs in, or detaches when TMS is not inside tmux. `Ctrl-b d` still works. The key and button come from the tmux host's `setup` commands; they act only in sessions TMS opened, so elsewhere `Ctrl-q` reaches the program as usual.
+**Back to TMS from an agent:** press `Ctrl-q`, or click **⏎ back to tms** at the right of the agent's tmux status bar. It returns to the tmux session TMS runs in, or detaches when TMS is not inside tmux. `Ctrl-b d` still works. TMS sets the key and button up when it opens a session; they act only in sessions TMS opened, so elsewhere `Ctrl-q` reaches the program as usual.
 
 **Watching several agents at once:**
 
@@ -278,24 +278,18 @@ You are {session}. The team on {task}: {agents}.
 Agree the API shape with {@dev-fe} before you write the endpoint.
 ```
 
-### Session hosts
+### tmux
 
-| Host | Status |
-|---|---|
-| `tmux` | Default. Tested end to end. Supports the side-by-side view. |
-| `herdr`, `rex`, `tuios` | Presets written from their documentation. |
-| Your own | Any command templates you define in the config. |
-
-- Hosts are not bundled. If the chosen host is missing, nothing starts and TMS prints how to install it.
-- The host is chosen before start, saved on the task and reused on resume.
-- **Side by side:** a host with `split_start` and `split_add` (tmux has both) opens a `tms-view` session with one pane per agent. Detach one pane with the prefix twice (`ctrl-b ctrl-b d`).
+- Agents always run in tmux; there is nothing to choose or configure.
+- **Installed when missing:** the TUI, `tms run`, `tms resume` and `tms attach` check for tmux first. If it is missing, TMS installs it with the first package manager it finds (`brew`, `apt-get`, `dnf`, `yum`, `pacman`, `zypper` or `apk`, through `sudo` when not root), then carries on. If that fails, nothing starts and TMS prints how to install it by hand (exit status `6`). Agent commands (`tms agent ...`) never install anything.
+- **Side by side:** attaching to several agents opens a `tms-view` session with one pane per agent. Detach one pane with the prefix twice (`ctrl-b ctrl-b d`).
 - **Agents keep running** when the view closes or the next side-by-side attach replaces it.
 
 ## ⚙️ Configuration
 
 - **File:** `~/.config/tms/config.toml`, merged over the built-in defaults. Write only what you change.
 - **Inspect:** `tms config --default` prints every setting with comments; `tms config` prints what TMS actually uses. See also [`config.example.toml`](config.example.toml).
-- **In the TUI:** press `6` for the Configuration view, grouped as ui, time, agent, rewrite, hosts, runners, keys, icons, prompts and pricing. `h`/`l` jump between categories, `enter` edits a setting, a template or the whole file (`ctrl-e` opens `$EDITOR`), `n` adds a template. Changes are checked before they are saved and apply at once.
+- **In the TUI:** press `6` for the Configuration view, grouped as ui, time, agent, rewrite, runners, keys, icons, prompts and pricing. `h`/`l` jump between categories, `enter` edits a setting, a template or the whole file (`ctrl-e` opens `$EDITOR`), `n` adds a template. Changes are checked before they are saved and apply at once.
 - **From the shell:** `tms config set time.timezone Europe/Berlin`, `tms config get keys.quit`, `tms config set pricing."my-model".input 3`. Lists are comma separated (`tms config set keys.quit "ctrl-c, Z Z"`); templates are `tms config set prompts.<name> "..."`.
 - **Back to the default:** set a value to nothing (`tms config set keys.quit ""`).
 - **Safe edits:** your comments and layout are kept, and a value that does not validate is refused without writing anything.
@@ -334,7 +328,6 @@ theme = "catppuccin-mocha"  # tokyo-night | tokyo-night-storm | tokyo-night-day 
 icons = "nerd"              # auto | nerd | unicode | ascii
 
 [agent]
-default_host = "tmux"       # tmux | herdr | tuios | rex, or your own
 default_runner = "claude"
 default_role = "dev"
 default_prompt = "tests-first"
@@ -365,7 +358,7 @@ cache_read = 0.0
 | **Theme** | `tokyo-night` (default), `tokyo-night-storm`, `tokyo-night-day`, `catppuccin-mocha`, `gruvbox-dark`, or your own |
 | **Icons** | `auto`, `nerd`, `unicode` or `ascii` |
 | **Keys** | Every action can be rebound, key sequences included |
-| **Hosts and runners** | Add your own under `[hosts.<name>]` and `[runners.<name>]` |
+| **Runners** | Add your own under `[runners.<name>]` |
 | **Task writing** | Runner, model and prompt under `[rewrite]` |
 | **Pricing** | US dollars per million tokens per model. Costs are estimates, not your invoice. |
 
