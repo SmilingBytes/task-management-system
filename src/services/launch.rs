@@ -37,6 +37,17 @@ mod tmux {
     pub const SPLIT_START: &str = "tmux new-session -d -s {session} -x 240 -y 60 {command}";
     pub const SPLIT_ADD: &str =
         "tmux split-window -h -t ={session}: {command} && tmux select-layout -t ={session}: even-horizontal";
+    /// The visible screen with its colours, then the cursor (`x y shown`) on the last line.
+    /// {format} is tmux's own, passed as a value since templates read braces.
+    pub const CAPTURE: &str =
+        "tmux capture-pane -p -e -t ={session}: && tmux display-message -p -t ={session}: {format}";
+    /// The agent's window takes the size of the pane tms draws it in.
+    pub const RESIZE: &str = "tmux resize-window -t ={session}: -x {width} -y {height}";
+    /// Back to the size of the terminals attached to it, once tms no longer draws it.
+    pub const UNSIZE: &str = "tmux set-option -w -t ={session}: window-size latest";
+    /// {keys} is a tmux key name such as `Enter` or `C-c`; `TEXT` types {text} as it is.
+    pub const KEYS: &str = "tmux send-keys -t ={session}: {keys}";
+    pub const TEXT: &str = "tmux send-keys -t ={session}: -l {text}";
     pub const SEND: &str =
         "tmux send-keys -t ={session}: -l {text} && sleep 0.3 && tmux send-keys -t ={session}: Enter";
     /// Run after a session starts; {session} is filled in as one shell word.
@@ -54,6 +65,9 @@ mod tmux {
         r##"tmux bind -n MouseDown1Status if -F '#{==:#{mouse_status_range},tms-back}' 'if -F "#{client_last_session}" "switch-client -l" detach-client' 'switch-client -t ='"##,
     ];
 }
+
+/// A running agent's screen lines, colour codes included, and its cursor when shown.
+pub type Screen = (Vec<String>, Option<(u16, u16)>);
 
 /// Everything the launcher needs besides the service context.
 pub struct Launcher<'a> {
@@ -721,6 +735,49 @@ impl<'a> Launcher<'a> {
         Ok(out)
     }
 
+    /// A running agent's screen, drawn inside tms: its lines with their
+    /// colour codes, and the cursor when it is shown.
+    pub fn screen(&self, name: &str) -> Result<Screen> {
+        let mut vars = self.tmux_vars(name);
+        vars.insert("format", "#{cursor_x} #{cursor_y} #{cursor_flag}".into());
+        let out = self.shell.run(&render(tmux::CAPTURE, &vars)?, None, &BTreeMap::new())?;
+        if !out.ok() {
+            return Err(Error::NotAllowed(format!("'{name}' is not running in tmux")));
+        }
+        let mut lines: Vec<String> = out.stdout.lines().map(str::to_string).collect();
+        let cursor = lines.pop().and_then(|l| {
+            let mut n = l.split_whitespace().map(|w| w.parse::<u16>().ok());
+            let (x, y, shown) = (n.next()??, n.next()??, n.next()??);
+            (shown == 1).then_some((x, y))
+        });
+        Ok((lines, cursor))
+    }
+
+    /// Sizes a running agent's window to the pane it is drawn in, or, with
+    /// `None`, gives it back to the terminals attached to it.
+    pub fn resize(&self, name: &str, size: Option<(u16, u16)>) -> Result<()> {
+        let line = match size {
+            Some((w, h)) => {
+                let mut vars = self.tmux_vars(name);
+                vars.insert("width", w.to_string());
+                vars.insert("height", h.to_string());
+                render(tmux::RESIZE, &vars)?
+            }
+            None => render(tmux::UNSIZE, &self.tmux_vars(name))?,
+        };
+        self.shell.run(&line, None, &BTreeMap::new())?;
+        Ok(())
+    }
+
+    /// Types into a running agent: tmux key names, or literal text.
+    pub fn send_keys(&self, name: &str, keys: &str, literal: bool) -> Result<()> {
+        let mut vars = self.tmux_vars(name);
+        vars.insert(if literal { "text" } else { "keys" }, keys.to_string());
+        let line = render(if literal { tmux::TEXT } else { tmux::KEYS }, &vars)?;
+        self.shell.run(&line, None, &BTreeMap::new())?;
+        Ok(())
+    }
+
     /// The command that attaches a terminal to a running agent.
     pub fn attach_command(&self, name: &str) -> Result<String> {
         let session = self.ctx.store.session(name)?;
@@ -895,6 +952,15 @@ pub(crate) mod tests {
             if line.starts_with("claude -p") {
                 return Ok(self.answer.borrow().clone());
             }
+            // A running agent's screen: a coloured prompt line, then the cursor.
+            if line.contains("capture-pane") {
+                let session = Self::word_after(line, "-t").trim_end_matches(':').trim_matches('\'');
+                if !self.sessions.borrow().contains(session) {
+                    return Ok(CmdOutput { code: 1, ..Default::default() });
+                }
+                let stdout = format!("\x1b[1;32m❯\x1b[0m screen of {session}\n\n2 0 1\n");
+                return Ok(CmdOutput { code: 0, stdout, ..Default::default() });
+            }
             let code = if line.contains("new-session") {
                 if self.fail_start.borrow().as_deref().is_some_and(|needle| line.contains(needle)) {
                     return Ok(CmdOutput { code: 1, stdout: String::new(), stderr: "duplicate session".into() });
@@ -922,6 +988,31 @@ pub(crate) mod tests {
             };
             Ok(CmdOutput { code, ..Default::default() })
         }
+    }
+
+    #[test]
+    fn a_running_agents_screen_is_read_sized_and_typed_into() {
+        let f = fixture(&["tmux", "claude"]);
+        f.shell.sessions.borrow_mut().insert("dev".into());
+        f.with(|l| {
+            let (lines, cursor) = l.screen("dev").unwrap();
+            assert_eq!((lines.len(), cursor), (2, Some((2, 0))));
+            assert!(lines[0].contains("screen of dev"));
+            assert!(l.screen("gone").is_err());
+            l.resize("dev", Some((80, 20))).unwrap();
+            l.resize("dev", None).unwrap();
+            l.send_keys("dev", "it's", true).unwrap();
+            l.send_keys("dev", "C-c", false).unwrap();
+        });
+        let lines = f.shell.lines();
+        assert!(
+            lines.iter().any(|l| l.contains("display-message -p -t =dev: '#{cursor_x} #{cursor_y} #{cursor_flag}'")),
+            "{lines:#?}"
+        );
+        assert!(lines.iter().any(|l| l == "tmux resize-window -t =dev: -x 80 -y 20"), "{lines:#?}");
+        assert!(lines.iter().any(|l| l == "tmux set-option -w -t =dev: window-size latest"));
+        assert!(lines.iter().any(|l| l.starts_with("tmux send-keys -t =dev: -l ") && l.contains("it")), "{lines:#?}");
+        assert!(lines.iter().any(|l| l == "tmux send-keys -t =dev: C-c"));
     }
 
     struct Fixture {

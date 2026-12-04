@@ -13,6 +13,7 @@ use super::action::Action;
 use super::draw::fit;
 use super::form::{Field, Form, FormEvent, TextInput};
 use super::keymap::{seq_to_string, Key, Keymap, Lookup};
+use super::live::{tmux_key, Live, Term};
 use super::transcript::{Kind, Transcript};
 use crate::cli::{render, App};
 use crate::config::edit::{self as config_edit, Setting};
@@ -464,6 +465,9 @@ pub struct Ui<'a> {
     pub watch_zoom: bool,
     /// The watch view fills the screen instead of a window.
     pub watch_full: bool,
+    /// Running agents' terminals, drawn here like the watch view (and with
+    /// its zoom and fullscreen); typing goes to the focused one.
+    pub live: Option<Live>,
     pub dialog: Option<Dialog>,
     pub pending: Vec<Key>,
     pub toast: Option<Toast>,
@@ -541,6 +545,7 @@ impl<'a> Ui<'a> {
             watch_focus: 0,
             watch_zoom: false,
             watch_full: false,
+            live: None,
             dialog: None,
             pending: Vec::new(),
             toast: None,
@@ -1006,6 +1011,9 @@ impl<'a> Ui<'a> {
             }
             return self.dialog_key(dialog, key);
         }
+        if self.live.is_some() {
+            return None;
+        }
         if let Some(t) = &mut self.transcript {
             t.move_by(if down { 3 } else { -3 });
             return None;
@@ -1027,7 +1035,7 @@ impl<'a> Ui<'a> {
         if self.dialog.is_some() {
             return self.dialog_click(hit);
         }
-        if self.transcript.is_some() {
+        if self.transcript.is_some() || self.live.is_some() {
             // Only its key caps take clicks; the views behind it do not.
             return match hit {
                 Some(Hit::Press(key)) => self.handle_key(key),
@@ -1140,6 +1148,7 @@ impl<'a> Ui<'a> {
         self.selection = None;
         let effect = match self.dialog.take() {
             Some(dialog) => self.dialog_key(dialog, key),
+            None if self.live.is_some() => self.live_key(key),
             None if self.transcript.is_some() => self.transcript_key(key),
             None => {
                 self.pending.push(key);
@@ -1209,6 +1218,9 @@ impl<'a> Ui<'a> {
         let task =
             self.selected_task_id().filter(|_| !lists || matches!(view, View::Board | View::List | View::Review));
         let task_or_agent = task.is_some() || (agents && !self.agent_rows().is_empty());
+        if self.live.is_some() {
+            return matches!(action, ZoomPane | Fullscreen | Attach) || action.group() == "General" && action != Leader;
+        }
         if self.transcript.is_some() {
             return matches!(action, Search | Filter)
                 || matches!(action.group(), "Transcript" | "General") && action != Leader;
@@ -1248,6 +1260,7 @@ impl<'a> Ui<'a> {
             Palette | Help | UsageRange | CycleTheme | Refresh | Quit => (5, "General"),
             Search | Filter | Sort => (3, "Find"),
             _ => match action.group() {
+                "Transcript" if self.live.is_some() => (0, "Terminal"),
                 "Transcript" => (0, "Conversation"),
                 "Task" if view == Some(View::Projects) => (0, "Project"),
                 "Task" if view == Some(View::Config) => (0, "Settings"),
@@ -1288,6 +1301,7 @@ impl<'a> Ui<'a> {
         };
         let watching = self.transcript.is_some();
         let text = match (action, view) {
+            (Attach, _) if self.live.is_some() => "Open the focused agent in a real tmux terminal",
             (Search, _) if watching => "Search the conversation; n and N move between matches",
             (Filter, _) if watching => "Show only some kinds of entries, or only matches",
             (New, None) => "Add a note to the task",
@@ -1330,6 +1344,9 @@ impl<'a> Ui<'a> {
 
     pub fn act(&mut self, action: Action) -> Option<Effect> {
         use Action::*;
+        if self.live.is_some() && matches!(action, ZoomPane | Fullscreen | Attach) {
+            return self.live_act(action);
+        }
         if self.transcript.is_some()
             && matches!(action, Search | Filter | Tree | ToggleDetails | ToggleLive | ZoomPane | Fullscreen)
         {
@@ -1833,6 +1850,7 @@ impl<'a> Ui<'a> {
                     .map(|a| PickItem::new(self.keymap.keys_for(a).join(", "), self.describe(a), a.name()))
                     .collect();
                 let here = match (&self.transcript, &self.detail) {
+                    _ if self.live.is_some() => "Terminal".to_string(),
                     (Some(_), _) => "Conversation".to_string(),
                     (None, Some(d)) => format!("{} · {}", format_id(d.task), d.tab.label()),
                     (None, None) => self.view.label().to_string(),
@@ -2440,13 +2458,16 @@ impl<'a> Ui<'a> {
         self.view == View::Agents && self.detail.is_none()
     }
 
-    /// Opens several agents side by side in one tmux window.
+    /// Opens running agents' terminals side by side, drawn here.
     fn attach_many(&mut self, names: &[String]) -> Option<Effect> {
         let app = self.app;
-        match app.launcher(&app.ctx()).attach_split(names) {
-            Ok(command) => return Some(Effect::Attach(command)),
-            Err(e) => self.fail(e),
+        let ctx = app.ctx();
+        let launcher = app.launcher(&ctx);
+        if let Err(e) = names.iter().try_for_each(|n| launcher.attach_command(n).map(drop)) {
+            self.fail(e);
+            return None;
         }
+        self.open_live(names.to_vec());
         None
     }
 
@@ -2465,7 +2486,10 @@ impl<'a> Ui<'a> {
         }
         if *purpose == PickPurpose::Attach {
             match app.launcher(&app.ctx()).attach_command(name) {
-                Ok(command) => return Some(Effect::Attach(command)),
+                Ok(_) => {
+                    self.open_live(vec![name.to_string()]);
+                    return None;
+                }
                 Err(e) => match app.store.session(name) {
                     // A past agent whose terminal is gone: watch it, or resume its conversation.
                     Ok(s) if s.launched() && s.conversation.is_some() => {
@@ -2702,11 +2726,119 @@ impl<'a> Ui<'a> {
         }
     }
 
+    /// Running agents' terminals in panes, boxed, the first one focused.
+    fn open_live(&mut self, names: Vec<String>) {
+        self.transcript = None;
+        self.panes.clear();
+        self.live = Some(Live { terms: names.into_iter().map(Term::new).collect(), focus: 0 });
+        (self.watch_zoom, self.watch_full) = (false, false);
+        self.poll_live();
+    }
+
+    /// Reads every live terminal's screen again, first giving each tmux
+    /// window the size of the pane it is drawn in.
+    pub fn poll_live(&mut self) {
+        let app = self.app;
+        let ctx = app.ctx();
+        let launcher = app.launcher(&ctx);
+        let Some(live) = &mut self.live else { return };
+        for term in &mut live.terms {
+            let size = term.size.get();
+            if size != term.sized && size != (0, 0) && !term.gone {
+                let _ = launcher.resize(&term.name, Some(size));
+                term.sized = size;
+            }
+            match launcher.screen(&term.name) {
+                Ok((lines, cursor)) => (term.lines, term.cursor, term.gone) = (lines, cursor, false),
+                Err(_) => term.gone = true,
+            }
+        }
+    }
+
+    /// Back from the live terminals; their windows get their own size back.
+    fn close_live(&mut self) {
+        let app = self.app;
+        let ctx = app.ctx();
+        let launcher = app.launcher(&ctx);
+        for term in self.live.take().map(|l| l.terms).unwrap_or_default() {
+            if !term.gone && term.sized != (0, 0) {
+                let _ = launcher.resize(&term.name, None);
+            }
+        }
+    }
+
+    /// Keys in the live terminals: typing goes to the focused agent; alt
+    /// with a key of the watch view acts on the view (alt-z zoom, alt-M
+    /// fullscreen, alt-tab or alt-h/j/k/l focus, alt-, the menu); ctrl-q goes back.
+    fn live_key(&mut self, key: Key) -> Option<Effect> {
+        use Action::*;
+        if key.ctrl && key.code == KeyCode::Char('q') {
+            self.close_live();
+            return None;
+        }
+        if key.alt {
+            if let Lookup::Action(a) = self.keymap.lookup(&[Key { alt: false, ..key }]) {
+                let by = match a {
+                    NextTab | Right => Some(1),
+                    PrevTab | Left => Some(-1),
+                    Down => Some(2),
+                    Up => Some(-2),
+                    _ => None,
+                };
+                match a {
+                    _ if by.is_some() => {
+                        self.live.as_mut()?.move_focus(by.unwrap_or(0));
+                        return None;
+                    }
+                    Back => {
+                        self.close_live();
+                        return None;
+                    }
+                    ZoomPane | Fullscreen | Attach => return self.live_act(a),
+                    Leader => return self.act(Leader),
+                    a if a.group() == "General" => return self.act(a),
+                    _ => {}
+                }
+            }
+        }
+        let live = self.live.as_mut()?;
+        let name = live.terms.get(live.focus)?.name.clone();
+        let (keys, literal) = tmux_key(key)?;
+        let app = self.app;
+        if let Err(e) = app.launcher(&app.ctx()).send_keys(&name, &keys, literal) {
+            self.fail(e);
+        }
+        // What was typed shows at once, not at the next poll.
+        self.poll_live();
+        None
+    }
+
+    fn live_act(&mut self, action: Action) -> Option<Effect> {
+        let live = self.live.as_ref()?;
+        match action {
+            Action::ZoomPane if live.terms.len() < 2 => self.say("Only one terminal is open"),
+            Action::ZoomPane => self.watch_zoom = !self.watch_zoom,
+            Action::Fullscreen => self.watch_full = !self.watch_full,
+            Action::Attach => {
+                // A real terminal, for what drawing it here cannot show.
+                let name = live.terms.get(live.focus)?.name.clone();
+                self.close_live();
+                let app = self.app;
+                match app.launcher(&app.ctx()).attach_command(&name) {
+                    Ok(command) => return Some(Effect::Attach(command)),
+                    Err(e) => self.fail(e),
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+
     /// Continues a past agent in its own conversation (it writes to the transcript).
     fn reopen(&mut self, name: &str) -> Option<Effect> {
         let app = self.app;
         match app.launcher(&app.ctx()).reopen(name) {
-            Ok(command) => return Some(Effect::Attach(command)),
+            Ok(_) => self.open_live(vec![name.to_string()]),
             Err(e) => self.fail(e),
         }
         None

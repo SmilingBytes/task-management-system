@@ -87,6 +87,25 @@ each have their own mark and colour.
 | `,` | Leader menu, also from the outline, the matches and the filter |
 | `esc` | Close |
 
+### Agent terminals
+
+Attach (`A`), resume (`R`) and *Resume conversation* open running agents'
+terminals inside TMS, in the same frame as the watch view: boxed by default,
+two to a row. Everything you type goes to the focused agent, `esc` included.
+The view's own keys are `alt` with the watch view's key:
+
+| Keys | Action |
+|---|---|
+| `alt-tab`, `alt-shift-tab`, `alt-h/j/k/l` | Focus the next, previous, left, below, above or right terminal |
+| `alt-z` | The focused terminal alone, or back to all |
+| `alt-M` | Fill the whole screen, or back to the window |
+| `alt-,` | Leader menu |
+| `alt-A` | Open the focused agent in a real tmux terminal (`ctrl-q` there comes back) |
+| `ctrl-q` | Back to TMS; the agents keep running |
+
+TMS reads each terminal from tmux ten times a second and sizes its tmux window
+to the pane; the window gets its own size back when you leave.
+
 Press `?` in any view for the full list, or run `tms config --keys`. Every key
 can be [rebound](configuration.md#keys).
 

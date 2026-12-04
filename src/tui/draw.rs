@@ -12,8 +12,10 @@ use ratatui::Frame;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::action::Action;
+use super::ansi;
 use super::form::{FieldKind, Form};
 use super::keymap::Key;
+use super::live::{Live, Term};
 use super::markdown;
 use super::state::{
     is_files, Confirm, ConfirmPurpose, Detail, Dialog, Hit, PickPurpose, Picker, Tab, TextView, Ui, View,
@@ -170,10 +172,14 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
         },
     }
     p.footer(f, foot);
-    if let Some(tr) = &ui.transcript {
+    if ui.transcript.is_some() || ui.live.is_some() {
         for cell in f.buffer_mut().content.iter_mut() {
             cell.set_fg(t.faint);
         }
+    }
+    if let Some(live) = &ui.live {
+        p.live(f, area, live);
+    } else if let Some(tr) = &ui.transcript {
         p.watch(f, area, tr);
     }
     if let Some(dialog) = &ui.dialog {
@@ -2611,23 +2617,13 @@ impl Painter<'_, '_> {
     /// highlighted, boxed in a window or on the whole screen, its keys below.
     fn watch(&self, f: &mut Frame, area: Rect, focused: &Transcript) {
         let ui = self.ui;
-        let t = &ui.theme;
         let mut panes: Vec<(&Transcript, bool)> = ui.panes.iter().map(|p| (p, false)).collect();
         panes.insert(ui.watch_focus.min(panes.len()), (focused, true));
         if ui.watch_zoom {
             panes.retain(|(_, on)| *on);
         }
-        let outer = if ui.watch_full {
-            area
-        } else {
-            let most = if panes.len() > 1 { area.width } else { 150 };
-            centered(area, area.width.saturating_sub(4).clamp(20, most), area.height.saturating_sub(2))
-        };
-        ui.hit(outer, Hit::Dialog);
-        f.render_widget(Clear, outer);
-        f.render_widget(Block::new().style(Style::new().bg(t.panel).fg(t.text)), outer);
-        let [body, keys] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(outer);
-        for ((tr, on), rect) in panes.iter().zip(pane_grid(body, panes.len())) {
+        let (rects, keys) = self.pane_frame(f, area, panes.len());
+        for ((tr, on), rect) in panes.iter().zip(rects) {
             self.transcript(f, rect, tr, *on);
         }
         let k = |a: Action| ui.keymap.hint(a);
@@ -2652,6 +2648,66 @@ impl Painter<'_, '_> {
         }
         let full = if ui.watch_full { "boxed" } else { "fullscreen" };
         line.push_str(&format!(" · {} {full} · {} menu · esc close", k(Action::Fullscreen), k(Action::Leader)));
+        self.keys_line(f, keys, &line);
+    }
+
+    /// The frame both the watch view and live terminals sit in: boxed in a
+    /// window or the whole screen, `n` panes two to a row, a keys row below.
+    fn pane_frame(&self, f: &mut Frame, area: Rect, n: usize) -> (Vec<Rect>, Rect) {
+        let ui = self.ui;
+        let outer = if ui.watch_full {
+            area
+        } else {
+            let most = if n > 1 { area.width } else { 150 };
+            centered(area, area.width.saturating_sub(4).clamp(20, most), area.height.saturating_sub(2))
+        };
+        ui.hit(outer, Hit::Dialog);
+        f.render_widget(Clear, outer);
+        f.render_widget(Block::new().style(Style::new().bg(ui.theme.panel).fg(ui.theme.text)), outer);
+        let [body, keys] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(outer);
+        (pane_grid(body, n), keys)
+    }
+
+    /// Running agents' terminals as tmux last showed them, the focused one
+    /// with its cursor; the view's keys are alt and a watch key.
+    fn live(&self, f: &mut Frame, area: Rect, live: &Live) {
+        let ui = self.ui;
+        let t = &ui.theme;
+        let mut terms: Vec<(usize, &Term)> = live.terms.iter().enumerate().collect();
+        if ui.watch_zoom {
+            terms.retain(|(n, _)| *n == live.focus);
+        }
+        let (rects, keys) = self.pane_frame(f, area, terms.len());
+        for ((n, term), rect) in terms.into_iter().zip(rects) {
+            let focused = n == live.focus;
+            let note = if term.gone { "ended" } else { "live terminal" };
+            let block =
+                self.panel(&format!("{} · {note}", term.name), focused).style(Style::new().bg(t.panel).fg(t.text));
+            let inner = block.inner(rect);
+            f.render_widget(block, rect);
+            term.size.set((inner.width, inner.height));
+            let lines: Vec<Line<'static>> =
+                term.lines.iter().take(inner.height as usize).map(|l| ansi::line(l)).collect();
+            f.render_widget(Paragraph::new(lines), inner);
+            if let Some((x, y)) = term.cursor.filter(|_| focused && ui.dialog.is_none()) {
+                if x < inner.width && y < inner.height {
+                    f.set_cursor_position(Position::new(inner.x + x, inner.y + y));
+                }
+            }
+        }
+        let k = |a: Action| format!("alt-{}", ui.keymap.hint(a));
+        let mut line = String::new();
+        if live.terms.len() > 1 {
+            let zoom = if ui.watch_zoom { "all" } else { "zoom" };
+            line.push_str(&format!("{} pane · {} {zoom} · ", k(Action::NextTab), k(Action::ZoomPane)));
+        }
+        let full = if ui.watch_full { "boxed" } else { "fullscreen" };
+        line.push_str(&format!(
+            "{} {full} · {} menu · {} real tmux · ctrl-q back",
+            k(Action::Fullscreen),
+            k(Action::Leader),
+            k(Action::Attach)
+        ));
         self.keys_line(f, keys, &line);
     }
 

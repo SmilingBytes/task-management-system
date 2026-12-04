@@ -64,7 +64,7 @@ In the TUI (board, task detail and Agents view):
 | `R` | **Resume conversation:** stopped or stale agents go back to work on the task with a prompt; finished agents (submitted, or the task is Done) continue in their own conversation. An agent still running in tmux is not restarted: a prompt is typed into its terminal and you are attached. The CLI equivalent is `tms resume T-1 [session] -p "prompt"`. |
 | `W` | **Watch conversation:** read-only, from the stored transcript; marked agents (or a task's chosen agents) side by side; move, jump between turns, outline, search and filter it ([keys](tui.md#watching-a-conversation)) |
 | `X` | **Stop agent:** one, or all running, working and stale ones |
-| `A` | **Attach.** On an agent whose terminal is gone it asks *Watch conversation* or *Resume conversation*. |
+| `A` | **Attach,** inside TMS ([keys](tui.md#agent-terminals)). On an agent whose terminal is gone it asks *Watch conversation* or *Resume conversation*. |
 
 ## Worktrees
 

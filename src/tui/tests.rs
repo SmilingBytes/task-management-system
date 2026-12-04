@@ -192,6 +192,11 @@ pub(crate) fn screen_sized(ui: &Ui, width: u16, height: u16) -> String {
     out
 }
 
+/// The agents whose terminals are open in the live view.
+pub(crate) fn live(ui: &Ui) -> Vec<String> {
+    ui.live.as_ref().map(|l| l.terms.iter().map(|t| t.name.clone()).collect()).unwrap_or_default()
+}
+
 pub(crate) fn screen(ui: &Ui) -> String {
     screen_sized(ui, 130, 36)
 }
@@ -918,8 +923,9 @@ fn start_dialog_launches_agents_in_tmux() {
     let s = screen(&ui);
     assert!(s.contains("dev@feat/t-1-coupon-codes-be") && s.contains("starting") && s.contains("A  attach"), "{s}");
     assert_eq!(ui.selected_task_id(), Some(1));
-    let attach = press(&mut ui, "A");
-    assert!(matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("tmux attach-session -t =")), "{attach:?}");
+    assert_eq!(press(&mut ui, "A"), None);
+    assert_eq!(live(&ui).len(), 1, "drawn here, not handed to tmux");
+    press(&mut ui, "ctrl-q");
 
     // Group, filter and search the agents; mark two and attach side by side.
     press(&mut ui, "S j enter");
@@ -940,12 +946,9 @@ fn start_dialog_launches_agents_in_tmux() {
     press(&mut ui, "space space");
     assert_eq!(ui.agent_marks.len(), 2);
     assert!(screen(&ui).contains("2 marked"));
-    let before = fx.shell.lines().len();
-    let attach = press(&mut ui, "A");
-    assert!(matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("=tms-view")), "{attach:?}");
-    let split = &fx.shell.lines()[before..];
-    assert!(split.iter().any(|l| l.contains("split-window -h -t =tms-view:")), "{split:#?}");
-    press(&mut ui, "esc");
+    assert_eq!(press(&mut ui, "A"), None);
+    assert_eq!(live(&ui).len(), 2, "marked agents side by side");
+    press(&mut ui, "ctrl-q esc");
     assert!(ui.agent_marks.is_empty());
     press(&mut ui, "S enter");
 
@@ -954,11 +957,11 @@ fn start_dialog_launches_agents_in_tmux() {
     assert!(ui.detail.is_some());
     press(&mut ui, "A");
     assert!(screen(&ui).contains("Attach to which agent?") && screen(&ui).contains("All 2 side by side"));
-    let attach = press(&mut ui, "j j enter");
-    assert!(matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("-fe")), "{attach:?}");
-    press(&mut ui, "A");
-    let attach = press(&mut ui, "enter");
-    assert!(matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("=tms-view")), "{attach:?}");
+    press(&mut ui, "j j enter");
+    assert!(live(&ui).len() == 1 && live(&ui)[0].ends_with("-fe"), "{:?}", live(&ui));
+    press(&mut ui, "ctrl-q A enter");
+    assert_eq!(live(&ui).len(), 2);
+    press(&mut ui, "ctrl-q");
 
     press(&mut ui, "X");
     assert!(screen(&ui).contains("Stop which agent?") && screen(&ui).contains("All 2"));
@@ -988,23 +991,19 @@ fn start_dialog_launches_agents_in_tmux() {
     assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-be");
     assert!(fx.shell.lines()[before..].iter().any(|l| l.contains("Rebase on main first")));
     // All: the stopped one restarts, the running one is attached to.
-    let attach = press(&mut ui, "R enter enter");
+    press(&mut ui, "R enter enter");
     assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-fe, dev@feat/t-1-coupon-codes-be");
-    assert!(
-        matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("=dev@feat/t-1-coupon-codes-be")),
-        "{attach:?}"
-    );
+    assert_eq!(live(&ui), ["dev@feat/t-1-coupon-codes-be"]);
+    press(&mut ui, "ctrl-q");
     // Both run now: R offers to attach, or to type a prompt into one.
     press(&mut ui, "R");
     assert!(screen(&ui).contains("running: attach, or type a prompt"), "{}", screen(&ui));
     press(&mut ui, "j enter");
     type_text(&mut ui, "Check CI");
     let before = fx.shell.lines().len();
-    let attach = press(&mut ui, "enter");
-    assert!(
-        matches!(&attach, Some(Effect::Attach(cmd)) if cmd.contains("=dev@feat/t-1-coupon-codes-be")),
-        "{attach:?}"
-    );
+    press(&mut ui, "enter");
+    assert_eq!(live(&ui), ["dev@feat/t-1-coupon-codes-be"]);
+    press(&mut ui, "ctrl-q");
     let sent = &fx.shell.lines()[before..];
     assert!(sent.iter().any(|l| l.contains("send-keys") && l.contains("Check CI")), "{sent:?}");
     assert!(!sent.iter().any(|l| l.contains("new-session")), "nothing restarts: {sent:?}");
@@ -1014,10 +1013,10 @@ fn start_dialog_launches_agents_in_tmux() {
     // A stopped agent's terminal is gone: A offers to watch it read-only or resume its conversation.
     assert_eq!(press(&mut ui, "G A"), None);
     assert!(screen(&ui).contains("Watch conversation") && screen(&ui).contains("Resume conversation"));
-    let attach = press(&mut ui, "j enter");
-    assert!(matches!(&attach, Some(Effect::Attach(c)) if c.contains("tmux attach-session")), "{attach:?}");
+    press(&mut ui, "j enter");
+    assert_eq!(live(&ui).len(), 1);
     assert!(fx.shell.lines().iter().any(|l| l.contains("new-session") && l.contains("claude --resume")));
-    press(&mut ui, "esc");
+    press(&mut ui, "ctrl-q");
 }
 
 #[test]
@@ -1067,13 +1066,14 @@ fn attach_works_from_every_task_view_in_every_stage() {
         ui.reload();
         let board = format!("1 h h h h{}", " l".repeat(column));
         for keys in [format!("{board} A"), "2 A".to_string(), format!("{board} enter A")] {
-            let effect = press(ui, &keys);
-            assert!(
-                matches!(&effect, Some(Effect::Attach(c)) if c.contains(&format!("={name}"))),
-                "{what}: {keys} gave {effect:?}, toast {:?}",
+            press(ui, &keys);
+            assert_eq!(
+                live(ui),
+                std::slice::from_ref(&name),
+                "{what}: {keys}, toast {:?}",
                 ui.toast.as_ref().map(|t| t.text.clone())
             );
-            press(ui, "esc");
+            press(ui, "ctrl-q esc");
         }
     };
     check(&mut ui, 2, "in progress, agent starting");
@@ -1216,8 +1216,9 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
         press(&mut ui, "k");
     }
     assert_eq!(click(&mut ui, &dev), None, "the first click selects");
-    let attach = click(&mut ui, &dev);
-    assert!(matches!(&attach, Some(Effect::Attach(c)) if c.contains(&format!("={dev}"))), "{attach:?}");
+    click(&mut ui, &dev);
+    assert_eq!(live(&ui), std::slice::from_ref(&dev));
+    press(&mut ui, "ctrl-q");
     // An agent without a terminal is explained, not attached.
     assert_eq!(click(&mut ui, &qa), None);
     assert_eq!(click(&mut ui, &qa), None);
@@ -1236,8 +1237,8 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     let dev_usage = s.lines().find(|l| l.contains("1.00M tok · $")).unwrap_or_else(|| panic!("{s}"));
     assert!(!dev_usage.contains("500.0k"), "{dev_usage}");
     assert!(s.lines().any(|l| l.contains("500.0k tok · —") && !l.contains("1.00M")), "{s}");
-    let attach = click(&mut ui, "dev@feat/t-1");
-    assert!(matches!(&attach, Some(Effect::Attach(c)) if c.contains(&format!("={dev}"))), "{attach:?}");
+    click(&mut ui, "dev@feat/t-1");
+    assert_eq!(live(&ui), [dev]);
 }
 
 #[test]
@@ -2938,8 +2939,8 @@ fn past_agents_can_be_viewed_read_only_or_resumed_in_their_conversation() {
 
     // Resume: a done task's agent continues in its own conversation, unclaimed.
     press(&mut ui, "esc");
-    let open = press(&mut ui, "R");
-    assert!(matches!(&open, Some(Effect::Attach(c)) if c.contains(&format!("={dev}"))), "{open:?}");
+    press(&mut ui, "R");
+    assert_eq!(live(&ui), std::slice::from_ref(&dev));
     assert!(fx.shell.lines().iter().any(|l| l.contains("new-session") && l.contains(&format!("--resume {conv}"))));
     assert_eq!(fx.app.store.session(&dev).unwrap().state, crate::domain::SessionState::Submitted);
 }
@@ -3258,4 +3259,75 @@ fn a_tasks_agents_are_watched_side_by_side_with_zoom_and_fullscreen() {
     assert_eq!((ui.transcript.as_ref().unwrap().agent.as_str(), ui.panes.len()), (names[1].as_str(), 0));
     press(&mut ui, "z");
     assert!(ui.toast.as_ref().is_some_and(|t| t.text.contains("Only one")));
+}
+
+#[test]
+fn attached_agents_run_live_in_panes_with_the_watch_views_keys_under_alt() {
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let ctx = fx.app.ctx();
+    let agents = ["dev:be", "qa:be"].map(|a| crate::domain::AgentSpec::parse(a).unwrap()).to_vec();
+    let request = crate::services::launch::StartRequest { task: t.id, agents, ..Default::default() };
+    let names: Vec<String> =
+        fx.app.launcher(&ctx).start(ME, request).unwrap().into_iter().map(|s| s.session.name).collect();
+    let mut ui = fx.ui();
+
+    // All side by side, drawn here: each screen in its pane, boxed.
+    press(&mut ui, "A enter");
+    assert_eq!(live(&ui), names);
+    let s = screen(&ui);
+    assert!(s.contains(&format!("screen of {}", names[0])) && s.contains(&format!("screen of {}", names[1])), "{s}");
+    assert!(s.contains("live terminal") && s.contains("alt-,") && s.contains("ctrl-q"), "{s}");
+    // Each tmux window takes its pane's size.
+    ui.poll_live();
+    assert!(fx.shell.lines().iter().any(|l| l.contains("resize-window") && l.contains(&names[0])));
+
+    // Plain keys, esc included, are typed into the focused agent.
+    let before = fx.shell.lines().len();
+    press(&mut ui, "h i enter esc ctrl-c");
+    let sent: Vec<String> = fx.shell.lines()[before..].iter().filter(|l| l.contains("send-keys")).cloned().collect();
+    assert_eq!(sent.len(), 5, "{sent:#?}");
+    assert!(sent.iter().all(|l| l.contains(&names[0])));
+    assert!(
+        sent[0].ends_with("-l h")
+            && sent[2].ends_with(" Enter")
+            && sent[3].ends_with(" Escape")
+            && sent[4].ends_with(" C-c")
+    );
+    assert!(ui.live.is_some(), "esc does not leave");
+
+    // alt and a watch key act on the view: focus, zoom, fullscreen, the menu.
+    press(&mut ui, "alt-tab");
+    assert_eq!(ui.live.as_ref().unwrap().focus, 1);
+    press(&mut ui, "a");
+    assert!(fx.shell.lines().last().unwrap().contains(&names[1]), "typing follows the focus");
+    press(&mut ui, "alt-h");
+    assert_eq!(ui.live.as_ref().unwrap().focus, 0);
+    press(&mut ui, "alt-z");
+    let s = screen(&ui);
+    assert!(s.contains(&format!("screen of {}", names[0])) && !s.contains(&format!("screen of {}", names[1])), "{s}");
+    press(&mut ui, "alt-z alt-M");
+    assert!(ui.watch_full && !screen(&ui).contains("TMS"));
+    press(&mut ui, "alt-M alt-,");
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.title.contains("Terminal") && p.items.iter().any(|i| i.value == "zoom") && p.items.iter().all(|i| i.value != "live")),
+        "{:?}",
+        ui.dialog
+    );
+    press(&mut ui, "esc");
+    assert!(ui.dialog.is_none() && ui.live.is_some());
+
+    // alt-A opens the focused one in a real tmux terminal.
+    let real = press(&mut ui, "alt-A");
+    assert!(matches!(&real, Some(Effect::Attach(c)) if c.contains(&names[0])), "{real:?}");
+    assert!(ui.live.is_none());
+
+    // ctrl-q goes back, and the windows get their own size again.
+    press(&mut ui, "A enter");
+    screen(&ui);
+    ui.poll_live();
+    press(&mut ui, "ctrl-q");
+    assert!(ui.live.is_none());
+    assert!(fx.shell.lines().iter().any(|l| l.contains("window-size latest")));
 }
