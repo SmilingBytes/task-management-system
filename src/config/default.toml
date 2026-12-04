@@ -92,8 +92,8 @@ timezone = "UTC"
 [runners.claude]
 bin = "claude"
 models = ["sonnet", "opus", "haiku", "fable"]
-start = "claude [--model {model}] --session-id {conversation} --name {session} {prompt}"
-resume = "claude --resume {conversation} {prompt}"
+start = "claude [--model {model}] [--settings {allow_read}] --session-id {conversation} --name {session} {prompt}"
+resume = "claude --resume {conversation} [--settings {allow_read}] {prompt}"
 # Opens a past conversation as it is, with no new prompt (`tms reopen`).
 # Claude only appends to the transcript; earlier lines are never rewritten.
 reopen = "claude --resume {conversation}"

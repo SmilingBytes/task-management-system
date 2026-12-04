@@ -152,6 +152,29 @@ impl<'a> Launcher<'a> {
         Ok(file.display().to_string())
     }
 
+    /// Where a session's attached files are kept, one path per line, so a
+    /// resumed agent gets the same files and read grant.
+    fn files_file(&self, session: &str) -> std::path::PathBuf {
+        self.data_dir.join("files").join(format!("{}.txt", session.replace(['/', '@'], "_")))
+    }
+
+    /// Saves the files attached to a starting agent; none clears an old list.
+    fn keep_files(&self, session: &str, files: &[String]) -> Result<()> {
+        let file = self.files_file(session);
+        if files.is_empty() {
+            let _ = std::fs::remove_file(file);
+            return Ok(());
+        }
+        std::fs::create_dir_all(self.data_dir.join("files"))?;
+        std::fs::write(file, files.join("\n"))?;
+        Ok(())
+    }
+
+    /// The files a session was started with; none when it had none.
+    fn kept_files(&self, session: &str) -> Vec<String> {
+        std::fs::read_to_string(self.files_file(session)).unwrap_or_default().lines().map(String::from).collect()
+    }
+
     /// Runs the runner inside tmux. `start_prompt` is the template a new
     /// agent starts with; `None` resumes, with the runner's resume template
     /// when it has one.
@@ -164,6 +187,7 @@ impl<'a> Launcher<'a> {
         extra: &str,
         files: &[String],
     ) -> Result<Launched> {
+        let allow_read = crate::services::files::allow_read(files);
         let files = crate::services::files::section(files);
         let resume = start_prompt.is_none();
         let brief_file = self.write_brief(task, &session.name)?;
@@ -194,6 +218,7 @@ impl<'a> Launcher<'a> {
             ("prompt", prompt),
             ("brief", brief_file.clone()),
             ("task", key.clone()),
+            ("allow_read", allow_read),
         ]);
         let template = match (&runner.resume, resume) {
             (Some(r), true) => r,
@@ -362,7 +387,10 @@ impl<'a> Launcher<'a> {
         for (i, (((session, prompt), spec), runner)) in
             sessions.iter().zip(prompts).zip(&req.agents).zip(runners).enumerate()
         {
-            match self.spawn(runner, &task, session, Some(prompt), spec.extra.as_deref().unwrap_or(""), &spec.files) {
+            let spawned = self.keep_files(&session.name, &spec.files).and_then(|_| {
+                self.spawn(runner, &task, session, Some(prompt), spec.extra.as_deref().unwrap_or(""), &spec.files)
+            });
+            match spawned {
                 Ok(l) => started.push(l),
                 Err(e) => {
                     for s in &sessions[i..] {
@@ -525,7 +553,7 @@ impl<'a> Launcher<'a> {
         let session = agents::register_launch(ctx, actor, task.id, claim, info)?;
         // A fresh conversation is a new agent: it gets the default starting prompt.
         let start = if keep { None } else { Some(self.cfg.prompt(&self.cfg.agent.default_prompt)?) };
-        self.spawn(runner, task, &session, start, extra, &[]).inspect_err(|_| {
+        self.spawn(runner, task, &session, start, extra, &self.kept_files(&session.name)).inspect_err(|_| {
             let _ = agents::stop(ctx, "system", &session.name, "failed to resume");
         })
     }
@@ -1232,10 +1260,35 @@ pub(crate) mod tests {
         assert!(lines[0].contains("## Attached files") && lines[0].contains("- /docs/spec.pdf"), "{}", lines[0]);
         assert!(!lines[0].contains("a.png"), "each agent gets only its own files");
         assert!(
+            lines[0].contains(r#"--settings '\''{"permissions":{"allow":["Read(//docs/spec.pdf)"]}}'\''"#),
+            "{}",
+            lines[0]
+        );
+        assert!(
             lines[1].contains(r"-fe '\''## Attached files") && lines[1].contains("- /docs/a.png\n- /docs/b.md"),
             "{}",
             lines[1]
         );
+    }
+
+    #[test]
+    fn a_resumed_agent_keeps_its_attached_files_and_read_grant() {
+        let f = fixture(&["tmux", "claude"]);
+        let t = f.task(Stack::FullStack);
+        let mut agents = vec![AgentSpec::parse("dev:be").unwrap(), AgentSpec::parse("dev:fe").unwrap()];
+        agents[0].files = vec!["/docs/spec.pdf".into()];
+        let l = f.with(|l| l.start(ME, StartRequest { task: t.id, agents, ..Default::default() })).unwrap();
+        let names: Vec<String> = l.iter().map(|l| l.session.name.clone()).collect();
+        for name in &names {
+            f.with(|l| l.stop(ME, name, "")).unwrap();
+        }
+        let before = f.shell.lines().len();
+        f.with(|l| l.resume(ME, t.id, &names, &BTreeMap::new())).unwrap();
+        let lines: Vec<String> =
+            f.shell.lines()[before..].iter().filter(|l| l.contains("new-session")).cloned().collect();
+        assert!(lines[0].contains("claude --resume") && lines[0].contains("--settings"), "{}", lines[0]);
+        assert!(lines[0].contains("Read(//docs/spec.pdf)") && lines[0].contains("- /docs/spec.pdf"), "{}", lines[0]);
+        assert!(!lines[1].contains("--settings") && !lines[1].contains("Attached files"), "{}", lines[1]);
     }
 
     #[test]
