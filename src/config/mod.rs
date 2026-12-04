@@ -48,6 +48,11 @@ pub struct UiConfig {
     pub refresh_ms: u64,
     /// Time range of the footer's token and cost total: `all`, `today`, `24h`, `30d` …
     pub usages: String,
+    /// How each view opens: `fullscreen` or `boxed` in a window.
+    pub attach_view: String,
+    pub resume_view: String,
+    pub watch_view: String,
+    pub shell_view: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -290,6 +295,16 @@ impl Config {
         if !["tint", "fade", "frost"].contains(&self.ui.backdrop_effect.as_str()) {
             return bad(format!("ui.backdrop_effect = \"{}\" must be tint, fade or frost", self.ui.backdrop_effect));
         }
+        for (key, v) in [
+            ("attach_view", &self.ui.attach_view),
+            ("resume_view", &self.ui.resume_view),
+            ("watch_view", &self.ui.watch_view),
+            ("shell_view", &self.ui.shell_view),
+        ] {
+            if !["fullscreen", "boxed"].contains(&v.as_str()) {
+                return bad(format!("ui.{key} = \"{v}\" must be fullscreen or boxed"));
+            }
+        }
         if theme::parse_color(&self.ui.backdrop_color).is_none() {
             return bad(format!("ui.backdrop_color = \"{}\" must be a colour such as #000000", self.ui.backdrop_color));
         }
@@ -488,6 +503,7 @@ mod tests {
             ("[ui]\nbackdrop_color = \"dark\"", "a colour such as"),
             ("[ui]\nbackdrop_effect = \"blur\"", "tint, fade or frost"),
             ("[ui]\nbackdrop_opacity = 101", "0 to 100"),
+            ("[ui]\nwatch_view = \"window\"", "fullscreen or boxed"),
             ("[ui]\ntheme = \"missing\"", "theme 'missing'"),
             ("[ui]\nrefresh_ms = 5", "at least 100"),
             ("[agent]\nlease_secs = 1", "at least 10"),

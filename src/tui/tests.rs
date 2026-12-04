@@ -3306,17 +3306,18 @@ fn a_tasks_agents_are_watched_side_by_side_with_zoom_and_fullscreen() {
     assert!(s.contains("Dev writes code") && !s.contains("QA runs tests"), "{s}");
     press(&mut ui, "z");
     assert!(screen(&ui).contains("QA runs tests"));
-    let boxed = screen(&ui);
+    // Fullscreen by default (ui.watch_view); M boxes it and back.
+    assert!(ui.watch_full && !screen(&ui).contains("TMS"), "the header is covered");
+    let full = screen(&ui);
     press(&mut ui, "M");
-    assert!(ui.watch_full && screen(&ui) != boxed);
-    assert!(!screen(&ui).contains("TMS"), "the header is covered");
-    press(&mut ui, "M");
-    assert_eq!(screen(&ui), boxed);
+    assert!(!ui.watch_full && screen(&ui) != full);
     // Boxed, the screen behind shows through frosted: its text faded toward its background.
     let mut terminal = Terminal::new(TestBackend::new(130, 36)).unwrap();
     terminal.draw(|f| draw(f, &ui)).unwrap();
     let corner = terminal.backend().buffer()[(0, 0)].clone();
     assert!(corner.bg != ui.theme.bg && corner.fg != ui.theme.text, "{corner:?}");
+    press(&mut ui, "M");
+    assert_eq!(screen(&ui), full);
 
     // The menu lists them; esc closes every pane.
     press(&mut ui, ",");
@@ -3343,6 +3344,36 @@ fn a_tasks_agents_are_watched_side_by_side_with_zoom_and_fullscreen() {
 }
 
 #[test]
+fn each_view_opens_fullscreen_or_boxed_as_its_setting_says() {
+    let mut fx = Fx::empty(&["tmux", "claude"]);
+    fx.app.cfg.ui.attach_view = "boxed".into();
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let ctx = fx.app.ctx();
+    let agents = vec![crate::domain::AgentSpec::parse("dev:be").unwrap()];
+    let request = crate::services::launch::StartRequest { task: t.id, agents, ..Default::default() };
+    let name = fx.app.launcher(&ctx).start(ME, request).unwrap().remove(0).session.name;
+    let dir = fx.data.path().join(".claude/projects/-srv-shop");
+    std::fs::create_dir_all(&dir).unwrap();
+    let conv = fx.app.store.session(&name).unwrap().conversation.unwrap();
+    std::fs::write(dir.join(format!("{conv}.jsonl")), r#"{"type":"user","message":{"content":"hi"}}"#).unwrap();
+
+    let mut ui = fx.ui();
+    // Attach is boxed; watch keeps its fullscreen default.
+    press(&mut ui, "A enter");
+    assert!(ui.live.is_some() && !ui.watch_full);
+    press(&mut ui, "ctrl-q W");
+    assert!(ui.transcript.is_some() && ui.watch_full);
+    press(&mut ui, "esc");
+    drop(ui);
+    // Back to fullscreen.
+    fx.app.cfg.ui.attach_view = "fullscreen".into();
+    let mut ui = fx.ui();
+    press(&mut ui, "A enter");
+    assert!(ui.live.is_some() && ui.watch_full);
+}
+
+#[test]
 fn attached_agents_run_live_in_panes_with_the_watch_views_keys_under_alt() {
     let fx = Fx::empty(&["tmux", "claude"]);
     fx.project("shop");
@@ -3354,7 +3385,7 @@ fn attached_agents_run_live_in_panes_with_the_watch_views_keys_under_alt() {
         fx.app.launcher(&ctx).start(ME, request).unwrap().into_iter().map(|s| s.session.name).collect();
     let mut ui = fx.ui();
 
-    // All side by side, drawn here: each screen in its pane, boxed.
+    // All side by side, drawn here: each screen in its pane, fullscreen.
     press(&mut ui, "A enter");
     assert_eq!(live(&ui), names);
     let s = screen(&ui);
@@ -3418,8 +3449,10 @@ fn attached_agents_run_live_in_panes_with_the_watch_views_keys_under_alt() {
     press(&mut ui, "alt-z");
     let s = screen(&ui);
     assert!(s.contains(&format!("screen of {}", names[0])) && !s.contains(&format!("screen of {}", names[1])), "{s}");
-    press(&mut ui, "alt-z alt-M");
+    press(&mut ui, "alt-z");
     assert!(ui.watch_full && !screen(&ui).contains("TMS"));
+    press(&mut ui, "alt-M");
+    assert!(!ui.watch_full);
     press(&mut ui, "alt-M alt-,");
     assert!(
         matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.title.contains("Terminal") && p.items.iter().any(|i| i.value == "zoom") && p.items.iter().all(|i| i.value != "live")),
@@ -3458,7 +3491,7 @@ fn attached_agents_run_live_in_panes_with_the_watch_views_keys_under_alt() {
     press(&mut ui, "alt-W esc");
     assert_eq!(live(&ui), names);
     // Fullscreen stays fullscreen both ways, and boxed stays boxed.
-    press(&mut ui, "alt-M alt-W");
+    press(&mut ui, "alt-W");
     assert!(ui.transcript.is_some() && ui.watch_full);
     press(&mut ui, "W");
     assert!(ui.live.is_some() && ui.watch_full);
@@ -3572,7 +3605,7 @@ fn a_live_terminal_in_control_mode_is_read_when_it_writes_and_typed_into_without
     let mut ui = fx.ui();
     let on = socket.clone();
     ui.connect = Box::new(move |session| Control::start(Some(&on), session));
-    ui.open_live(vec!["w".into()]);
+    ui.open_live(vec!["w".into()], "boxed");
     let until = |ui: &mut Ui, what: &dyn Fn(&Ui) -> bool| {
         for _ in 0..100 {
             ui.pump_live();

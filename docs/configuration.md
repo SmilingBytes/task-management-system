@@ -47,6 +47,10 @@ tms config set keys.quit ""                      # back to the default
 | | `icons` | `auto` | `auto`, `nerd`, `unicode` or `ascii`. `auto` asks once whether Nerd Font glyphs render and remembers the answer. |
 | | `refresh_ms` | `1000` | How often the TUI checks for changes made by agents, in ms (at least 100) |
 | | `usages` | `today` | Time range of the footer's token and cost total: `all`, `today`, or a length back from now such as `1h`, `12h`, `24h`, `30d`, `90m`, `2w`. `U` in the TUI picks one and saves it here |
+| | `attach_view` | `fullscreen` | How attached agent terminals open: `fullscreen` or `boxed` in a window. `M` (`alt-M` in terminals) switches it there |
+| | `resume_view` | `fullscreen` | The same for resumed agents and resumed conversations |
+| | `watch_view` | `fullscreen` | The same for watched conversations |
+| | `shell_view` | `fullscreen` | The same for task shells (`t`) |
 | `[agent]` | `lease_secs` | `900` | An agent without a heartbeat this long is stale and may be resumed or taken over |
 | | `require_evidence` | `true` | Agents must attach evidence before they submit |
 | | `default_role` | `dev` | Role of a newly started agent |

@@ -1805,7 +1805,7 @@ impl<'a> Ui<'a> {
                     .filter(|s| self.agent_marks.contains(&s.name))
                     .map(|s| s.name.clone())
                     .collect();
-                return self.attach_many(&names);
+                return self.attach_many(&names, &self.app.cfg.ui.attach_view);
             }
             Attach => return self.session_action(PickPurpose::Attach, "Attach to"),
             StopAgent => return self.session_action(PickPurpose::Stop, "Stop"),
@@ -2519,7 +2519,7 @@ impl<'a> Ui<'a> {
             self.fail(e);
         }
         if !names.is_empty() {
-            self.open_live(names);
+            self.open_live(names, &app.cfg.ui.shell_view);
         }
     }
 
@@ -2528,7 +2528,7 @@ impl<'a> Ui<'a> {
     }
 
     /// Opens running agents' terminals side by side, drawn here.
-    fn attach_many(&mut self, names: &[String]) -> Option<Effect> {
+    fn attach_many(&mut self, names: &[String], view: &str) -> Option<Effect> {
         let app = self.app;
         let ctx = app.ctx();
         let launcher = app.launcher(&ctx);
@@ -2536,7 +2536,7 @@ impl<'a> Ui<'a> {
             self.fail(e);
             return None;
         }
-        self.open_live(names.to_vec());
+        self.open_live(names.to_vec(), view);
         None
     }
 
@@ -2551,12 +2551,12 @@ impl<'a> Ui<'a> {
                     return None;
                 }
             };
-            return self.attach_many(&names);
+            return self.attach_many(&names, &app.cfg.ui.attach_view);
         }
         if *purpose == PickPurpose::Attach {
             match app.launcher(&app.ctx()).attach_command(name) {
                 Ok(_) => {
-                    self.open_live(vec![name.to_string()]);
+                    self.open_live(vec![name.to_string()], &app.cfg.ui.attach_view);
                     return None;
                 }
                 Err(e) => match app.store.session(name) {
@@ -2763,7 +2763,8 @@ impl<'a> Ui<'a> {
         }
         self.transcript = Some(open.remove(0));
         self.panes = open;
-        (self.watch_focus, self.watch_zoom, self.watch_full) = (0, false, false);
+        (self.watch_focus, self.watch_zoom) = (0, false);
+        self.watch_full = app.cfg.ui.watch_view == "fullscreen";
     }
 
     /// Moves the focus to the next or previous conversation side by side.
@@ -2795,8 +2796,9 @@ impl<'a> Ui<'a> {
         }
     }
 
-    /// Running agents' terminals in panes, boxed, the first one focused.
-    pub(crate) fn open_live(&mut self, names: Vec<String>) {
+    /// Running agents' terminals in panes, fullscreen or boxed as `view`
+    /// (a `ui.*_view` setting) says, the first one focused.
+    pub(crate) fn open_live(&mut self, names: Vec<String>, view: &str) {
         self.transcript = None;
         self.panes.clear();
         self.controls.clear();
@@ -2807,7 +2809,7 @@ impl<'a> Ui<'a> {
             }
         }
         self.live = Some(Live { terms: names.into_iter().map(Term::new).collect(), focus: 0 });
-        (self.watch_zoom, self.watch_full) = (false, false);
+        (self.watch_zoom, self.watch_full) = (false, view == "fullscreen");
         self.poll_live();
     }
 
@@ -2921,9 +2923,8 @@ impl<'a> Ui<'a> {
         self.panes.clear();
         let names = std::mem::take(&mut self.from_live);
         let at = names.iter().position(|n| Some(n) == focused.as_ref()).unwrap_or(0);
-        let full = self.watch_full;
-        self.open_live(names);
-        self.watch_full = full;
+        let view = if self.watch_full { "fullscreen" } else { "boxed" };
+        self.open_live(names, view);
         if let Some(live) = &mut self.live {
             live.focus = at;
         }
@@ -3040,7 +3041,7 @@ impl<'a> Ui<'a> {
     fn reopen(&mut self, name: &str) -> Option<Effect> {
         let app = self.app;
         match app.launcher(&app.ctx()).reopen(name) {
-            Ok(_) => self.open_live(vec![name.to_string()]),
+            Ok(_) => self.open_live(vec![name.to_string()], &app.cfg.ui.resume_view),
             Err(e) => self.fail(e),
         }
         None
@@ -3777,7 +3778,7 @@ impl<'a> Ui<'a> {
         self.say(format!("Resumed {}", l.iter().map(|x| x.session.name.as_str()).collect::<Vec<_>>().join(", ")));
         self.reload();
         let running: Vec<String> = l.iter().filter(|x| x.running).map(|x| x.session.name.clone()).collect();
-        Ok(if running.is_empty() { None } else { self.attach_many(&running) })
+        Ok(if running.is_empty() { None } else { self.attach_many(&running, &app.cfg.ui.resume_view) })
     }
 
     fn picked(&mut self, purpose: PickPurpose, value: &str) -> Option<Effect> {
