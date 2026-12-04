@@ -1143,7 +1143,7 @@ fn footer_usage_total_follows_the_saved_time_range() {
         press(&mut ui, "U G enter ctrl-u");
         type_text(&mut ui, "3y");
         assert_eq!(press(&mut ui, "enter"), None);
-        assert!(screen(&ui).contains("must be all, today"));
+        assert!(form_error(&ui).contains("must be all, today"), "{}", form_error(&ui));
         press(&mut ui, "ctrl-u");
         type_text(&mut ui, "3d");
         assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved ui.usage_range".into())));
