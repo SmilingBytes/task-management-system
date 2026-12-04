@@ -37,6 +37,10 @@ pub struct UiConfig {
     /// `auto`: clicks, the wheel and key caps; `on`: also focusing and
     /// scrolling the panes of agent terminals and shells; `off`: no mouse.
     pub mouse: String,
+    /// How the screen behind a popup is pushed back: `tint` (darkened toward
+    /// the backdrop colour), `fade` (its text greyed) or `frost` (tinted, its
+    /// text dissolved into soft shapes).
+    pub backdrop_effect: String,
     /// Colour laid over the screen behind a popup, as `#rrggbb`.
     pub backdrop_color: String,
     /// How much of that colour covers it, 0 (see-through) to 100 (solid).
@@ -277,6 +281,9 @@ impl Config {
         if !["auto", "on", "off"].contains(&self.ui.mouse.as_str()) {
             return bad(format!("ui.mouse = \"{}\" must be auto, on or off", self.ui.mouse));
         }
+        if !["tint", "fade", "frost"].contains(&self.ui.backdrop_effect.as_str()) {
+            return bad(format!("ui.backdrop_effect = \"{}\" must be tint, fade or frost", self.ui.backdrop_effect));
+        }
         if theme::parse_color(&self.ui.backdrop_color).is_none() {
             return bad(format!("ui.backdrop_color = \"{}\" must be a colour such as #000000", self.ui.backdrop_color));
         }
@@ -467,6 +474,7 @@ mod tests {
             ("[ui]\nicons = \"emoji\"", "auto, nerd, unicode or ascii"),
             ("[ui]\nmouse = \"yes\"", "auto, on or off"),
             ("[ui]\nbackdrop_color = \"dark\"", "a colour such as"),
+            ("[ui]\nbackdrop_effect = \"blur\"", "tint, fade or frost"),
             ("[ui]\nbackdrop_opacity = 101", "0 to 100"),
             ("[ui]\ntheme = \"missing\"", "theme 'missing'"),
             ("[ui]\nrefresh_ms = 5", "at least 100"),

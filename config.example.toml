@@ -9,6 +9,7 @@
 theme = "tokyo-night"   # tokyo-night | tokyo-night-storm | tokyo-night-day | catppuccin-mocha | gruvbox-dark
 icons = "auto"          # auto | nerd | unicode | ascii
 mouse = "auto"          # auto: clicks, wheel, key caps | on: also focus and scroll terminal panes | off: no mouse
+backdrop_effect = "tint"     # tint: darkened | fade: grey text | frost: tinted, text dissolved
 backdrop_color = "#000000"  # laid over the screen behind popups and boxed views
 backdrop_opacity = 60       # 0 see-through .. 100 solid
 refresh_ms = 1000

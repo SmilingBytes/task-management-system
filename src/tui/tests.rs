@@ -3655,4 +3655,23 @@ fn popups_sit_over_the_configured_backdrop() {
     terminal.draw(|f| draw(f, &ui)).unwrap();
     assert_eq!(terminal.backend().buffer()[(0, 0)].bg, ui.theme.bg, "see-through leaves it");
     assert!(plain.lines().next() == screen(&ui).lines().next());
+
+    // fade greys the text and keeps the background; frost tints it and all but hides the text.
+    let text_at = |terminal: &Terminal<TestBackend>| {
+        let b = terminal.backend().buffer();
+        (0..130).map(|x| b[(x, 1)].clone()).find(|c| c.symbol().trim() != "").unwrap()
+    };
+    for (effect, opacity) in [("fade", 100), ("frost", 50)] {
+        fx.app.cfg.ui.backdrop_effect = effect.into();
+        fx.app.cfg.ui.backdrop_opacity = opacity;
+        let mut ui = fx.ui();
+        press(&mut ui, "?");
+        terminal.draw(|f| draw(f, &ui)).unwrap();
+        let c = text_at(&terminal);
+        if effect == "fade" {
+            assert_eq!((c.fg, c.bg), (ui.theme.faint, ui.theme.bg), "{c:?}");
+        } else {
+            assert!(c.bg != ui.theme.bg && c.fg != ui.theme.faint, "{c:?}");
+        }
+    }
 }

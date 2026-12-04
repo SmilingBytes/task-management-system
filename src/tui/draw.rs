@@ -2998,8 +2998,8 @@ fn table_row(rows: &[Said], n: usize, room: usize, t: &crate::config::theme::The
     spans
 }
 
-/// The screen behind a popup seen through `ui.backdrop_color` at
-/// `ui.backdrop_opacity`: colours and text faded and darkened toward it.
+/// The screen behind a popup pushed back by `ui.backdrop_effect`, toward
+/// `ui.backdrop_color` at `ui.backdrop_opacity`.
 fn backdrop(buf: &mut ratatui::buffer::Buffer, ui: &Ui) {
     let (t, cfg) = (&ui.theme, &ui.app.cfg.ui);
     let tint = crate::config::theme::parse_color(&cfg.backdrop_color).unwrap_or(Color::Rgb(0, 0, 0));
@@ -3007,8 +3007,15 @@ fn backdrop(buf: &mut ratatui::buffer::Buffer, ui: &Ui) {
     // Terminal default colours cannot be mixed; the theme's stand in for them.
     let rgb = |c: Color, or: Color| if matches!(c, Color::Rgb(..)) { c } else { or };
     for cell in buf.content.iter_mut() {
-        cell.bg = blend(tint, rgb(cell.bg, t.bg), cover);
-        cell.fg = blend(tint, rgb(cell.fg, t.text), cover);
+        let (fg, bg) = (rgb(cell.fg, t.text), rgb(cell.bg, t.bg));
+        (cell.fg, cell.bg) = match cfg.backdrop_effect.as_str() {
+            "fade" => (blend(t.faint, fg, cover), bg),
+            "frost" => {
+                let bg = blend(tint, bg, cover);
+                (blend(fg, bg, 0.22), bg)
+            }
+            _ => (blend(tint, fg, cover), blend(tint, bg, cover)),
+        };
         cell.modifier = Modifier::empty();
     }
 }

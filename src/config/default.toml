@@ -10,8 +10,10 @@ theme = "tokyo-night"
 # render in your terminal and remembers the answer.
 icons = "auto"
 mouse = "auto"
-# The screen behind popups, menus and boxed views shows through this colour:
-# opacity 0 leaves it as it is, 100 hides it.
+# The screen behind popups, menus and boxed views: tint darkens it toward
+# backdrop_color, fade greys its text, frost tints it and dissolves its text
+# into soft shapes. Opacity 0 leaves it as it is, 100 hides it.
+backdrop_effect = "tint"
 backdrop_color = "#000000"
 backdrop_opacity = 60
 # How often the TUI checks the database for changes made by agents.

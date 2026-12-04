@@ -145,10 +145,17 @@ accent = "#ff9e64"
 Popups, menus, help, forms and boxed agent, watch and shell views sit over
 the screen behind them, which shows through `ui.backdrop_color` (`#rrggbb`,
 default `#000000`) at `ui.backdrop_opacity` (0 see-through to 100 solid,
-default 60): its text and colours are faded and darkened toward that colour.
+default 60). `ui.backdrop_effect` sets how:
+
+| Value | The screen behind |
+|---|---|
+| `tint` (default) | Text and colours darkened toward the backdrop colour |
+| `fade` | Background kept, text greyed to the theme's faint colour |
+| `frost` | Tinted toward the backdrop colour, text dissolved into soft shapes, like frosted glass |
 
 ```toml
 [ui]
+backdrop_effect = "frost"
 backdrop_color = "#1a1b26"
 backdrop_opacity = 75
 ```
