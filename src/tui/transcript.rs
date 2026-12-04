@@ -32,6 +32,8 @@ pub struct Transcript {
     /// The agent's session name, to read its transcript again.
     pub agent: String,
     pub entries: Vec<Entry>,
+    /// The transcript is read again as the agent works.
+    pub live: bool,
     /// Thinking and tool output are shown.
     pub details: bool,
     /// Kinds the filter hides.
@@ -51,6 +53,7 @@ impl Transcript {
         let mut t = Transcript {
             agent,
             entries,
+            live: false,
             details: false,
             hidden: BTreeSet::new(),
             only_matches: false,

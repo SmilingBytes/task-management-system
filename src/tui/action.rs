@@ -91,6 +91,7 @@ actions! {
     Diff => ("diff", "Review", ["D"], "Show what the branch changes"),
 
     ToggleDetails => ("details", "Transcript", ["x"], "Watching a conversation: show or hide thinking and tool output"),
+    ToggleLive => ("live", "Transcript", ["L"], "Watching a conversation: refresh it live as the agent works, or stop"),
     Tree => ("tree", "Transcript", ["T"], "Watching a conversation: outline of prompts, tool calls and summaries to jump to"),
 
     Palette => ("palette", "General", [":"], "Command palette"),

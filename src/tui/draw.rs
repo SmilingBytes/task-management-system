@@ -2598,6 +2598,9 @@ impl Painter<'_, '_> {
         let t = &self.ui.theme;
         let width = area.width.saturating_sub(4).clamp(20, 150);
         let mut notes = Vec::new();
+        if tr.live {
+            notes.push("● live".to_string());
+        }
         if tr.details {
             notes.push("details".to_string());
         }
@@ -2658,9 +2661,11 @@ impl Painter<'_, '_> {
         let k = |a: Action| self.ui.keymap.hint(a);
         // Line moves go without saying; the rest are what this view adds.
         let mut keys = format!(
-            "{}/{} turn · {} details · {} outline · {} search · {} filter",
+            "{}/{} turn · {} {} · {} details · {} outline · {} search · {} filter",
             k(Action::Left),
             k(Action::Right),
+            k(Action::ToggleLive),
+            if tr.live { "pause" } else { "live" },
             k(Action::ToggleDetails),
             k(Action::Tree),
             k(Action::Search),

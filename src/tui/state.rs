@@ -699,7 +699,7 @@ impl<'a> Ui<'a> {
                 self.toast = None;
             }
         }
-        if self.ticks.is_multiple_of(WATCH_EVERY) {
+        if self.ticks.is_multiple_of(WATCH_EVERY) && self.transcript.as_ref().is_some_and(|t| t.live) {
             self.refresh_transcript();
         }
         let due = self.ticks.is_multiple_of(SYNC_EVERY);
@@ -1190,7 +1190,7 @@ impl<'a> Ui<'a> {
         }
         match action {
             Leader => false,
-            Tree | ToggleDetails => false,
+            Tree | ToggleDetails | ToggleLive => false,
             PickProject => lists && matches!(view, View::Board | View::List | View::Review),
             Search | Filter => lists && view != View::Projects,
             Sort => lists && matches!(view, View::Board | View::List | View::Review | View::Agents),
@@ -1305,13 +1305,13 @@ impl<'a> Ui<'a> {
 
     pub fn act(&mut self, action: Action) -> Option<Effect> {
         use Action::*;
-        if self.transcript.is_some() && matches!(action, Search | Filter | Tree | ToggleDetails) {
+        if self.transcript.is_some() && matches!(action, Search | Filter | Tree | ToggleDetails | ToggleLive) {
             self.transcript_act(action);
             return None;
         }
         match action {
             // They act only on a watched conversation.
-            Tree | ToggleDetails => {}
+            Tree | ToggleDetails | ToggleLive => {}
             Quit => return Some(Effect::Quit),
             Back => return self.back(),
             Down | Up | Top | Bottom | HalfDown | HalfUp => self.move_selection(action),
@@ -2478,7 +2478,7 @@ impl<'a> Ui<'a> {
         match action {
             Back | Open => self.transcript = None,
             Left | Right => t.jump_turn(action == Right),
-            Search | Filter | Tree | ToggleDetails => self.transcript_act(action),
+            Search | Filter | Tree | ToggleDetails | ToggleLive => self.transcript_act(action),
             a if a.group() == "General" => return self.act(a),
             _ => {
                 if let Some(by) = by {
@@ -2492,6 +2492,14 @@ impl<'a> Ui<'a> {
     fn transcript_act(&mut self, action: Action) {
         let Some(t) = self.transcript.as_mut() else { return };
         match action {
+            Action::ToggleLive => {
+                t.live = !t.live;
+                let live = t.live;
+                if live {
+                    self.refresh_transcript();
+                }
+                self.say(if live { "Live: new turns appear as the agent works" } else { "Live refresh off" });
+            }
             Action::ToggleDetails => {
                 let entry = t.entry();
                 t.details = !t.details;
@@ -2591,7 +2599,18 @@ impl<'a> Ui<'a> {
     fn watch(&mut self, name: &str) {
         let app = self.app;
         match usage::watch(&app.ctx(), &app.cfg, app.home.as_deref(), name) {
-            Ok(entries) => self.transcript = Some(Transcript::new(name.to_string(), entries)),
+            Ok(entries) => {
+                let mut t = Transcript::new(name.to_string(), entries);
+                // Live while the agent works; a submitted, released or stopped one is read as it is.
+                let ctx = app.ctx();
+                t.live = app.store.session(name).is_ok_and(|s| {
+                    matches!(
+                        s.status(ctx.now(), ctx.lease),
+                        AgentStatus::Starting | AgentStatus::Working | AgentStatus::Stale
+                    )
+                });
+                self.transcript = Some(t);
+            }
             Err(e) => self.fail(e),
         }
     }

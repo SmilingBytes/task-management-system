@@ -2919,12 +2919,19 @@ fn past_agents_can_be_viewed_read_only_or_resumed_in_their_conversation() {
     assert_eq!(press(&mut ui, "W"), None);
     assert!(ui.transcript.as_ref().is_some_and(|t| t.entries[0].text == "Add coupons"), "{:?}", ui.transcript);
     assert!(screen(&ui).contains("Add coupons"));
-    // It refreshes live: new turns appear, and the cursor at the end follows them.
+    // A submitted agent's conversation opens paused; L turns live refresh on, and
+    // the cursor at the end follows new turns.
+    assert!(!ui.transcript.as_ref().unwrap().live);
     let more = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Coupons added."}]}}"#;
     std::fs::write(&file, format!("{}\n{more}", r#"{"type":"user","message":{"content":"Add coupons"}}"#)).unwrap();
     ui.tick();
     ui.tick();
+    assert!(!screen(&ui).contains("Coupons added."), "paused");
+    press(&mut ui, "L");
+    assert!(ui.transcript.as_ref().unwrap().live && screen(&ui).contains("● live"));
     assert!(screen(&ui).contains("Coupons added."), "{}", screen(&ui));
+    press(&mut ui, "L");
+    assert!(!ui.transcript.as_ref().unwrap().live);
     assert_eq!(ui.transcript.as_ref().unwrap().entry(), Some(1));
     assert_eq!(fx.shell.lines().len(), runs);
     assert!(std::fs::read_to_string(&file).unwrap().ends_with(more), "watching writes nothing");
@@ -3094,4 +3101,36 @@ fn watched_conversation_moves_jumps_toggles_outlines_searches_and_filters() {
     assert!(ui.transcript.as_ref().unwrap().details);
     press(&mut ui, "esc");
     assert!(ui.transcript.is_none());
+}
+
+#[test]
+fn a_working_agents_conversation_refreshes_live_by_default() {
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let ctx = fx.app.ctx();
+    let spec = crate::domain::AgentSpec::parse("dev:be").unwrap();
+    let request = crate::services::launch::StartRequest { task: t.id, agents: vec![spec], ..Default::default() };
+    let dev = fx.app.launcher(&ctx).start(ME, request).unwrap().remove(0).session.name;
+    let conv = fx.app.store.session(&dev).unwrap().conversation.unwrap();
+    let dir = fx.data.path().join(".claude/projects/-srv-shop");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{conv}.jsonl"));
+    let first = r#"{"type":"user","message":{"content":"Add coupons"}}"#;
+    std::fs::write(&file, first).unwrap();
+
+    let mut ui = fx.ui();
+    press(&mut ui, "4 W");
+    assert!(ui.transcript.as_ref().is_some_and(|t| t.live), "{:?}", ui.transcript);
+    let more = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Coupons added."}]}}"#;
+    std::fs::write(&file, format!("{first}\n{more}")).unwrap();
+    ui.tick();
+    ui.tick();
+    assert!(screen(&ui).contains("Coupons added."), "{}", screen(&ui));
+    // Paused by the user, it stays as it is.
+    press(&mut ui, "L");
+    std::fs::write(&file, format!("{first}\n{more}\n{}", more.replace("Coupons added.", "Tests pass."))).unwrap();
+    ui.tick();
+    ui.tick();
+    assert!(!screen(&ui).contains("Tests pass."));
 }
