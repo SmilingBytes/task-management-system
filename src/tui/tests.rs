@@ -1130,10 +1130,20 @@ fn each_agent_row_picks_its_own_runner() {
         let runner = form.fields.iter().find(|f| f.key == "runner.1").unwrap();
         let super::form::FieldKind::Choice { options, .. } = &runner.kind else { panic!("{runner:?}") };
         let labels: Vec<&str> = options.iter().map(|(_, l)| l.as_str()).collect();
-        assert_eq!(labels, ["claude", "omp (not installed)", "opencode (not installed)", "pi", "zed (not installed)"]);
+        assert_eq!(
+            labels,
+            [
+                "claude",
+                "codex (not installed)",
+                "omp (not installed)",
+                "opencode (not installed)",
+                "pi",
+                "zed (not installed)"
+            ]
+        );
     }
     // The second row (fe) switches to pi; its model choices follow the runner.
-    press(&mut ui, "tab tab tab tab tab tab tab tab l l l");
+    press(&mut ui, "tab tab tab tab tab tab tab tab l l l l");
     {
         let Some(Dialog::Form { form, .. }) = &ui.dialog else { panic!("expected the start dialog") };
         let model = |k: &str| match &form.fields.iter().find(|f| f.key == k).unwrap().kind {

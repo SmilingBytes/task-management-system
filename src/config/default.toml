@@ -133,6 +133,16 @@ start = "opencode --prompt {prompt}"
 print = "opencode run [--model {model}] {prompt}"
 install_hint = "npm install -g opencode-ai"
 
+# codex: takes no conversation id, and `codex resume --last` picks the newest
+# session of the folder, which agents on one side share; so a resumed agent
+# starts a fresh conversation.
+[runners.codex]
+bin = "codex"
+models = []
+start = "codex [--model {model}] {prompt}"
+print = "codex exec [--model {model}] {prompt}"
+install_hint = "npm install -g @openai/codex"
+
 # ---- starting prompts ----------------------------------------------------
 # The first message a newly started agent receives (the runner's {prompt}).
 # Built-in templates live in templates/*.md in the tms source: default,

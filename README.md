@@ -301,14 +301,9 @@ Agree the API shape with {@dev-fe} before you write the endpoint.
 
 ```toml
 [rewrite]
-runner = "claude"   # an entry of [runners]; its `print` command is run once
+runner = "claude"   # any entry of [runners] with a one-shot `print` command (all built-ins have one)
 model = "haiku"     # empty: the runner's own default (built-in default: sonnet)
 # prompt = """..."""  # {request} is what you wrote; `tms config --default` shows the built-in one
-
-[runners.codex]     # any runner works once it has a one-shot `print` command
-bin = "codex"
-start = "codex [--model {model}] {prompt}"
-print = "codex exec [--model {model}] {prompt}"
 ```
 
 ### Date and time
@@ -360,7 +355,7 @@ cache_read = 0.0
 | **Theme** | `tokyo-night` (default), `tokyo-night-storm`, `tokyo-night-day`, `catppuccin-mocha`, `gruvbox-dark`, or your own |
 | **Icons** | `auto`, `nerd`, `unicode` or `ascii` |
 | **Keys** | Every action can be rebound, key sequences included |
-| **Runners** | claude, pi, omp and opencode are built in; add your own under `[runners.<name>]`. See [docs/runners.md](docs/runners.md) for each runner and how to find its model names |
+| **Runners** | claude, codex, pi, omp and opencode are built in; add your own under `[runners.<name>]`. See [docs/runners.md](docs/runners.md) for each runner and how to find its model names |
 | **Task writing** | Runner, model and prompt under `[rewrite]` |
 | **Pricing** | US dollars per million tokens per model. Costs are estimates, not your invoice. |
 

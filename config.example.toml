@@ -50,11 +50,13 @@ selection = "#33467c"
 # Another agent runner. {model}, {conversation}, {session}, {prompt}, {brief}
 # and {task} are available; text in [brackets] is dropped when its placeholder
 # is empty. Runners without `usage` report tokens with `tms agent usage`.
-# [runners.codex]
-# bin = "codex"
-# start = "codex [--model {model}] {prompt}"
-# print = "codex exec [--model {model}] {prompt}"   # one-shot, for [rewrite]
-# install_hint = "npm install -g @openai/codex"
+# claude, codex, pi, omp and opencode are built in (docs/runners.md).
+# [runners.my-agent]
+# bin = "my-agent"
+# models = ["model-a", "model-b"]
+# start = "my-agent [--model {model}] {prompt}"
+# print = "my-agent --print [--model {model}] {prompt}"   # one-shot, for [rewrite]
+# install_hint = "how to install my-agent"
 
 # Another starting prompt: the first message a new agent gets. Longer ones
 # read better as ~/.config/tms/templates/<name>.md files. Pick it with

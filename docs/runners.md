@@ -1,7 +1,7 @@
 # Agent runners
 
 A **runner** is the agent program tms starts inside tmux for each agent:
-Claude Code, pi, omp, opencode, or any other CLI agent you configure. Each
+Claude Code, Codex, pi, omp, opencode, or any other CLI agent you configure. Each
 agent of a task can use a different runner.
 
 - **Start dialog** (`s`): every agent row has a **RUNNER** and a **MODEL**
@@ -22,6 +22,7 @@ agent of a task can use a different runner.
 | `claude` | `npm install -g @anthropic-ai/claude-code` | `--model` | yes (`--session-id` / `--resume`) |
 | `pi` | `npm install -g --ignore-scripts @earendil-works/pi-coding-agent` | `--model` | yes (`--session-id`) |
 | `omp` (oh-my-pi) | `curl -fsSL https://omp.sh/install \| sh` | `--model` | yes (own `--session-dir` per agent + `--continue`) |
+| `codex` | `npm install -g @openai/codex` | `--model` | no: a resumed agent starts fresh |
 | `opencode` | `npm install -g opencode-ai` | only in `opencode run` (rewrite) | no: a resumed agent starts fresh |
 
 Only `claude` reports token usage on its own (`usage = "claude-transcript"`).
@@ -34,7 +35,7 @@ Agents on the other runners can report it with `tms agent usage`.
 A model chosen in the start dialog is put into the runner's `{model}`
 placeholder. Each runner accepts its own kind of names, and pi, omp and
 opencode only know the models of providers you have logged in to, so tms
-ships no list for them. Add the names you use to the runner's `models`
+ships no list for them (codex's depend on your OpenAI plan). Add the names you use to the runner's `models`
 (config view → runner → `models`, comma separated) and they show up in the
 MODEL select.
 
@@ -43,6 +44,7 @@ MODEL select.
 | `claude` | `/model` inside Claude Code | alias or full id | `sonnet`, `opus`, `claude-opus-5-5` |
 | `pi` | `pi --list-models` (`pi --list-models sonnet` filters) | `provider/id`, or a pattern; `:<thinking>` suffix allowed | `anthropic/claude-sonnet-4-5`, `openai/gpt-5.2:high` |
 | `omp` | `omp models` (`omp models find <text>`, `omp models <provider>`) | fuzzy name, or `provider/id` for an exact one | `opus`, `openai/gpt-5.2` |
+| `codex` | `/model` inside Codex | OpenAI model id | `gpt-5.2`, `gpt-5.2-codex` |
 | `opencode` | `opencode models` | `provider/model` | `opencode-go/glm-5.3` |
 
 opencode's interactive mode has no model flag: set its default model with
@@ -50,7 +52,7 @@ opencode's interactive mode has no model flag: set its default model with
 project). The `models` list of the `opencode` runner is then only used when it
 rewrites task details (`[rewrite] runner = "opencode"`).
 
-Log in to providers first, or the lists stay empty: `pi auth login <provider>`,
+Log in to providers first, or the lists stay empty: `codex login`, `pi auth login <provider>`,
 `omp login` (or `/login` inside omp), `opencode auth login`.
 
 ## Runner fields
@@ -78,12 +80,12 @@ In the config view press `n` on the runners section, or add it to
 `~/.config/tms/config.toml`:
 
 ```toml
-[runners.codex]
-bin = "codex"
-models = ["gpt-5.2", "gpt-5.2-codex"]
-start = "codex [--model {model}] {prompt}"
-print = "codex exec [--model {model}] {prompt}"
-install_hint = "npm install -g @openai/codex"
+[runners.my-agent]
+bin = "my-agent"
+models = ["model-a", "model-b"]
+start = "my-agent [--model {model}] {prompt}"          # interactive: keeps running in tmux
+print = "my-agent --print [--model {model}] {prompt}"  # optional, for [rewrite]
+install_hint = "how to install my-agent"
 ```
 
 A runner can resume a conversation when its CLI either takes the
