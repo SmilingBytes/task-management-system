@@ -109,6 +109,52 @@ pub struct Approval {
     pub merged: Vec<String>,
 }
 
+/// Repositories where the task branch already exists although tms has not
+/// started on it yet (the branch is not locked), one line each, so the user
+/// can be asked before it is reused. Empty when there is nothing to ask.
+pub fn existing_branches(ctx: &Ctx, git: &dyn Git, id: TaskId, stacks: &[AgentStack]) -> Result<Vec<String>> {
+    let task = ctx.store.task(id)?;
+    if task.branch_locked {
+        return Ok(Vec::new());
+    }
+    let project = ctx.store.project(task.project_id)?;
+    let mut out = Vec::new();
+    for &stack in stacks {
+        let Ok(repo) = project.repo_for(stack) else { continue };
+        let path = Path::new(repo);
+        if !git.is_repo(path) || !git.branch_exists(path, &task.branch)? {
+            continue;
+        }
+        out.push(match git.worktree_of(path, &task.branch)? {
+            Some(dir) => format!("{} in {repo}, worktree {dir}", task.branch),
+            None => format!("{} in {repo}", task.branch),
+        });
+    }
+    Ok(out)
+}
+
+/// Moves the task to the first `<branch>-<n>` (n from 2) that no repository,
+/// worktree folder or other task has, so a fresh branch is made for it. The
+/// existing branch and its worktree are left as they are.
+pub fn use_new_branch(ctx: &Ctx, git: &dyn Git, actor: &str, id: TaskId, stacks: &[AgentStack]) -> Result<Task> {
+    let task = ctx.store.task(id)?;
+    let project = ctx.store.project(task.project_id)?;
+    let repos: Vec<&Path> = stacks.iter().filter_map(|s| project.repo_for(*s).ok()).map(Path::new).collect();
+    let mut n = 2;
+    let branch = loop {
+        let b = format!("{}-{n}", task.branch);
+        let mut free = !ctx.store.branch_in_use(task.project_id, &b, id)?;
+        for repo in &repos {
+            free = free && !git.branch_exists(repo, &b)? && !sibling_dir(repo, &b).exists();
+        }
+        if free {
+            break b;
+        }
+        n += 1;
+    };
+    super::tasks::edit(ctx, actor, id, super::tasks::TaskPatch { branch: Some(branch), ..Default::default() })
+}
+
 /// Makes sure the task branch exists in the repository of each given stack,
 /// creating it from the project's base branch, and checks it out as asked.
 pub fn ensure_branches(

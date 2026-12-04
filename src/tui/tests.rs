@@ -812,6 +812,28 @@ fn detail_view_scrolls_and_follows_the_log() {
 }
 
 #[test]
+fn start_dialog_asks_before_using_an_existing_branch() {
+    use crate::infra::git::GitCli;
+    use crate::ports::Git;
+    let fx = Fx::seeded();
+    GitCli.create_branch(fx.be.path(), "feat/t-1-coupon-codes", "main").unwrap();
+    let mut ui = fx.ui();
+    press(&mut ui, "l s enter");
+    assert!(matches!(&ui.dialog, Some(Dialog::Confirm(c)) if matches!(c.purpose, ConfirmPurpose::Reuse(_))));
+    let s = screen(&ui);
+    assert!(s.contains("The task branch already exists") && s.contains("new branch"), "{s}");
+    assert!(!fx.shell.lines().iter().any(|l| l.contains("new-session")), "nothing starts before the answer");
+    // Esc cancels: nothing is started or renamed.
+    press(&mut ui, "esc");
+    assert!(ui.dialog.is_none() && fx.app.store.sessions().unwrap().is_empty());
+    // n leaves the old branch and starts on a new one.
+    press(&mut ui, "s enter n");
+    assert!(toast(&ui).starts_with("Started dev@feat/t-1-coupon-codes-2-be"), "{}", toast(&ui));
+    assert_eq!(fx.app.store.task(1).unwrap().branch, "feat/t-1-coupon-codes-2");
+    assert!(GitCli.branch_exists(fx.be.path(), "feat/t-1-coupon-codes").unwrap());
+}
+
+#[test]
 fn start_dialog_launches_agents_in_tmux() {
     let fx = Fx::seeded();
     let mut ui = fx.ui();

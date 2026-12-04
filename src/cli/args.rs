@@ -379,6 +379,12 @@ pub struct RunArgs {
     /// Starting prompt for agents that do not name one with #prompt (default: agent.default_prompt); `tms prompts` lists them
     #[arg(long, value_name = "NAME")]
     pub prompt: Option<String>,
+    /// If the task branch already exists, use it and its worktree without asking
+    #[arg(long, conflicts_with = "new_branch")]
+    pub reuse: bool,
+    /// If the task branch already exists, leave it and start on a new `<branch>-<n>`
+    #[arg(long)]
+    pub new_branch: bool,
 }
 
 #[derive(Debug, Args)]

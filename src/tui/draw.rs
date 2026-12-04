@@ -2410,7 +2410,12 @@ impl Painter<'_, '_> {
         }
         let inner = self.popup(f, area, &c.title, width, lines.len() as u16 + 4);
         f.render_widget(Paragraph::new(lines), inner);
-        self.keys_line(f, inner, "y yes · n no");
+        let keys = if matches!(c.purpose, ConfirmPurpose::Reuse(_)) {
+            "y/enter use it · n new branch · esc cancel"
+        } else {
+            "y yes · n no"
+        };
+        self.keys_line(f, inner, keys);
     }
 
     fn text(&self, f: &mut Frame, area: Rect, view: &TextView) {

@@ -138,6 +138,15 @@ pub fn report_error(e: &Error, json: bool, err: &mut dyn Write) {
     }
 }
 
+/// Reads the answer to "Use the existing branch? [Y/n]": empty means yes.
+fn reuse_answer(answer: &str) -> Result<bool> {
+    match answer.trim().to_lowercase().as_str() {
+        "" | "y" | "yes" => Ok(true),
+        "n" | "no" => Ok(false),
+        other => Err(Error::invalid(format!("answer y or n, not '{other}'"))),
+    }
+}
+
 /// Runs one parsed command.
 pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
     let mut p = Printer { out, json: cli.json };
@@ -151,7 +160,7 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
         Command::Tui => return Ok(Outcome::Tui),
         Command::Project(cmd) => project(cmd, app, &ctx, &me, &mut p)?,
         Command::Task(cmd) => task(cmd, app, &ctx, &me, &mut p)?,
-        Command::Run(RunArgs { task, agents: specs, runner, prompt }) => {
+        Command::Run(RunArgs { task, agents: specs, runner, prompt, reuse, new_branch }) => {
             let id = parse_id(&task)?;
             let t = app.store.task(id)?;
             let specs: Vec<AgentSpec> = if specs.is_empty() {
@@ -171,7 +180,25 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
             } else {
                 specs.iter().map(|s| AgentSpec::parse(s)).collect::<Result<_>>()?
             };
-            let launched = app.launcher(&ctx).start(&me, StartRequest { task: id, agents: specs, runner, prompt })?;
+            let mut reuse = (reuse || new_branch).then_some(reuse);
+            if reuse.is_none() && !p.json && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                let stacks: Vec<_> = specs.iter().map(|s| s.stack).collect();
+                let existing = review::existing_branches(&ctx, app.git, id, &stacks)?;
+                if !existing.is_empty() {
+                    write!(
+                        p.out,
+                        "The branch of {} already exists:\n  {}\nUse it? [Y/n] ",
+                        t.key(),
+                        existing.join("\n  ")
+                    )?;
+                    p.out.flush()?;
+                    let mut answer = String::new();
+                    std::io::stdin().read_line(&mut answer)?;
+                    reuse = Some(reuse_answer(&answer)?);
+                }
+            }
+            let request = StartRequest { task: id, agents: specs, runner, prompt, reuse };
+            let launched = app.launcher(&ctx).start(&me, request)?;
             p.emit(&launched, |l| render::launched(l, "Started"))?;
         }
         Command::Resume { task, sessions, prompt } => {
@@ -791,6 +818,17 @@ mod tests {
     use super::*;
     use crate::tui::tests::Fx;
     use clap::Parser;
+
+    #[test]
+    fn an_empty_answer_reuses_the_existing_branch() {
+        for yes in ["\n", "y\n", " Yes "] {
+            assert!(reuse_answer(yes).unwrap(), "{yes:?}");
+        }
+        assert!(!reuse_answer("n\n").unwrap());
+        assert!(!reuse_answer("NO").unwrap());
+        assert_eq!(reuse_answer("maybe").unwrap_err().exit_code(), 2);
+        assert!(Cli::try_parse_from(["tms", "run", "T-1", "--reuse", "--new-branch"]).is_err());
+    }
 
     fn run_args(fx: &Fx, args: &[&str]) -> (Result<Outcome>, String) {
         let mut out = Vec::new();
