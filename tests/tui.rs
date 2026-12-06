@@ -209,7 +209,7 @@ fn the_tui_runs_in_a_real_terminal() {
     pane.wait("Jump to the first item");
     pane.keys(&["Escape", "C-t"]);
     pane.wait("Theme: ");
-    pane.keys(&["4"]);
+    pane.keys(&["3"]);
     let agents = pane.wait("LAST NOTE");
     assert!(agents.contains("dev-feat-t-1-coupon-codes-be") && agents.contains("working"), "{agents}");
     pane.keys(&["X"]);

@@ -1343,9 +1343,7 @@ impl<'a> Ui<'a> {
         use Action::*;
         let view = if self.detail.is_none() { Some(self.view) } else { None };
         match action {
-            ViewBoard | ViewList | ViewReview | ViewAgents | ViewProjects | ViewConfig | ToggleView | PickProject => {
-                (4, "Go to")
-            }
+            ViewBoard | ViewReview | ViewAgents | ViewProjects | ViewConfig | ToggleView | PickProject => (4, "Go to"),
             Palette | Help | UsageRange | CycleTheme | Refresh | Quit => (5, "General"),
             Search | Filter | Sort => (3, "Find"),
             _ => match action.group() {
@@ -1496,12 +1494,16 @@ impl<'a> Ui<'a> {
                         d.tab = d.tab.step(by);
                         d.scroll = 0;
                     }
-                    None => self.view = self.view.step(by),
+                    None => {
+                        // List shares the board's tab, so tabs step past it.
+                        let from = if self.view == View::List { View::Board } else { self.view };
+                        let to = from.step(by);
+                        self.view = if to == View::List { to.step(by) } else { to };
+                    }
                 }
             }
             Open => self.open(),
             ViewBoard => self.show(View::Board),
-            ViewList => self.show(View::List),
             ViewReview => self.show(View::Review),
             ViewAgents => self.show(View::Agents),
             ViewProjects => self.show(View::Projects),

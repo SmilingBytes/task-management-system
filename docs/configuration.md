@@ -12,7 +12,7 @@ Banai works with no configuration. Write only what you want to change.
 
 ![The configuration view, grouped by category](screenshots/config.png)
 
-Press `6` for the configuration view. Settings are grouped as ui, agent,
+Press `5` for the configuration view. Settings are grouped as ui, agent,
 rewrite, runners, prompts, keys, time, icons, pricing and file.
 
 | Keys | Action |
@@ -97,7 +97,7 @@ Turn the request into a task brief with the sections # Title, # Goal, # Descript
 """
 ```
 
-- **Add, edit, remove:** in the configuration view (`6`), on a row of the
+- **Add, edit, remove:** in the configuration view (`5`), on a row of the
   rewrite category: `n` adds a template, `enter` edits the selected one, `d d`
   removes it. Or `banai config set rewrite.templates.<name> "<text>"`; an empty
   text removes it.

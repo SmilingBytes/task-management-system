@@ -10,12 +10,11 @@ Run `banai` to open the board.
 
 | Key | View |
 |---|---|
-| `1` | Board: Backlog, Ready, In progress, Review and Done columns |
-| `2` | List: every task in a table (`v` switches between board and list) |
-| `3` | Review queue |
-| `4` | Agents: filter, sort and group every agent session |
-| `5` | Projects |
-| `6` | Configuration; see [Configuration](configuration.md#in-the-tui) |
+| `1` | Tasks, as a board (Backlog, Ready, In progress, Review and Done columns) or a list (every task in a table); `v` or a click on `board` / `list` in the tab row switches |
+| `2` | Review queue |
+| `3` | Agents: filter, sort and group every agent session |
+| `4` | Projects |
+| `5` | Configuration; see [Configuration](configuration.md#in-the-tui) |
 
 ![The board: tasks in every stage, with running, paused and blocked work](screenshots/board.png)
 
@@ -35,7 +34,7 @@ Run `banai` to open the board.
 
 | Keys | Action |
 |---|---|
-| `1`–`6`, `v` | Views; switch board and list |
+| `1`–`5`, `v` | Views; switch board and list |
 | `h j k l`, `g g`, `G`, `ctrl-d`, `ctrl-u` | Move, first, last, half page |
 | `enter`, `esc` | Open, back |
 | `n`, `e`, `d d` | New, edit, archive |

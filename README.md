@@ -45,11 +45,11 @@ start agents and to write tasks with AI.
 ## 🚀 Quick start
 
 1. **Open the board:** run `banai`.
-2. **Add a project:** press `5` for Projects, then `n`. Enter the name and the repository paths.
+2. **Add a project:** press `4` for Projects, then `n`. Enter the name and the repository paths.
 3. **Describe a task:** press `1` for the board, then `n`. Write what you need and press `enter`; an agent writes the task. Press `>` to move it to **Ready**.
 4. **Start agents:** select the task and press `s`, then **Start**.
-5. **Watch them work:** press `4` for Agents, then `A` to attach. `ctrl-q` brings you back.
-6. **Review:** press `3`, check the diff with `D`, then `a` to approve or `r` to request changes.
+5. **Watch them work:** press `3` for Agents, then `A` to attach. `ctrl-q` brings you back.
+6. **Review:** press `2`, check the diff with `D`, then `a` to approve or `r` to request changes.
 
 ## 🔄 How it works
 
@@ -84,8 +84,8 @@ the agent, model and prompt are [settings](docs/configuration.md#task-writing-ag
 
 ## 🖥️ Terminal UI
 
-Run `banai`. Six views, one key each: `1` board, `2` list, `3` review, `4` agents,
-`5` projects, `6` configuration.
+Run `banai`. Five views, one key each: `1` tasks (board or list, `v` switches), `2` review,
+`3` agents, `4` projects, `5` configuration.
 
 | Task detail | Start agents |
 |---|---|
@@ -124,7 +124,7 @@ More: [Working with agents](docs/agents.md) and [Agent runners](docs/runners.md)
 
 ![The configuration view, grouped by category](docs/screenshots/config.png)
 
-Everything can be configured from the TUI: press `6`, find a setting with `/`,
+Everything can be configured from the TUI: press `5`, find a setting with `/`,
 press `enter` to change it. Changes are checked before they are saved and apply
 at once.
 

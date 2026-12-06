@@ -250,14 +250,14 @@ fn gallery() {
         println!("\n===== {what} =====\n{}", screen(ui));
     };
     show(&mut ui, "", "board");
-    show(&mut ui, "2", "list");
-    show(&mut ui, "3", "review");
-    show(&mut ui, "4", "agents");
-    show(&mut ui, "5", "projects");
-    show(&mut ui, "6", "config");
+    show(&mut ui, "1 v", "list");
+    show(&mut ui, "2", "review");
+    show(&mut ui, "3", "agents");
+    show(&mut ui, "4", "projects");
+    show(&mut ui, "5", "config");
     show(&mut ui, "enter", "config: edit a setting");
     show(&mut ui, "esc", "back from the setting");
-    show(&mut ui, "3 enter", "detail overview");
+    show(&mut ui, "2 enter", "detail overview");
     show(&mut ui, "l", "detail agent");
     show(&mut ui, "l", "detail activity");
     show(&mut ui, "l", "detail logs");
@@ -267,7 +267,7 @@ fn gallery() {
     show(&mut ui, "esc n", "new task");
     show(&mut ui, "esc ?", "help");
     show(&mut ui, "esc :", "palette");
-    show(&mut ui, "esc 3 a", "approve");
+    show(&mut ui, "esc 2 a", "approve");
     show(&mut ui, "esc D", "diff");
 }
 
@@ -301,7 +301,7 @@ fn empty_application_points_at_the_first_step() {
     let fx = Fx::empty(&[]);
     let mut ui = fx.ui();
     assert!(screen(&ui).contains("No projects yet."));
-    for view in ["2", "3", "4", "5"] {
+    for view in ["1 v", "2", "3", "4"] {
         press(&mut ui, view);
         let s = screen(&ui);
         assert!(s.contains("No ") || s.contains("Nothing"), "{s}");
@@ -332,7 +332,8 @@ fn board_shows_columns_cards_and_agents() {
     let ui = fx.ui();
     let s = screen(&ui);
     for part in [
-        " Board ",
+        " Tasks ",
+        " board ",
         " Projects ",
         "Backlog  1",
         "Ready  2",
@@ -384,7 +385,7 @@ fn movement_keys_walk_the_board_and_the_views() {
     assert_eq!(ui.pending_text(), "");
 
     for (key, view) in
-        [("2", View::List), ("3", View::Review), ("4", View::Agents), ("5", View::Projects), ("1", View::Board)]
+        [("1 v", View::List), ("2", View::Review), ("3", View::Agents), ("4", View::Projects), ("1", View::Board)]
     {
         press(&mut ui, key);
         assert_eq!(ui.view, view);
@@ -395,9 +396,18 @@ fn movement_keys_walk_the_board_and_the_views() {
     assert!(ui.list_row > 0);
     press(&mut ui, "h l v");
     assert_eq!(ui.view, View::Board);
+    // Board and list are one tab: tabs step past the list, and 1 opens the board.
     press(&mut ui, "tab tab shift-tab");
-    assert_eq!(ui.view, View::List);
-    press(&mut ui, "5 j k 4 j k 3 j k");
+    assert_eq!(ui.view, View::Review);
+    press(&mut ui, "shift-tab");
+    assert_eq!(ui.view, View::Board);
+    press(&mut ui, "v tab");
+    assert_eq!(ui.view, View::Review);
+    press(&mut ui, "1 v shift-tab");
+    assert_eq!(ui.view, View::Config);
+    press(&mut ui, "1 v 2 1");
+    assert_eq!(ui.view, View::Board);
+    press(&mut ui, "4 j k 3 j k 2 j k");
     assert_eq!((ui.project_row, ui.agent_row, ui.review_row), (0, 0, 0));
 }
 
@@ -413,7 +423,7 @@ fn list_view_sorts_filters_and_searches() {
     .unwrap();
     tasks::set_progress(&fx.app.ctx(), ME, 2, 70).unwrap();
     let mut ui = fx.ui();
-    press(&mut ui, "2");
+    press(&mut ui, "1 v");
     let s = screen(&ui);
     assert!(s.contains("PRIORITY") && s.contains("urgent") && s.contains("Checkout page"), "{s}");
     assert_eq!(ui.list_tasks()[0].id, 3, "urgent first");
@@ -490,7 +500,7 @@ fn project_stack_decides_the_fields_shown() {
         assert_eq!(hidden(&ui, "stack"), form.get("project") == "api", "{}", form.get("project"));
         press(&mut ui, "l");
     }
-    press(&mut ui, "esc 5");
+    press(&mut ui, "esc 4");
     // shop is fullstack: both repository paths, no project path.
     let row = ui.data.projects.iter().position(|p| p.name == "shop").unwrap();
     for _ in 0..row {
@@ -531,7 +541,7 @@ fn project_picker_and_projects_view() {
     press(&mut ui, "p q");
     assert!(ui.dialog.is_none(), "back closes a picker");
 
-    press(&mut ui, "5");
+    press(&mut ui, "4");
     let s = screen(&ui);
     assert!(s.contains("PROJECT") && s.contains("shop") && s.contains("Web shop"), "{s}");
     // Edit the selected project: clear the frontend path, change metadata.
@@ -570,7 +580,7 @@ fn project_picker_and_projects_view() {
     assert_eq!(ui.view, View::Board);
     assert_eq!(ui.project.map(|id| ui.project_name(id).to_string()), Some("shop".to_string()));
     // A new project from the projects view, then archive it.
-    press(&mut ui, "5 n");
+    press(&mut ui, "4 n");
     type_text(&mut ui, "docs");
     press(&mut ui, "enter");
     assert_eq!(ui.data.projects.len(), 3);
@@ -632,7 +642,7 @@ fn task_form_creates_and_edits_tasks() {
     assert_eq!(d.task.branch, "fix/t-4-wishlist");
 
     // Edit it: the form is prefilled and the project defaults to the task's.
-    press(&mut ui, "2 e");
+    press(&mut ui, "1 v e");
     assert!(
         matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::EditTask(4), form }) if form.get("title") == "Wishlist" && form.get("model") == "opus")
     );
@@ -739,7 +749,7 @@ fn detail_view_tabs_criteria_and_notes() {
     )
     .unwrap();
     let mut ui = fx.ui();
-    press(&mut ui, "3 enter");
+    press(&mut ui, "2 enter");
     let s = screen(&ui);
     for part in [
         "T-4",
@@ -830,7 +840,7 @@ fn detail_view_tabs_criteria_and_notes() {
     assert_eq!(press(&mut ui, "y y"), Some(Effect::Copy("T-4".into())));
     press(&mut ui, "esc");
     assert!(ui.detail.is_none());
-    press(&mut ui, "enter 2");
+    press(&mut ui, "enter 1 v");
     assert!(ui.detail.is_none() && ui.view == View::List);
     // If the task disappears while open, the view closes instead of failing.
     press(&mut ui, "enter");
@@ -854,7 +864,7 @@ fn detail_view_scrolls_and_follows_the_log() {
         .unwrap();
     }
     let mut ui = fx.ui();
-    press(&mut ui, "2 F");
+    press(&mut ui, "1 v F");
     let d = ui.detail.clone().unwrap();
     assert!((d.tab, d.follow) == (Tab::Logs, true));
     let s = screen(&ui);
@@ -989,7 +999,7 @@ fn start_dialog_launches_agents_in_tmux() {
     assert_eq!((t.runner.as_deref(), t.stage), (Some("claude"), Stage::InProgress));
 
     // The agents view lists them; the footer shows what can be done.
-    press(&mut ui, "4");
+    press(&mut ui, "3");
     let s = screen(&ui);
     assert!(s.contains("dev-feat-t-1-coupon-codes-be") && s.contains("starting") && s.contains("A  attach"), "{s}");
     assert_eq!(ui.selected_task_id(), Some(1));
@@ -1083,7 +1093,7 @@ fn start_dialog_launches_agents_in_tmux() {
     assert!(sent.iter().any(|l| l.contains("send-keys") && l.contains("Check CI")), "{sent:?}");
     assert!(!sent.iter().any(|l| l.contains("new-session")), "nothing restarts: {sent:?}");
     // Stopping the selected agent from the agents view.
-    press(&mut ui, "4 X y");
+    press(&mut ui, "3 X y");
     assert!(toast(&ui).starts_with("Stopped dev-feat"));
     // A stopped agent's terminal is gone: A offers to watch it read-only or resume its conversation.
     assert_eq!(press(&mut ui, "G A"), None);
@@ -1101,7 +1111,7 @@ fn sending_back_chooses_agents_and_a_stage() {
     let t = fx.task("Coupon codes", Stack::Backend, Stage::Ready);
     let name = fx.submit(&t);
     let mut ui = fx.ui();
-    press(&mut ui, "3 r");
+    press(&mut ui, "2 r");
     let s = screen(&ui);
     // A long session name is shortened so its choices fit beside it; the hint names it in full.
     assert!(s.contains("send to") && s.contains("new agent") && s.contains("dev·be (submitted)"), "{s}");
@@ -1140,7 +1150,7 @@ fn attach_works_from_every_task_view_in_every_stage() {
     let check = |ui: &mut Ui, column: usize, what: &str| {
         ui.reload();
         let board = format!("1 h h h h{}", " l".repeat(column));
-        for keys in [format!("{board} A"), "2 A".to_string(), format!("{board} enter A")] {
+        for keys in [format!("{board} A"), "1 v A".to_string(), format!("{board} enter A")] {
             press(ui, &keys);
             assert_eq!(
                 live(ui),
@@ -1246,7 +1256,7 @@ fn agents_show_how_full_their_context_is() {
     agents::report_usage(&ctx, &dev, "claude-sonnet-5-5", latest, Some("m2")).unwrap();
 
     let mut ui = fx.ui();
-    press(&mut ui, "4");
+    press(&mut ui, "3");
     let s = screen(&ui);
     assert!(s.contains("CONTEXT"), "{s}");
     let row = s.lines().find(|l| l.contains(&dev)).unwrap_or_else(|| panic!("{s}"));
@@ -1275,7 +1285,7 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     let cost = crate::domain::usage::format_cost(Some(price));
 
     let mut ui = fx.ui();
-    press(&mut ui, "4");
+    press(&mut ui, "3");
     let s = screen(&ui);
     // Totals: every token, and the cost of the priced ones; an unpriced agent has no cost, not $0.
     assert!(s.contains(&format!("Sessions · 2 · 1.50M tokens · {cost}")), "{s}");
@@ -1446,7 +1456,7 @@ fn review_queue_approves_merges_and_sends_back() {
     press(&mut ui, "r");
     assert_eq!(toast(&ui), "T-2 is not in Review");
 
-    press(&mut ui, "3");
+    press(&mut ui, "2");
     let s = screen(&ui);
     for part in [
         "Queue",
@@ -1507,7 +1517,7 @@ fn review_queue_approves_merges_and_sends_back() {
     let b = fx.task("Checkout fix", Stack::Frontend, Stage::Ready);
     fx.submit(&b);
     ui.reload();
-    press(&mut ui, "3 a m m enter");
+    press(&mut ui, "2 a m m enter");
     assert_eq!(toast(&ui), format!("Approved T-{}", b.id));
 }
 
@@ -1538,7 +1548,7 @@ fn leader_menu_lists_actions_and_runs_them() {
     // Key, label and help text on one row.
     assert!(s.lines().any(|l| l.contains(" : ") && l.contains("Palette") && l.contains("Command palette")), "{s}");
     assert!(s.lines().any(|l| l.contains("y b") && l.contains("Copy branch") && l.contains("Copy the branch name")));
-    assert!(s.contains("Go to the list view") && !s.contains("quit view"), "{s}");
+    assert!(s.contains("Go to the agents view") && !s.contains("quit view"), "{s}");
 
     // This view's own commands come first, the global ones last.
     let order: Vec<&str> = ["TASK", "AGENTS", "REVIEW", "FIND", "GO TO", "GENERAL"]
@@ -1567,11 +1577,11 @@ fn leader_menu_lists_actions_and_runs_them() {
     assert_eq!(selected(&ui), "palette", "stays at the last group");
     press(&mut ui, "h left");
     assert_eq!(selected(&ui), "search");
-    press(&mut ui, "l j k j down enter");
+    press(&mut ui, "l j k j enter");
     assert_eq!(ui.view, View::Review);
     assert!(ui.dialog.is_none());
     // A listed key runs its action, sequences included.
-    press(&mut ui, ", 2");
+    press(&mut ui, ", 1 v");
     assert_eq!(ui.view, View::List);
     assert!(ui.dialog.is_none());
     press(&mut ui, ", ?");
@@ -1586,7 +1596,7 @@ fn leader_menu_lists_actions_and_runs_them() {
     assert_eq!(press(&mut ui, ", ctrl-c"), Some(Effect::Quit));
 
     // Every view's footer, and a task's, offers the menu right after back.
-    for keys in ["1", "2", "3", "4", "5", "6", "1 enter"] {
+    for keys in ["1", "1 v", "2", "3", "4", "5", "1 enter"] {
         press(&mut ui, &format!("esc esc {keys}"));
         let s = screen(&ui);
         let footer = s.lines().rfind(|l| l.contains("esc")).unwrap_or_default();
@@ -1603,7 +1613,7 @@ fn leader_menu_lists_actions_and_runs_them() {
     let board = listed(&ui);
     assert!(board.iter().any(|a| a == "copy-branch") && board.iter().any(|a| a == "start-agents"));
     assert!(!board.iter().any(|a| a == "approve" || a == "open-link" || a == "toggle-criterion"), "{board:?}");
-    press(&mut ui, "esc 5 ,");
+    press(&mut ui, "esc 4 ,");
     let projects = listed(&ui);
     assert!(projects.iter().any(|a| a == "edit") && projects.iter().any(|a| a == "archive"));
     assert!(!projects.iter().any(|a| a == "copy-branch" || a == "search" || a == "sort"), "{projects:?}");
@@ -1612,7 +1622,7 @@ fn leader_menu_lists_actions_and_runs_them() {
     // Descriptions say what the key does here: the project, not a task.
     assert!(s.contains("Archive the selected project") && s.contains("Edit the selected project"), "{s}");
     assert!(!s.contains("Archive the task") && !s.contains(" TASK ─"), "{s}");
-    press(&mut ui, "esc 4 ,");
+    press(&mut ui, "esc 3 ,");
     let s = screen(&ui);
     assert!(s.contains("Mark or unmark the agent") && s.contains("Search agents"), "{s}");
     let agents = listed(&ui);
@@ -1622,7 +1632,7 @@ fn leader_menu_lists_actions_and_runs_them() {
     assert!(detail.iter().any(|a| a == "toggle-criterion") && !detail.iter().any(|a| a == "search"), "{detail:?}");
     assert!(screen(&ui).contains("Leader · T-"));
     // A key whose action is not listed here does nothing in the menu.
-    press(&mut ui, "esc esc 5 , y b");
+    press(&mut ui, "esc esc 4 , y b");
     assert!(ui.dialog.is_some());
     press(&mut ui, "esc");
 
@@ -1696,7 +1706,7 @@ fn first_run_asks_which_icons_render() {
     let s = screen(&ui);
     assert!(s.contains("o Backlog") && !s.contains('─') && !s.contains('▌'), "{s}");
     // ASCII mode draws every view and dialog without box-drawing characters in the content.
-    for keys in ["2", "3", "4", "5", "1 enter", "esc s", "esc ?", "esc d d", "esc"] {
+    for keys in ["1 v", "2", "3", "4", "1 enter", "esc s", "esc ?", "esc d d", "esc"] {
         press(&mut ui, keys);
         screen(&ui);
     }
@@ -1734,7 +1744,7 @@ fn ticks_expire_toasts_and_pick_up_outside_changes() {
     assert_eq!((ui.column, ui.selected_task_id()), (0, Some(3)), "the selection follows a task moved from outside");
     let s = screen(&ui);
     assert!(s.contains("▶ dev·be") && s.contains("1.5k tok"), "{s}");
-    press(&mut ui, "2 g g enter");
+    press(&mut ui, "1 v g g enter");
     assert!(screen(&ui).contains("no price for mystery-model"));
     // A lease that runs out turns the agent stale.
     fx.clock.advance(chrono::Duration::seconds(fx.app.cfg.agent.lease_secs + 5));
@@ -1782,10 +1792,10 @@ fn every_screen_draws_at_every_size() {
         let mut ui = Ui::new(&fx.app, set, false).unwrap();
         for keys in [
             "",
+            "1 v",
             "2",
             "3",
             "4",
-            "5",
             "1 l enter",
             "l",
             "l",
@@ -1828,7 +1838,7 @@ fn task_keys_without_a_selection_only_say_so() {
     press(&mut ui, "enter F space");
     assert!(ui.detail.is_none());
     // Nothing to do in the other views either.
-    press(&mut ui, "5 d d e enter 4 A X enter");
+    press(&mut ui, "4 d d e enter 3 A X enter");
     assert!(ui.dialog.is_none() || ui.view == View::Board);
     ui.editor_done("ignored when no form is open");
 }
@@ -1867,7 +1877,7 @@ fn a_missing_repository_is_reported_when_showing_the_diff() {
     fx.submit(&t);
     let mut ui = fx.ui();
     std::fs::remove_dir_all(fx.be.path()).unwrap();
-    press(&mut ui, "3");
+    press(&mut ui, "2");
     assert!(screen(&ui).contains("Changes"), "the queue still draws without git");
     press(&mut ui, "D");
     let shown = match &ui.dialog {
@@ -1918,15 +1928,15 @@ fn drawing_covers_the_less_common_states() {
     let s = screen(&ui);
     assert!(s.contains("↑") && s.contains("dev·be") && s.contains("dev·fe"), "{s}");
     assert!(!s.contains("? help"), "an unbound action has no hint");
-    press(&mut ui, "2");
+    press(&mut ui, "1 v");
     assert!(screen(&ui).contains("⊘"));
-    press(&mut ui, "3");
+    press(&mut ui, "2");
     let s = screen(&ui);
     assert!(s.contains("no evidence attached") && s.contains("does not exist here"), "{s}");
     press(&mut ui, "enter l l l l l");
     let s = screen(&ui);
     assert!(s.contains("feedback") && s.contains("Show your work"), "{s}");
-    press(&mut ui, "esc 2 g g enter l l l l");
+    press(&mut ui, "esc 1 v g g enter l l l l");
     let s = screen(&ui);
     assert!(
         s.contains("✗ command · lint · reported by the agent")
@@ -1942,7 +1952,7 @@ fn drawing_covers_the_less_common_states() {
     // Blocked and archived tasks say so in the detail view; old events show their date.
     tasks::set_archived(&ctx, ME, 3, true).unwrap();
     fx.clock.advance(chrono::Duration::days(2));
-    press(&mut ui, "f G enter 2 g g j j enter");
+    press(&mut ui, "f G enter 1 v g g j j enter");
     let s = screen(&ui);
     assert!(s.contains("archived") && s.contains("Blocked") && s.contains("⊘ waiting"), "{s}");
     press(&mut ui, "l");
@@ -1962,7 +1972,7 @@ fn drawing_covers_the_less_common_states() {
     .unwrap();
     commit(fx.be.path(), "old.txt", "one\n", "trim");
     ui.reload();
-    press(&mut ui, "esc esc 2 G D");
+    press(&mut ui, "esc esc 1 v G D");
     let s = screen(&ui);
     assert!(s.contains("-two"), "{s}");
 }
@@ -1994,8 +2004,8 @@ fn find(s: &str, needle: &str) -> (u16, u16) {
 fn the_mouse_selects_opens_switches_and_scrolls() {
     let fx = Fx::seeded();
     let mut ui = fx.ui();
-    click(&mut ui, " List ");
-    assert_eq!(ui.view, View::List);
+    click(&mut ui, " list ");
+    assert_eq!(ui.view, View::List, "the view switcher picks the list");
     click(&mut ui, "Checkout page");
     assert_eq!(ui.selected_task_id(), Some(3), "the first click selects");
     assert!(ui.detail.is_none());
@@ -2012,7 +2022,8 @@ fn the_mouse_selects_opens_switches_and_scrolls() {
     assert!(ui.detail.is_none(), "footer hints are buttons");
 
     // Board: a click picks the column and card; the wheel moves in the column under it.
-    click(&mut ui, " Board ");
+    click(&mut ui, " board ");
+    assert_eq!(ui.view, View::Board, "and back to the board");
     click(&mut ui, "Checkout page");
     assert_eq!((ui.column, ui.selected_task_id()), (1, Some(3)));
     let at = find(&screen(&ui), "Fix cart total");
@@ -2172,7 +2183,7 @@ fn active_tabs_are_underlined_and_pills_are_rounded() {
     // A blank row parts the logo from the tabs; the active tab is bold accent
     // text, with no fill, no underline and no bar below it.
     assert!(row(0).trim().is_empty() && row(2).trim().is_empty(), "padding, then a blank row: {}", row(2));
-    let x = row(3).find("Board").map(|b| row(3)[..b].chars().count() as u16).unwrap();
+    let x = row(3).find("Tasks").map(|b| row(3)[..b].chars().count() as u16).unwrap();
     let cell = &buf[(x, 3)];
     assert!(!cell.modifier.contains(ratatui::style::Modifier::UNDERLINED));
     assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD));
@@ -2188,7 +2199,7 @@ fn every_view_draws_at_every_size_and_icon_tier() {
     let fx = Fx::seeded();
     for set in [IconSet::Nerd, IconSet::Unicode, IconSet::Ascii] {
         let mut ui = Ui::new(&fx.app, set, false).unwrap();
-        for keys in ["1", "2", "3", "4", "5", "6", "1 enter", "esc n", "esc 1 s"] {
+        for keys in ["1", "1 v", "2", "3", "4", "5", "1 enter", "esc n", "esc 1 s"] {
             press(&mut ui, keys);
             for (w, h) in [(60, 12), (80, 24), (100, 30), (130, 36), (200, 60)] {
                 let s = screen_sized(&ui, w, h);
@@ -2214,7 +2225,7 @@ fn descriptions_and_notes_render_as_markdown() {
     let t = tasks::create(&fx.app.ctx(), ME, input).unwrap();
     tasks::add_note(&fx.app.ctx(), ME, t.id, crate::domain::NoteKind::Note, "1. *one*\n2. two").unwrap();
     let mut ui = fx.ui();
-    press(&mut ui, "2 G enter");
+    press(&mut ui, "1 v G enter");
     let s = screen(&ui);
     assert!(s.contains("Plan") && !s.contains("## Plan"), "{s}");
     assert!(s.contains("• first step") && s.contains("• second step") && !s.contains("**"), "{s}");
@@ -2576,20 +2587,20 @@ fn shots() {
     press(&mut ui, "l l");
     press(&mut ui, "enter");
     dump(&ui, "detail");
-    press(&mut ui, "esc 4 S j enter G k space space");
+    press(&mut ui, "esc 3 S j enter G k space space");
     dump(&ui, "agents");
     press(&mut ui, "esc S enter");
     press(&mut ui, "1 h h h h l j s tab tab tab tab tab");
     type_text(&mut ui, "Agree the API with {@dev-fe} first");
     ui.toast = None;
     dump(&ui, "start");
-    press(&mut ui, "esc 3");
-    dump(&ui, "review");
     press(&mut ui, "esc 2");
+    dump(&ui, "review");
+    press(&mut ui, "esc 1 v");
     dump(&ui, "list");
-    press(&mut ui, "5 j e");
+    press(&mut ui, "4 j e");
     dump(&ui, "project");
-    press(&mut ui, "esc 6");
+    press(&mut ui, "esc 5");
     ui.toast = None;
     dump(&ui, "config");
     // The new-task form, rewriting a task written in plain words.
@@ -2616,7 +2627,7 @@ fn shots() {
 fn duplicate_and_follow_up_start_from_the_selected_task() {
     let fx = Fx::seeded();
     let mut ui = fx.ui();
-    press(&mut ui, "2");
+    press(&mut ui, "1 v");
     let id = ui.selected_task_id().unwrap();
     let source = fx.app.store.task(id).unwrap();
 
@@ -2655,11 +2666,11 @@ fn back_and_the_logo_lead_home() {
     let mut ui = fx.ui();
     let s = screen(&ui);
     assert!(s.contains("▦ Banai") && s.contains(" quit"), "{s}");
-    press(&mut ui, "4");
+    press(&mut ui, "3");
     click(&mut ui, " back");
     assert_eq!(ui.view, View::Board, "back from another view goes to the board");
     assert_eq!(press(&mut ui, "q"), Some(Effect::Quit), "the board is the top level");
-    press(&mut ui, "2 enter");
+    press(&mut ui, "1 v enter");
     assert!(ui.detail.is_some());
     click(&mut ui, "Banai");
     assert!((ui.detail.is_none(), ui.view) == (true, View::Board), "the logo goes home");
@@ -2670,7 +2681,7 @@ fn config_view_fuzzy_search_and_filter() {
     let mut fx = Fx::seeded();
     fx.app.cfg = crate::config::edit::set(&fx.app.paths, "time.timezone", "Asia/Tokyo").unwrap();
     let mut ui = fx.ui();
-    press(&mut ui, "6");
+    press(&mut ui, "5");
     let all = ui.config_rows().len();
     let keys = |ui: &Ui| ui.config_rows().into_iter().map(|r| r.key).collect::<Vec<_>>();
 
@@ -2725,7 +2736,7 @@ fn config_view_validates_and_saves_settings_and_templates() {
     let file = fx.app.paths.config_file.clone();
     {
         let mut ui = fx.ui();
-        press(&mut ui, "6");
+        press(&mut ui, "5");
         assert_eq!(ui.view, View::Config);
         let s = screen(&ui);
         for part in [" Config ", "Configuration", "─ ◐ ui ─", "theme", "tokyo-night"] {
@@ -2787,7 +2798,7 @@ fn config_view_validates_and_saves_settings_and_templates() {
     assert_eq!(fx.app.cfg.prompt("hotfix").unwrap(), "Hotfix {task} on {branch}.");
     {
         let mut ui = fx.ui();
-        press(&mut ui, "6");
+        press(&mut ui, "5");
         config_row(&mut ui, "time.timezone");
         assert!(screen(&ui).contains("now 2026-01-01 9:00 AM"), "{}", screen(&ui));
         config_row(&mut ui, "prompts.hotfix");
@@ -2835,7 +2846,7 @@ fn rewrite_templates_are_managed_in_config_and_picked_in_the_task_form() {
         assert!(screen(&ui).contains("rewrite template"), "{}", screen(&ui));
         press(&mut ui, "shift-tab h");
         assert!(!screen(&ui).contains("rewrite template"), "{}", screen(&ui));
-        press(&mut ui, "esc 6");
+        press(&mut ui, "esc 5");
         // n on a rewrite row adds a template; a taken name or a text without {request} is refused.
         for (name, text) in [("spike", "Spike: {request}"), ("terse", "Terse: {request}")] {
             config_row(&mut ui, "rewrite.templates.bugfix");
@@ -2857,7 +2868,7 @@ fn rewrite_templates_are_managed_in_config_and_picked_in_the_task_form() {
     fx.app.cfg = Config::load(&fx.app.paths).unwrap();
     {
         let mut ui = fx.ui();
-        press(&mut ui, "6");
+        press(&mut ui, "5");
         assert!(ui.config_rows().iter().filter(|r| r.key.starts_with("rewrite.templates.")).count() == 6);
         // Edited, made the default (default → refactor → research → spike), and one removed.
         config_row(&mut ui, "rewrite.templates.spike");
@@ -2904,7 +2915,7 @@ fn config_view_adds_edits_and_removes_runners() {
     let file = fx.app.paths.config_file.clone();
     {
         let mut ui = fx.ui();
-        press(&mut ui, "6");
+        press(&mut ui, "5");
         config_row(&mut ui, "runners.claude");
         assert!(screen(&ui).contains("new runner"), "{}", screen(&ui));
         press(&mut ui, "n");
@@ -2927,7 +2938,7 @@ fn config_view_adds_edits_and_removes_runners() {
     assert_eq!(fx.app.cfg.runners["aider"].start, "aider {prompt}");
     {
         let mut ui = fx.ui();
-        press(&mut ui, "6");
+        press(&mut ui, "5");
         config_row(&mut ui, "runners.aider");
         press(&mut ui, "e");
         assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::Runner(Some(n)), .. }) if n == "aider"));
@@ -2955,7 +2966,7 @@ fn config_view_adds_edits_and_removes_runners() {
             matches!(&runner.kind, super::form::FieldKind::Choice { options, .. } if options.iter().any(|(v, _)| v == "aider")),
             "{runner:?}"
         );
-        press(&mut ui, "esc 6");
+        press(&mut ui, "esc 5");
         config_row(&mut ui, "runners.aider");
         press(&mut ui, "d d");
         assert!(matches!(&ui.dialog, Some(Dialog::Confirm(c)) if c.title == "Remove runner aider?"), "{:?}", ui.dialog);
@@ -2978,7 +2989,7 @@ fn timestamps_follow_the_configured_zone_and_format() {
     fx.app.cfg.time.date_format = "%d/%m/%Y".into();
     fx.app.cfg.time.time_format = "12h".into();
     let mut ui = fx.ui();
-    press(&mut ui, "2 enter");
+    press(&mut ui, "1 v enter");
     // Created at 2026-01-01 00:00 UTC: the evening before in New York.
     let s = screen(&ui);
     assert!(s.contains("31/12/2025 7:00 PM"), "{s}");
@@ -3101,7 +3112,7 @@ fn agents_view_sorts_both_ways_and_keeps_groups_first() {
         agents::progress(&ctx, name, pct, None).unwrap();
     }
     let mut ui = fx.ui();
-    press(&mut ui, "4");
+    press(&mut ui, "3");
     let names = |ui: &Ui| ui.agent_rows().iter().map(|s| s.name.clone()).collect::<Vec<_>>();
     assert!(screen(&ui).contains("activity desc"), "{}", screen(&ui));
     // The picker: three groupings, then each order desc and asc (session and task asc first).
@@ -3148,7 +3159,7 @@ fn past_agents_can_be_viewed_read_only_or_resumed_in_their_conversation() {
     fx.app.store.update_task(&task).unwrap();
 
     let mut ui = fx.ui();
-    press(&mut ui, "4");
+    press(&mut ui, "3");
     // View: read-only, nothing started.
     let runs = fx.shell.lines().len();
     assert_eq!(press(&mut ui, "W"), None);
@@ -3183,7 +3194,7 @@ fn past_agents_can_be_viewed_read_only_or_resumed_in_their_conversation() {
 fn config_view_icons_are_a_grid_and_prices_a_table() {
     let fx = Fx::seeded();
     let mut ui = fx.ui();
-    press(&mut ui, "6");
+    press(&mut ui, "5");
     config_row(&mut ui, "icons.done");
     let s = screen(&ui);
     let line = s.lines().find(|l| l.contains(" done ")).unwrap_or_else(|| panic!("{s}"));
@@ -3207,7 +3218,7 @@ fn config_view_edits_adds_and_removes_model_prices() {
     let file = fx.app.paths.config_file.clone();
     {
         let mut ui = fx.ui();
-        press(&mut ui, "6");
+        press(&mut ui, "5");
         config_row(&mut ui, "pricing.\"claude-fable-5-1*\"");
         // Enter opens every price of the model in one form.
         press(&mut ui, "enter");
@@ -3237,7 +3248,7 @@ fn config_view_edits_adds_and_removes_model_prices() {
     let p = fx.app.cfg.pricing["local-llm*"];
     assert_eq!((p.input, p.output, p.context_window), (0.5, 1.5, Some(32000)));
     let mut ui = fx.ui();
-    press(&mut ui, "6");
+    press(&mut ui, "5");
     // d d removes an added model; a built-in one goes back to its defaults.
     config_row(&mut ui, "pricing.\"local-llm*\"");
     press(&mut ui, "d d");
@@ -3368,7 +3379,7 @@ fn a_working_agents_conversation_refreshes_live_by_default() {
     std::fs::write(&file, first).unwrap();
 
     let mut ui = fx.ui();
-    press(&mut ui, "4 W");
+    press(&mut ui, "3 W");
     assert!(ui.transcript.as_ref().is_some_and(|t| t.live), "{:?}", ui.transcript);
     let more = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Coupons added."}]}}"#;
     std::fs::write(&file, format!("{first}\n{more}")).unwrap();
@@ -3497,7 +3508,7 @@ fn a_tasks_agents_are_watched_side_by_side_with_zoom_and_fullscreen() {
     assert!(ui.transcript.is_none() && ui.panes.is_empty());
 
     // In the agents view, marked agents open side by side straight away.
-    press(&mut ui, "4 g g space j space W");
+    press(&mut ui, "3 g g space j space W");
     assert_eq!(ui.panes.len(), 1, "{:?}", ui.dialog);
     let mut both = vec![ui.transcript.as_ref().unwrap().agent.clone(), ui.panes[0].agent.clone()];
     both.sort();
