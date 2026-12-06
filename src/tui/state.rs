@@ -80,7 +80,7 @@ str_enum_local! {
     View { Board => "Board", List => "List", Review => "Review", Agents => "Agents", Projects => "Projects", Config => "Config" }
 }
 str_enum_local! {
-    Tab { Overview => "Overview", Activity => "Activity", Logs => "Logs", Evidence => "Evidence", Notes => "Notes" }
+    Tab { Overview => "Overview", Agent => "Agent", Activity => "Activity", Logs => "Logs", Evidence => "Evidence", Notes => "Notes" }
 }
 str_enum_local! {
     Sort { Priority => "priority", Updated => "last updated", Id => "id", Progress => "progress" }

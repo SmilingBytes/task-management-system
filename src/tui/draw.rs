@@ -1694,6 +1694,44 @@ impl Painter<'_, '_> {
         let mut lines = Vec::new();
         match d.tab {
             Tab::Overview => {}
+            Tab::Agent => {
+                if data.agents.is_empty() {
+                    lines.push(faint(format!(
+                        "No agents on this task yet — press {} to start some.",
+                        self.ui.keymap.hint(Action::StartAgents)
+                    )));
+                }
+                // `data.agents` holds this task's sessions only.
+                let usage = self.ui.data.usage.get(&data.task.id);
+                for s in &data.agents {
+                    let status = self.status(s);
+                    let color = self.status_color(status);
+                    lines.push(Line::from(vec![
+                        Span::styled(format!("{} ", self.icon(status.as_str())), Style::new().fg(color)),
+                        Span::styled(format!("{}  ", s.name), Style::new().fg(t.text)),
+                        Span::styled(status.as_str(), Style::new().fg(color)),
+                    ]));
+                    let mut facts = vec![ago(self.now, s.last_seen())];
+                    facts.extend(s.model.as_deref().map(short_model));
+                    facts.extend(session_context(usage, &s.name).map(|c| format!("ctx {c}%")));
+                    let (tokens, cost) = session_usage(usage, &s.name);
+                    if tokens > 0 {
+                        facts.push(format!("{} tok", format_tokens(tokens)));
+                        facts.push(format_cost(cost));
+                    }
+                    let mut second = vec![Span::raw("  ")];
+                    second.extend(self.bar(s.progress, 12, self.stage_color(data.task.stage)));
+                    second.push(Span::styled(format!(" · {}", facts.join(" · ")), Style::new().fg(t.muted)));
+                    lines.push(Line::from(second));
+                    if let Some(note) = s.note.as_deref().filter(|n| !n.is_empty()) {
+                        lines.push(Line::from(Span::styled(
+                            format!("  {}", note.replace('\n', " ")),
+                            Style::new().fg(t.muted).add_modifier(Modifier::ITALIC),
+                        )));
+                    }
+                    lines.push(Line::default());
+                }
+            }
             Tab::Activity => {
                 for e in &data.events {
                     let human = e.actor.starts_with("human:");
@@ -1885,6 +1923,7 @@ impl Painter<'_, '_> {
         for tab in Tab::ALL {
             let count = match tab {
                 Tab::Overview => None,
+                Tab::Agent => Some(data.agents.len()),
                 Tab::Activity => Some(data.events.len()),
                 Tab::Logs => Some(data.logs.len()),
                 Tab::Evidence => Some(data.evidence.len()),

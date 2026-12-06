@@ -258,6 +258,7 @@ fn gallery() {
     show(&mut ui, "enter", "config: edit a setting");
     show(&mut ui, "esc", "back from the setting");
     show(&mut ui, "3 enter", "detail overview");
+    show(&mut ui, "l", "detail agent");
     show(&mut ui, "l", "detail activity");
     show(&mut ui, "l", "detail logs");
     show(&mut ui, "l", "detail evidence");
@@ -781,6 +782,13 @@ fn detail_view_tabs_criteria_and_notes() {
     assert!(ui.detail.is_some(), "enter does nothing more inside the detail view");
 
     press(&mut ui, "l");
+    let d = ui.detail.as_ref().unwrap();
+    assert_eq!((d.task, d.tab), (4, Tab::Agent), "the tab after Overview, on the same task");
+    let s = screen(&ui);
+    assert!(s.contains("Overview   Agent 1   Activity"), "{s}");
+    assert!(s.contains("dev-feat-t-4-order-history-be  submitted") && s.contains("485.4k tok · $0.15"), "{s}");
+    assert!(s.contains("Agents · 1") && s.contains("cache read"), "the sidebar stays:\n{s}");
+    press(&mut ui, "l");
     let s = screen(&ui);
     assert!(s.contains("agent.claimed") && s.contains("task.moved") && s.contains("00:00  me "), "{s}");
     press(&mut ui, "tab");
@@ -857,7 +865,7 @@ fn detail_view_scrolls_and_follows_the_log() {
     assert!(screen(&ui).contains("No evidence yet"));
     press(&mut ui, "l");
     assert!(screen(&ui).contains("No notes yet"));
-    press(&mut ui, "esc 1 l enter l l");
+    press(&mut ui, "esc 1 l enter l l l");
     assert!(screen(&ui).contains("No log lines yet"));
 }
 
@@ -1864,10 +1872,10 @@ fn drawing_covers_the_less_common_states() {
     press(&mut ui, "3");
     let s = screen(&ui);
     assert!(s.contains("no evidence attached") && s.contains("does not exist here"), "{s}");
-    press(&mut ui, "enter l l l l");
+    press(&mut ui, "enter l l l l l");
     let s = screen(&ui);
     assert!(s.contains("feedback") && s.contains("Show your work"), "{s}");
-    press(&mut ui, "esc 2 g g enter l l l");
+    press(&mut ui, "esc 2 g g enter l l l l");
     let s = screen(&ui);
     assert!(
         s.contains("✗ command · lint · reported by the agent")
@@ -2160,6 +2168,8 @@ fn descriptions_and_notes_render_as_markdown() {
     assert!(s.contains("Plan") && !s.contains("## Plan"), "{s}");
     assert!(s.contains("• first step") && s.contains("• second step") && !s.contains("**"), "{s}");
     assert!(s.contains("a   │ b") && s.contains("1   │ 2") && s.contains("┼"), "{s}");
+    press(&mut ui, "l");
+    assert!(screen(&ui).contains("No agents on this task yet — press s to start some."));
     press(&mut ui, "l l l l");
     let s = screen(&ui);
     assert!(s.contains("1. one") && s.contains("2. two"), "{s}");
