@@ -164,22 +164,31 @@ pub fn migrate_from_tms() {
             }
         }
     }
-    let (config_home, data_home) = xdg_homes(&|k| std::env::var(k).ok());
-    for warning in move_tms_dirs(&config_home, &data_home) {
+    // Only default paths move: a path set in BANAI_CONFIG or BANAI_DB is the user's own.
+    let get = |k: &str| std::env::var(k).ok();
+    let (config_home, data_home) = xdg_homes(&get);
+    let config_home = env_path(&get, "BANAI_CONFIG").is_none().then_some(config_home);
+    let data_home = env_path(&get, "BANAI_DB").is_none().then_some(data_home);
+    for warning in move_tms_dirs(config_home.as_deref(), data_home.as_deref()) {
         eprintln!("{warning}");
     }
 }
 
-/// Renames `<home>/tms` to `<home>/banai` and `tms.db*` to `banai.db*`;
-/// returns a warning for each move that failed.
-fn move_tms_dirs(config_home: &Path, data_home: &Path) -> Vec<String> {
-    let data_dir = data_home.join("banai");
-    let moves = [(config_home.join("tms"), config_home.join("banai")), (data_home.join("tms"), data_dir.clone())];
-    let db_files = ["", "-wal", "-shm"]
-        .map(|ext| (data_dir.join(format!("tms.db{ext}")), data_dir.join(format!("banai.db{ext}"))));
+/// Renames `<home>/tms` to `<home>/banai` and `tms.db*` to `banai.db*`
+/// in the homes given; returns a warning for each move that failed.
+fn move_tms_dirs(config_home: Option<&Path>, data_home: Option<&Path>) -> Vec<String> {
+    let mut moves: Vec<(PathBuf, PathBuf)> =
+        config_home.map(|h| (h.join("tms"), h.join("banai"))).into_iter().collect();
+    if let Some(home) = data_home {
+        let dir = home.join("banai");
+        moves.push((home.join("tms"), dir.clone()));
+        // After the directory move, so the db files are found in the moved directory.
+        moves.extend(
+            ["", "-wal", "-shm"].map(|ext| (dir.join(format!("tms.db{ext}")), dir.join(format!("banai.db{ext}")))),
+        );
+    }
     let mut warnings = Vec::new();
-    // Each step runs after the one before, so the db files are found in the moved directory.
-    for (old, new) in moves.into_iter().chain(db_files) {
+    for (old, new) in moves {
         if old.exists() && !new.exists() {
             if let Err(e) = std::fs::rename(&old, &new) {
                 warnings.push(format!("banai: could not move {} to {}: {e}", old.display(), new.display()));
@@ -725,14 +734,18 @@ bugfix = \"fix {task}\"\n",
         std::fs::create_dir_all(data.join("tms")).unwrap();
         std::fs::write(data.join("tms/tms.db"), "db").unwrap();
         std::fs::write(data.join("tms/tms.db-wal"), "wal").unwrap();
-        assert!(move_tms_dirs(&config, &data).is_empty());
+        assert!(move_tms_dirs(Some(&config), Some(&data)).is_empty());
         assert_eq!(std::fs::read_to_string(config.join("banai/config.toml")).unwrap(), "x");
         assert_eq!(std::fs::read_to_string(data.join("banai/banai.db")).unwrap(), "db");
         assert_eq!(std::fs::read_to_string(data.join("banai/banai.db-wal")).unwrap(), "wal");
         assert!(!config.join("tms").exists() && !data.join("tms").exists());
         // A new tms directory made later is left alone: banai already has its own.
         std::fs::create_dir_all(data.join("tms")).unwrap();
-        assert!(move_tms_dirs(&config, &data).is_empty());
+        assert!(move_tms_dirs(Some(&config), Some(&data)).is_empty());
         assert!(data.join("tms").exists());
+        // A home left out (its path set by BANAI_DB) is not touched.
+        std::fs::remove_dir_all(data.join("banai")).unwrap();
+        assert!(move_tms_dirs(Some(&config), None).is_empty());
+        assert!(data.join("tms").exists() && !data.join("banai").exists());
     }
 }
