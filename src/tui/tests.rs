@@ -908,6 +908,28 @@ fn start_dialog_attaches_files_per_agent_when_switched_on() {
 }
 
 #[test]
+fn a_standalone_projects_start_dialog_has_no_side() {
+    let fx = Fx::empty(&["tmux", "claude"]);
+    fx.project("shop");
+    let mut p = fx.app.store.find_project("shop").unwrap();
+    (p.stack, p.path) = (ProjectStack::Standalone, Some(fx.be.path().display().to_string()));
+    fx.app.store.update_project(&p).unwrap();
+    fx.task("Coupon codes", Stack::Backend, Stage::Ready);
+    let mut ui = fx.ui();
+    press(&mut ui, "l s");
+    assert_eq!(ui.selected_task_id(), Some(1));
+    let s = screen(&ui);
+    assert!(s.contains("SESSION NAME") && !s.contains("SIDE"), "{s}");
+    assert!(s.contains("dev-feat-t-1-coupon-codes ") && !s.contains("coupon-codes-be"), "{s}");
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Form { form, .. }) if form.fields.iter().any(|f| f.key == "side.0" && f.hidden))
+    );
+    press(&mut ui, "ctrl-s");
+    assert!(toast(&ui).starts_with("Started dev-feat-t-1-coupon-codes"), "{}", toast(&ui));
+    assert_eq!(fx.app.store.session("dev-feat-t-1-coupon-codes").unwrap().stack, AgentStack::Be);
+}
+
+#[test]
 fn start_dialog_launches_agents_in_tmux() {
     let fx = Fx::seeded();
     let mut ui = fx.ui();

@@ -606,7 +606,7 @@ impl<'a> Launcher<'a> {
     /// Hands the feedback to one agent. Returns what was done.
     fn deliver(&self, actor: &str, task: &Task, target: &FeedbackTarget) -> Result<String> {
         if target.action == FeedbackAction::New {
-            let spec = AgentSpec::parse(&target.agent)?;
+            let spec = AgentSpec::parse_for(&target.agent, task.stack)?;
             let l = self.start(actor, StartRequest { task: task.id, agents: vec![spec], ..Default::default() })?;
             return Ok(l.iter().map(|l| format!("started {}", l.session.name)).collect::<Vec<_>>().join(", "));
         }

@@ -110,7 +110,7 @@ pub enum Command {
         /// Earlier agent session to restart with a fresh conversation; repeatable
         #[arg(long, value_name = "SESSION")]
         restart: Vec<String>,
-        /// New agent to start with the feedback, as role:stack[:model][@runner][#prompt]; repeatable
+        /// New agent to start with the feedback, as role[:stack][:model][@runner][#prompt] (stack only on full-stack tasks); repeatable
         #[arg(long = "new", value_name = "ROLE:STACK[:MODEL][@RUNNER][#PROMPT]")]
         new_agents: Vec<String>,
     },
@@ -370,7 +370,7 @@ pub enum CriterionCmd {
 #[derive(Debug, Args)]
 pub struct RunArgs {
     pub task: String,
-    /// Agent to start as role:stack[:model][@runner][#prompt], repeatable (e.g. dev:be:opus@claude#tests-first)
+    /// Agent to start as role[:stack][:model][@runner][#prompt] (stack only on full-stack tasks), repeatable (e.g. dev:be:opus@claude#tests-first)
     #[arg(short, long = "agent", value_name = "ROLE:STACK[:MODEL][@RUNNER][#PROMPT]")]
     pub agents: Vec<String>,
     /// Agent runner for agents that do not name one with @runner (default: the task's saved runner, then agent.default_runner)

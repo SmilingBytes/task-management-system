@@ -38,7 +38,11 @@ fn render_detail(ctx: &Ctx, d: &TaskDetail, session: Option<&str>) -> String {
     }
     for stack in [AgentStack::Be, AgentStack::Fe] {
         if let Ok(repo) = d.project.repo_for(stack) {
-            let mine = if me.as_ref().is_some_and(|m| m.stack == stack) { " ← your repository" } else { "" };
+            let mine = if me.as_ref().is_some_and(|m| m.stack.is_none_or(|s| s == stack)) {
+                " ← your repository"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 out,
                 "- {} repository: `{repo}`{mine}",

@@ -676,12 +676,12 @@ start = "tms-test-no-such-runner {prompt}"
     env.fails(&["run", "T-1", "--host", "tmux"], 2);
     let err = env.fails(&["run", "T-1", "--runner", "phantom"], 6);
     assert!(err.contains("tms-test-no-such-runner"), "{err}");
-    env.fails(&["run", "T-1", "-a", "dev"], 2);
+    env.fails(&["run", "T-1", "-a", "dev:xx"], 2);
     assert!(env.fails(&["run", "T-1", "--file", "/x/setup.exe"], 2).contains("cannot be attached"));
     // Nothing was started and nothing was saved on the task.
     assert_eq!(env.json(&["agents"]).as_array().unwrap().len(), 0);
     assert_eq!(env.json(&["task", "show", "T-1"])["task"]["runner"], Value::Null);
-    env.fails(&["attach", "nobody@x-be"], 3);
+    env.fails(&["attach", "nobody-x-be"], 3);
     env.fails(&["resume", "T-1"], 4);
 }
 

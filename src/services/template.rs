@@ -131,22 +131,25 @@ pub fn fill_text(template: &str, vars: &BTreeMap<&str, String>) -> Result<String
     Ok(out.trim().to_string())
 }
 
-/// The session name `role-stack` or `role-stack-n` stands for on `branch`.
+/// The session name `role-stack` or `role-stack-n` stands for on `branch`;
+/// `role` or `role-n` names an agent of a standalone project, which has no stack.
 fn agent_tag(tag: &str, branch: &str) -> Result<String> {
     let bad = || {
         Error::Config(format!(
-            "{{@{tag}}} is not an agent tag: write {{@<role>-be}} or {{@<role>-fe}}, adding -2, -3 … for a second agent"
+            "{{@{tag}}} is not an agent tag: write {{@<role>-be}} or {{@<role>-fe}} ({{@<role>}} in a standalone project), adding -2, -3 … for a second agent"
         ))
     };
-    let parts: Vec<&str> = tag.split('-').collect();
-    let (role, stack, seq) = match parts[..] {
-        [role, stack] => (role, stack, 1),
-        [role, stack, n] => (role, stack, n.parse::<u32>().map_err(|_| bad())?),
-        _ => return Err(bad()),
+    let stack = |p: &str| match p {
+        "be" => Some(AgentStack::Be),
+        "fe" => Some(AgentStack::Fe),
+        _ => None,
     };
-    let stack = match stack {
-        "be" => AgentStack::Be,
-        "fe" => AgentStack::Fe,
+    let num = |p: &str| p.parse::<u32>().map_err(|_| bad());
+    let (role, stack, seq) = match tag.split('-').collect::<Vec<_>>()[..] {
+        [role] => (role, None, 1),
+        [role, p] if stack(p).is_some() => (role, stack(p), 1),
+        [role, n] => (role, None, num(n)?),
+        [role, p, n] if stack(p).is_some() => (role, stack(p), num(n)?),
         _ => return Err(bad()),
     };
     SessionName::new(role, branch, stack, seq).map(|n| n.to_string()).map_err(|_| bad())
@@ -231,7 +234,9 @@ mod tests {
             out,
             "Ask @dev-feat-t-8-config-be and @qa-feat-t-8-config-fe-2. Team: @dev-feat-t-8-config-be, @dev-feat-t-8-config-fe. Mail a@b {x@y"
         );
-        for bad in ["{@dev}", "{@dev-xx}", "{@Dev-be}", "{@dev-be-x}", "{@dev-be-0}", "{@}"] {
+        let solo = fill_text("Ask {@dev} and {@qa-2}.", &v).unwrap();
+        assert_eq!(solo, "Ask @dev-feat-t-8-config and @qa-feat-t-8-config-2.", "a standalone project's agents");
+        for bad in ["{@dev-xx}", "{@dev-fe-be}", "{@Dev-be}", "{@dev-be-x}", "{@dev-be-0}", "{@}"] {
             let e = fill_text(bad, &v).unwrap_err();
             assert_eq!(e.exit_code(), 2);
             assert!(e.to_string().contains("not an agent tag"), "{bad}: {e}");

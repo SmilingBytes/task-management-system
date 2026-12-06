@@ -2281,6 +2281,7 @@ impl Painter<'_, '_> {
             y += 1;
             // The files column shows only while attaching is on.
             let files = form.fields.iter().any(|x| x.key == "files.0" && !x.hidden);
+            let sided = form.fields.iter().any(|x| x.key == "side.0" && !x.hidden);
             let mut columns: Vec<(&str, u16, &str)> = vec![
                 ("role", 12, "ROLE"),
                 ("side", 6, "SIDE"),
@@ -2291,6 +2292,9 @@ impl Painter<'_, '_> {
             ];
             if files {
                 columns.push(("files", 18, "FILES"));
+            }
+            if !sided {
+                columns.retain(|c| c.0 != "side");
             }
             let cols: Vec<u16> = std::iter::once(4u16).chain(columns.iter().map(|c| c.1)).collect();
             let titles: String = std::iter::once(("", 4u16, "#"))
@@ -2358,8 +2362,8 @@ impl Painter<'_, '_> {
                     x += cols[k + 1];
                 }
                 let role = form.get(&format!("role.{n}"));
-                let side = form.get(&format!("side.{n}"));
-                let name = format!("{role}@{branch}-{side}");
+                let side = form.get(&format!("side.{n}")).parse().ok().filter(|_| sided);
+                let name = crate::domain::SessionName::new(&role, &branch, side, 1).map_or(role, |s| s.to_string());
                 let room = (inner.x + inner.width).saturating_sub(x) as usize;
                 f.render_widget(
                     Span::styled(fit(&name, room), Style::new().fg(t.cyan)),

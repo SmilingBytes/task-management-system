@@ -180,7 +180,7 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
                     })
                     .collect()
             } else {
-                specs.iter().map(|s| AgentSpec::parse(s)).collect::<Result<_>>()?
+                specs.iter().map(|s| AgentSpec::parse_for(s, t.stack)).collect::<Result<_>>()?
             };
             let specs: Vec<AgentSpec> = specs.into_iter().map(|s| AgentSpec { files: files.clone(), ..s }).collect();
             let mut reuse = (reuse || new_branch).then_some(reuse);

@@ -2355,6 +2355,9 @@ impl<'a> Ui<'a> {
             .collect();
         let prompts: Vec<&str> = cfg.prompts.keys().map(String::as_str).collect();
         let sides: Vec<&str> = task.stack.agent_stacks().iter().map(|s| s.as_str()).collect();
+        // A standalone project has one repository: its agents pick no side and their names carry none.
+        let standalone =
+            self.data.projects.iter().any(|p| p.id == task.project_id && p.stack == ProjectStack::Standalone);
         let mut fields = vec![Field::pick("attach", "Attach files", &["off", "on"], if attach { "on" } else { "off" })
             .hint("on: each agent gets a files column; its first prompt lists them, whatever the prompt")];
         debug_assert_eq!(fields.len(), START_HEAD);
@@ -2367,12 +2370,12 @@ impl<'a> Ui<'a> {
             models.extend(known.into_iter().chain(extra_model).map(|m| (m.clone(), m)));
             fields.push(
                 Field::text(&format!("role.{i}"), &format!("Agent {n} role"), role)
-                    .hint("Names the session <role>@<branch>-<side>. ctrl-a adds an agent, ctrl-x removes this one"),
+                    .hint("Names the session <role>-<branch>-<side>. ctrl-a adds an agent, ctrl-x removes this one"),
             );
-            fields.push(
-                Field::pick(&format!("side.{i}"), &format!("Agent {n} side"), &sides, side)
-                    .hint("be works in the backend repository, fe in the frontend one"),
-            );
+            let mut side = Field::pick(&format!("side.{i}"), &format!("Agent {n} side"), &sides, side)
+                .hint("be works in the backend repository, fe in the frontend one");
+            side.hidden = standalone;
+            fields.push(side);
             fields.push(
                 Field::choice(&format!("runner.{i}"), &format!("Agent {n} runner"), runners.clone(), runner)
                     .hint("The agent program this agent runs. h/l changes it; the config view (6) adds runners"),

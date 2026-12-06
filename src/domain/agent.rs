@@ -4,7 +4,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 
 use super::naming::check_role;
-use super::task::TaskId;
+use super::task::{Stack, TaskId};
 use crate::error::{Error, Result};
 
 /// Responses this soon after submitting are the agent's closing reply, not new work.
@@ -178,6 +178,12 @@ pub struct AgentSpec {
 impl AgentSpec {
     /// Parses `role:stack[:model][@runner][#prompt]`, e.g. `dev:be:sonnet@claude#tests-first`.
     pub fn parse(s: &str) -> Result<Self> {
+        Self::parse_for(s, Stack::FullStack)
+    }
+
+    /// Like [`AgentSpec::parse`] for a task of the given stack: the stack may be
+    /// left out (`dev`, `dev::sonnet`) when the task has only one side.
+    pub fn parse_for(s: &str, task: Stack) -> Result<Self> {
         let part = |p: &str| Some(p.trim()).filter(|p| !p.is_empty()).map(str::to_string);
         let (s, prompt) = match s.rsplit_once('#') {
             Some((head, p)) => (head, part(p)),
@@ -189,22 +195,18 @@ impl AgentSpec {
         };
         let mut parts = s.splitn(3, ':');
         let role = parts.next().unwrap_or_default().trim();
-        let stack = parts.next().ok_or_else(|| {
-            Error::Invalid(format!(
-                "agent '{s}' must look like role:stack[:model][@runner][#prompt], e.g. dev:be:sonnet@claude#tests-first"
-            ))
-        })?;
+        let stack = match (parts.next().map(str::trim).filter(|p| !p.is_empty()), task.agent_stacks()) {
+            (Some(st), _) => st.parse()?,
+            (None, [only]) => *only,
+            (None, _) => {
+                return Err(Error::Invalid(format!(
+                    "agent '{s}' must look like role:stack[:model][@runner][#prompt], e.g. dev:be:sonnet@claude#tests-first"
+                )))
+            }
+        };
         check_role(role)?;
         let model = parts.next().map(str::trim).filter(|m| !m.is_empty()).map(str::to_string);
-        Ok(AgentSpec {
-            role: role.to_string(),
-            stack: stack.parse()?,
-            model,
-            runner,
-            prompt,
-            extra: None,
-            files: Vec::new(),
-        })
+        Ok(AgentSpec { role: role.to_string(), stack, model, runner, prompt, extra: None, files: Vec::new() })
     }
 }
 
@@ -337,6 +339,9 @@ pub(crate) mod tests {
         assert_eq!(AgentSpec::parse("dev:be@omp").unwrap().runner.as_deref(), Some("omp"));
         assert_eq!(AgentSpec::parse("dev:be:sonnet").unwrap().runner, None);
         assert!(AgentSpec::parse("dev").is_err());
+        assert_eq!(AgentSpec::parse_for("dev", Stack::Backend).unwrap().stack, AgentStack::Be);
+        assert_eq!(AgentSpec::parse_for("qa::opus", Stack::Frontend).unwrap().model.as_deref(), Some("opus"));
+        assert!(AgentSpec::parse_for("dev", Stack::FullStack).is_err());
         assert!(AgentSpec::parse("Dev:be").is_err());
         assert!(AgentSpec::parse("dev:xx").is_err());
     }

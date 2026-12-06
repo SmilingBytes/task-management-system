@@ -2,10 +2,11 @@
 //!
 //! * branch: `<type>/t-<id>-<slug>`, e.g. `feat/t-42-coupon-codes`; the same
 //!   name is used in the backend and the frontend repository.
-//! * agent session: `<role>-<branch>-<stack>` in lower-case kebab form, e.g.
+//! * agent session: `<role>-<branch>[-<stack>]` in lower-case kebab form, e.g.
 //!   `dev-feat-t-42-coupon-codes-be` (`/` and other characters in the branch
-//!   become `-`); a second agent with the same role, branch and stack gets
-//!   `-2`, the third `-3`, and so on.
+//!   become `-`). Agents of a standalone project have no stack segment
+//!   (`dev-feat-t-42-coupon-codes`). A second agent with the same role, branch
+//!   and stack gets `-2`, the third `-3`, and so on.
 
 use std::fmt;
 
@@ -98,13 +99,14 @@ pub fn check_role(role: &str) -> Result<()> {
 pub struct SessionName {
     pub role: String,
     pub branch: String,
-    pub stack: AgentStack,
+    /// `None` for an agent of a standalone project: the name has no stack segment.
+    pub stack: Option<AgentStack>,
     /// 1 for the first agent with this role and stack, 2 for the second, …
     pub seq: u32,
 }
 
 impl SessionName {
-    pub fn new(role: &str, branch: &str, stack: AgentStack, seq: u32) -> Result<Self> {
+    pub fn new(role: &str, branch: &str, stack: Option<AgentStack>, seq: u32) -> Result<Self> {
         check_role(role)?;
         check_branch(branch)?;
         if seq == 0 {
@@ -114,33 +116,50 @@ impl SessionName {
     }
 
     /// Parses a name generated for a task on `branch`: `dev-feat-t-1-x-be`,
-    /// `qa-feat-t-1-x-fe-2`, ….
+    /// `qa-feat-t-1-x-fe-2`, or without a stack `dev-feat-t-1-x`, `dev-feat-t-1-x-2`.
     pub fn parse(s: &str, branch: &str) -> Result<Self> {
         let nb = kebab(branch);
         let bad = || {
             Error::Invalid(format!(
-                "'{s}' is not an agent session name for branch {branch} (expected <role>-{nb}-<be|fe>[-<n>], e.g. dev-{nb}-be)"
+                "'{s}' is not an agent session name for branch {branch} (expected <role>-{nb}[-<be|fe>][-<n>], e.g. dev-{nb}-be)"
             ))
         };
-        match split(s) {
-            Some((role, b, stack, seq)) if b == nb => SessionName::new(role, branch, stack, seq).map_err(|_| bad()),
-            _ => Err(bad()),
-        }
+        let (role, rest) = s.split_once('-').filter(|_| s == kebab(s)).ok_or_else(bad)?;
+        let rest = rest.strip_prefix(nb.as_str()).ok_or_else(bad)?;
+        let stack = |p: &str| match p {
+            "be" => Some(AgentStack::Be),
+            "fe" => Some(AgentStack::Fe),
+            _ => None,
+        };
+        let seq = |p: &str| {
+            p.parse::<u32>().ok().filter(|n| p.len() <= 4 && *n >= 2 && p.bytes().all(|b| b.is_ascii_digit()))
+        };
+        let (st, n) = match rest.split('-').collect::<Vec<_>>()[..] {
+            [""] => (None, 1),
+            ["", p] if stack(p).is_some() => (stack(p), 1),
+            ["", p] => (None, seq(p).ok_or_else(bad)?),
+            ["", p, q] if stack(p).is_some() => (stack(p), seq(q).ok_or_else(bad)?),
+            _ => return Err(bad()),
+        };
+        SessionName::new(role, branch, st, n).map_err(|_| bad())
     }
 
     /// Compact form for cards: `dev·be`, `dev·be·2`.
     pub fn short(&self) -> String {
-        if self.seq > 1 {
-            format!("{}·{}·{}", self.role, self.stack, self.seq)
-        } else {
-            format!("{}·{}", self.role, self.stack)
+        let mut out = self.role.clone();
+        for part in self.stack.map(|s| s.to_string()).into_iter().chain((self.seq > 1).then(|| self.seq.to_string())) {
+            out = format!("{out}·{part}");
         }
+        out
     }
 }
 
 impl fmt::Display for SessionName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}-{}-{}", self.role, kebab(&self.branch), self.stack)?;
+        write!(f, "{}-{}", self.role, kebab(&self.branch))?;
+        if let Some(stack) = self.stack {
+            write!(f, "-{stack}")?;
+        }
         if self.seq > 1 {
             write!(f, "-{}", self.seq)?;
         }
@@ -237,20 +256,34 @@ mod tests {
 
     #[test]
     fn session_names_format_and_parse() {
-        let n = SessionName::new("dev", "feat/coupon-codes", AgentStack::Be, 1).unwrap();
+        let n = SessionName::new("dev", "feat/coupon-codes", Some(AgentStack::Be), 1).unwrap();
         assert_eq!(n.to_string(), "dev-feat-coupon-codes-be");
         assert_eq!(n.short(), "dev·be");
         assert_eq!(SessionName::parse(&n.to_string(), "feat/coupon-codes").unwrap(), n);
 
-        let n2 = SessionName::new("reviewer", "fix/login", AgentStack::Fe, 2).unwrap();
+        let n2 = SessionName::new("reviewer", "fix/login", Some(AgentStack::Fe), 2).unwrap();
         assert_eq!(n2.to_string(), "reviewer-fix-login-fe-2");
         assert_eq!(n2.short(), "reviewer·fe·2");
         assert_eq!(SessionName::parse("reviewer-fix-login-fe-2", "fix/login").unwrap(), n2);
 
         // Upper case, dots and underscores in a branch still give lower-case kebab names.
-        let n3 = SessionName::new("qa", "Release/1.2_rc", AgentStack::Be, 1).unwrap();
+        let n3 = SessionName::new("qa", "Release/1.2_rc", Some(AgentStack::Be), 1).unwrap();
         assert_eq!(n3.to_string(), "qa-release-1-2-rc-be");
         assert_eq!(SessionName::parse("qa-release-1-2-rc-be", "Release/1.2_rc").unwrap(), n3);
+    }
+
+    #[test]
+    fn standalone_names_have_no_stack() {
+        let n = SessionName::new("dev", "feat/coupon-codes", None, 1).unwrap();
+        assert_eq!((n.to_string(), n.short()), ("dev-feat-coupon-codes".to_string(), "dev".to_string()));
+        assert_eq!(SessionName::parse("dev-feat-coupon-codes", "feat/coupon-codes").unwrap(), n);
+        let n2 = SessionName::new("dev", "feat/coupon-codes", None, 2).unwrap();
+        assert_eq!((n2.to_string(), n2.short()), ("dev-feat-coupon-codes-2".to_string(), "dev·2".to_string()));
+        assert_eq!(SessionName::parse("dev-feat-coupon-codes-2", "feat/coupon-codes").unwrap(), n2);
+        // A branch ending in a number is told apart from a counter by the branch itself.
+        assert_eq!(SessionName::parse("dev-feat-http-2", "feat/http-2").unwrap().seq, 1);
+        assert_eq!(SessionName::parse("dev-feat-http-2-3", "feat/http-2").unwrap().seq, 3);
+        assert!(SessionName::parse("dev-feat-coupon-codes-1", "feat/coupon-codes").is_err());
     }
 
     #[test]
@@ -258,7 +291,7 @@ mod tests {
         for (role, branch, stack, seq) in
             [("dev", "feat/t-1-x", AgentStack::Be, 1), ("tester", "a_B/c.d", AgentStack::Fe, 3)]
         {
-            let s = SessionName::new(role, branch, stack, seq).unwrap().to_string();
+            let s = SessionName::new(role, branch, Some(stack), seq).unwrap().to_string();
             assert!(s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'), "{s}");
             assert!(!s.starts_with('-') && !s.ends_with('-') && !s.contains("--"), "{s}");
         }
@@ -271,12 +304,11 @@ mod tests {
         assert_eq!((n.branch.as_str(), n.seq), ("feat/t-9-http-2", 1));
         // A branch that ends in "-be" still parses.
         let n = SessionName::parse("dev-feat-t-9-to-be-be", "feat/t-9-to-be").unwrap();
-        assert_eq!((n.branch.as_str(), n.stack), ("feat/t-9-to-be", AgentStack::Be));
+        assert_eq!((n.branch.as_str(), n.stack), ("feat/t-9-to-be", Some(AgentStack::Be)));
         for bad in [
             "dev",
             "dev-",
             "-feat-b-be",
-            "dev-feat-b",
             "dev-feat-b-xx",
             "Dev-feat-b-be",
             "dev-feat-b-be-1",
@@ -288,9 +320,9 @@ mod tests {
         ] {
             assert!(SessionName::parse(bad, "feat/b").is_err(), "{bad:?}");
         }
-        assert!(SessionName::new("dev", "b", AgentStack::Be, 0).is_err());
-        assert!(SessionName::new("Dev", "b", AgentStack::Be, 1).is_err());
-        assert!(SessionName::new("dev", "b d", AgentStack::Be, 1).is_err());
+        assert!(SessionName::new("dev", "b", Some(AgentStack::Be), 0).is_err());
+        assert!(SessionName::new("Dev", "b", Some(AgentStack::Be), 1).is_err());
+        assert!(SessionName::new("dev", "b d", Some(AgentStack::Be), 1).is_err());
     }
 
     #[test]

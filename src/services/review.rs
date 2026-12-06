@@ -379,7 +379,7 @@ fn check_targets(ctx: &Ctx, task: &Task, targets: &[FeedbackTarget]) -> Result<(
     let mut seen = std::collections::BTreeSet::new();
     for t in targets {
         if t.action == FeedbackAction::New {
-            let spec = AgentSpec::parse(&t.agent)?;
+            let spec = AgentSpec::parse_for(&t.agent, task.stack)?;
             if !task.stack.allows(spec.stack) {
                 return Err(Error::NotAllowed(format!(
                     "{} is a {} task; it has no '{}' side to start an agent on",
@@ -776,7 +776,7 @@ mod tests {
         assert!(err(Stage::InProgress, &[(Resume, &theirs)]).contains("does not belong to T-1"));
         assert!(err(Stage::InProgress, &[(Resume, &mine), (Restart, &mine)]).contains("chosen twice"));
         assert!(err(Stage::InProgress, &[(New, "dev:fe")]).contains("no 'fe' side"));
-        assert!(err(Stage::InProgress, &[(New, "dev")]).contains("role:stack"));
+        assert!(err(Stage::InProgress, &[(New, "Dev")]).contains("role 'Dev' is not valid"));
         assert_eq!(back(Stage::InProgress, &[(Resume, "ghost")]).unwrap_err().exit_code(), 3);
         assert_eq!(w.store.task(t.id).unwrap().stage, Stage::Review, "nothing changed");
         assert!(w.store.notes(t.id).unwrap().iter().all(|n| n.kind != NoteKind::Feedback));
