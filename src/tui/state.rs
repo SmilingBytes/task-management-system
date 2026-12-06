@@ -859,6 +859,12 @@ impl<'a> Ui<'a> {
         !self.agent_search.is_empty() || self.agent_status.is_some() || self.agent_task.is_some()
     }
 
+    /// The agent selected in the Agent tab of the open task.
+    fn tab_agent(&self) -> Option<String> {
+        let d = self.detail.as_ref().filter(|d| d.tab == Tab::Agent)?;
+        self.data.detail.as_ref()?.agents.get(d.scroll).map(|s| s.name.clone())
+    }
+
     pub fn sessions_of(&self, id: TaskId) -> Vec<&Session> {
         self.data.sessions.iter().filter(|s| s.task_id == id).collect()
     }
@@ -1100,6 +1106,17 @@ impl<'a> Ui<'a> {
                 self.rows[c] = r;
                 if again {
                     self.open();
+                }
+            }
+            Hit::Row(r) if self.detail.is_some() => {
+                // A row of the task's Agent tab: a click selects, a second one attaches.
+                let again = self.tab_agent().is_some() && self.detail.as_ref().is_some_and(|d| d.scroll == r);
+                if let Some(d) = &mut self.detail {
+                    d.scroll = r;
+                }
+                if again {
+                    let name = self.tab_agent()?;
+                    return self.session_chosen(&PickPurpose::Attach, &name);
                 }
             }
             Hit::Row(r) => {
@@ -2470,7 +2487,9 @@ impl<'a> Ui<'a> {
     /// Attach or stop: acts on the selected agent, or asks which one.
     fn session_action(&mut self, purpose: PickPurpose, verb: &str) -> Option<Effect> {
         let ctx = self.app.ctx();
-        let candidates: Vec<String> = if self.view == View::Agents && self.detail.is_none() {
+        let candidates: Vec<String> = if let Some(name) = self.tab_agent() {
+            vec![name]
+        } else if self.view == View::Agents && self.detail.is_none() {
             self.agent_rows().get(self.agent_row).map(|s| vec![s.name.clone()]).unwrap_or_default()
         } else if purpose == PickPurpose::Attach {
             // Any agent with an open terminal, in any stage: a submitted agent's terminal stays open.
