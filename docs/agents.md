@@ -108,7 +108,7 @@ Read {brief}, run `tms agent claim {task}`, keep commits small and explain each 
 ```
 
 - **Placeholders:** `{session}`, `{task}`, `{title}`, `{project}`, `{branch}`, `{base}`, `{brief}`, `{workdir}`, `{role}`, `{stack}`. Other braces (JSON, code) are left alone; a misspelt placeholder is a config error.
-- **Other agents:** `{agents}` lists every agent on the task as `@session-name`. `{@<role>-<be|fe>}` names one: `{@dev-fe}` becomes `@dev-feat-t-1-coupon-codes-fe`, and `{@qa-be-2}` is the second qa agent on the backend. In a standalone project leave the side out: `{@dev}`, `{@qa-2}`.
+- **Other agents:** `{agents}` lists every agent on the task as `@session-name`. `{@<role>-<be|fe>}` names one: `{@dev-fe}` becomes `@dev-feat-t-1-coupon-codes-fe`, and `{@qa-be-2}` is the second qa agent on the backend. In a standalone project the side can be left out (`{@dev}`, `{@qa-2}`); a side that is written is dropped there, so `{@dev-be}` names `dev-<branch>`.
 
 ```markdown
 You are {session}. The team on {task}: {agents}.

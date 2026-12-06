@@ -3,7 +3,7 @@
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 
-use super::naming::check_role;
+use super::naming::{check_role, short_name};
 use super::task::{Stack, TaskId};
 use crate::error::{Error, Result};
 
@@ -93,6 +93,16 @@ pub struct Session {
 }
 
 impl Session {
+    /// Compact form for cards: `dev·be`, `dev·be·2`, or `dev`, `dev·2` for an
+    /// agent of a standalone project, whose name has no stack.
+    pub fn short(&self) -> String {
+        match short_name(&self.name) {
+            short if short != self.name => short,
+            _ if self.seq > 1 => format!("{}·{}", self.role, self.seq),
+            _ => self.role.clone(),
+        }
+    }
+
     /// Whether tms started it in tmux (a hand-claimed agent has no terminal there).
     pub fn launched(&self) -> bool {
         self.runner.is_some()
@@ -213,6 +223,16 @@ impl AgentSpec {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn short_names_for_cards() {
+        let mut s = session(SessionState::Active, 0);
+        assert_eq!(s.short(), "dev·be");
+        (s.name, s.seq) = ("dev-feat-t-1-x-2".into(), 2);
+        assert_eq!(s.short(), "dev·2", "standalone: no stack");
+        (s.name, s.seq) = ("dev-feat-t-1-x".into(), 1);
+        assert_eq!(s.short(), "dev");
+    }
 
     pub(crate) fn session(state: SessionState, progress: u8) -> Session {
         Session {

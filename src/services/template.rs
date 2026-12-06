@@ -96,13 +96,18 @@ pub const PROMPT_VARS: &[&str] =
 pub fn fill_text(template: &str, vars: &BTreeMap<&str, String>) -> Result<String> {
     let mut out = String::new();
     let mut rest = template;
+    // An agent whose own name has no stack works in a standalone project: so does everyone it names.
+    let standalone = match (vars.get("session"), vars.get("branch")) {
+        (Some(me), Some(branch)) => SessionName::parse(me, branch).is_ok_and(|n| n.stack.is_none()),
+        _ => false,
+    };
     while let Some(open) = rest.find('{') {
         out.push_str(&rest[..open]);
         let after = &rest[open + 1..];
         // `{@dev-be}`: the `@session-name` of the task's agent with that role and stack.
         if let Some(tag) = after.find('}').map(|c| &after[..c]).and_then(|t| t.strip_prefix('@')) {
             out.push('@');
-            out.push_str(&agent_tag(tag, vars.get("branch").map_or("", String::as_str))?);
+            out.push_str(&agent_tag(tag, vars.get("branch").map_or("", String::as_str), standalone)?);
             rest = &after[tag.len() + 2..];
             continue;
         }
@@ -132,8 +137,9 @@ pub fn fill_text(template: &str, vars: &BTreeMap<&str, String>) -> Result<String
 }
 
 /// The session name `role-stack` or `role-stack-n` stands for on `branch`;
-/// `role` or `role-n` names an agent of a standalone project, which has no stack.
-fn agent_tag(tag: &str, branch: &str) -> Result<String> {
+/// `role` or `role-n` names an agent of a standalone project, which has no stack;
+/// there a written stack is dropped, since no agent's name carries one.
+fn agent_tag(tag: &str, branch: &str, standalone: bool) -> Result<String> {
     let bad = || {
         Error::Config(format!(
             "{{@{tag}}} is not an agent tag: write {{@<role>-be}} or {{@<role>-fe}} ({{@<role>}} in a standalone project), adding -2, -3 … for a second agent"
@@ -152,7 +158,7 @@ fn agent_tag(tag: &str, branch: &str) -> Result<String> {
         [role, p, n] if stack(p).is_some() => (role, stack(p), num(n)?),
         _ => return Err(bad()),
     };
-    SessionName::new(role, branch, stack, seq).map(|n| n.to_string()).map_err(|_| bad())
+    SessionName::new(role, branch, stack.filter(|_| !standalone), seq).map(|n| n.to_string()).map_err(|_| bad())
 }
 
 #[cfg(test)]
@@ -236,6 +242,11 @@ mod tests {
         );
         let solo = fill_text("Ask {@dev} and {@qa-2}.", &v).unwrap();
         assert_eq!(solo, "Ask @dev-feat-t-8-config and @qa-feat-t-8-config-2.", "a standalone project's agents");
+        // Written for a two-repository project, a prompt still names the right agents in a standalone one.
+        let mut mono = v.clone();
+        mono.insert("session", "qa-feat-t-8-config".into());
+        let out = fill_text("Ask {@dev-be} and {@qa-fe-2}.", &mono).unwrap();
+        assert_eq!(out, "Ask @dev-feat-t-8-config and @qa-feat-t-8-config-2.");
         for bad in ["{@dev-xx}", "{@dev-fe-be}", "{@Dev-be}", "{@dev-be-x}", "{@dev-be-0}", "{@}"] {
             let e = fill_text(bad, &v).unwrap_err();
             assert_eq!(e.exit_code(), 2);

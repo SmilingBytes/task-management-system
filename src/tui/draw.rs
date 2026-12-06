@@ -295,7 +295,7 @@ impl Painter<'_, '_> {
                 format!("{} ", self.icon(status.as_str())),
                 Style::new().fg(self.status_color(status)),
             ));
-            spans.push(Span::styled(short_name(&s.name), Style::new().fg(self.ui.theme.muted)));
+            spans.push(Span::styled(s.short(), Style::new().fg(self.ui.theme.muted)));
         }
         spans
     }
@@ -920,7 +920,7 @@ impl Painter<'_, '_> {
                         .sessions_of(task.id)
                         .iter()
                         .max_by_key(|s| s.last_seen())
-                        .map(|s| format!(" · {} ", short_name(&s.name)))
+                        .map(|s| format!(" · {} ", s.short()))
                         .unwrap_or_else(|| " · ".to_string());
                     let when = last.map(|at| format!("{who}exited {}", ago(self.now, at))).unwrap_or_default();
                     let mark = if ui.icons.set == IconSet::Ascii { self.icon("paused") } else { "◌" };

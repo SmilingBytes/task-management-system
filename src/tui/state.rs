@@ -2422,7 +2422,7 @@ impl<'a> Ui<'a> {
                 ("restart".to_string(), "restart fresh".to_string()),
             ];
             // The short name keeps the label column narrow enough for the choices to sit beside it.
-            let label = format!("{} ({})", short_name(&s.name), s.status(now, self.app.ctx().lease));
+            let label = format!("{} ({})", s.short(), s.status(now, self.app.ctx().lease));
             fields.push(Field::choice(&format!("agent.{}", s.name), &label, options, "skip").hint(&format!(
                 "{}: resume keeps its conversation (typed into its terminal if open); restart ends it and starts over",
                 s.name
