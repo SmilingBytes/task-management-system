@@ -169,7 +169,7 @@ mod tests {
 
     #[test]
     fn quoting() {
-        assert_eq!(shell_quote("dev@feat/t-1-x-be"), "dev@feat/t-1-x-be");
+        assert_eq!(shell_quote("dev-feat-t-1-x-be"), "dev-feat-t-1-x-be");
         assert_eq!(shell_quote("two words"), "'two words'");
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
         assert_eq!(shell_quote(""), "''");
@@ -179,10 +179,10 @@ mod tests {
 
     #[test]
     fn placeholders_are_quoted() {
-        let v = vars(&[("session", "dev@feat/t-1-x-be"), ("dir", "/srv/my shop"), ("command", "claude 'hi'")]);
+        let v = vars(&[("session", "dev-feat-t-1-x-be"), ("dir", "/srv/my shop"), ("command", "claude 'hi'")]);
         let line = render("tmux new-session -d -s {session} -c {dir} {command}", &v).unwrap();
-        assert_eq!(line, r"tmux new-session -d -s dev@feat/t-1-x-be -c '/srv/my shop' 'claude '\''hi'\'''");
-        assert_eq!(render("tmux has-session -t ={session}", &v).unwrap(), "tmux has-session -t =dev@feat/t-1-x-be");
+        assert_eq!(line, r"tmux new-session -d -s dev-feat-t-1-x-be -c '/srv/my shop' 'claude '\''hi'\'''");
+        assert_eq!(render("tmux has-session -t ={session}", &v).unwrap(), "tmux has-session -t =dev-feat-t-1-x-be");
     }
 
     #[test]
@@ -225,11 +225,11 @@ mod tests {
 
     #[test]
     fn agent_tags_name_the_sessions_of_the_task() {
-        let v = vars(&[("branch", "feat/t-8-config"), ("agents", "@dev@feat/t-8-config-be, @dev@feat/t-8-config-fe")]);
+        let v = vars(&[("branch", "feat/t-8-config"), ("agents", "@dev-feat-t-8-config-be, @dev-feat-t-8-config-fe")]);
         let out = fill_text("Ask {@dev-be} and {@qa-fe-2}. Team: {agents}. Mail a@b {x@y", &v).unwrap();
         assert_eq!(
             out,
-            "Ask @dev@feat/t-8-config-be and @qa@feat/t-8-config-fe-2. Team: @dev@feat/t-8-config-be, @dev@feat/t-8-config-fe. Mail a@b {x@y"
+            "Ask @dev-feat-t-8-config-be and @qa-feat-t-8-config-fe-2. Team: @dev-feat-t-8-config-be, @dev-feat-t-8-config-fe. Mail a@b {x@y"
         );
         for bad in ["{@dev}", "{@dev-xx}", "{@Dev-be}", "{@dev-be-x}", "{@dev-be-0}", "{@}"] {
             let e = fill_text(bad, &v).unwrap_err();

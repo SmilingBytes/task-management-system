@@ -24,7 +24,7 @@ fn render_detail(ctx: &Ctx, d: &TaskDetail, session: Option<&str>) -> String {
     let t = &d.task;
     let key = t.key();
     let mut out = format!("# {key}: {}\n\n", t.title);
-    let me = session.and_then(|s| SessionName::parse(s).ok());
+    let me = session.and_then(|s| SessionName::parse(s, &t.branch).ok());
 
     let _ = writeln!(out, "- Project: {}", d.project.name);
     let _ = writeln!(out, "- Type: {} · Stack: {} · Priority: {}", t.kind, t.stack, t.priority);
@@ -167,7 +167,7 @@ mod tests {
             "- Type: feature · Stack: full-stack · Priority: normal",
             "- Branch: `feat/t-1-coupon-codes` (base `main`)",
             "- Link: https://tracker/SHOP-1",
-            "- You are: `dev@feat/t-1-coupon-codes-fe`",
+            "- You are: `dev-feat-t-1-coupon-codes-fe`",
             "- Backend repository: `/srv/shop-api`\n",
             "- Frontend repository: `/srv/shop-web` ← your repository",
             "- team: payments",
@@ -176,10 +176,10 @@ mod tests {
             "1. [x] valid code applies",
             "2. [ ] expired code is refused",
             "## Definition of done\n\nTests green",
-            "## Decisions so far\n\n- dev@feat/t-1-coupon-codes-be: Use a join table",
+            "## Decisions so far\n\n- dev-feat-t-1-coupon-codes-be: Use a join table",
             "## Notes from people\n\n- human:me: Ask Sam about tax",
-            "## Other agents on this task\n\n- `dev@feat/t-1-coupon-codes-be`: working, 40% — endpoints",
-            "tms agent claim T-1 --as 'dev@feat/t-1-coupon-codes-fe'",
+            "## Other agents on this task\n\n- `dev-feat-t-1-coupon-codes-be`: working, 40% — endpoints",
+            "tms agent claim T-1 --as 'dev-feat-t-1-coupon-codes-fe'",
             "tms agent submit",
         ] {
             assert!(brief.contains(part), "missing {part:?} in:\n{brief}");

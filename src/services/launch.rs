@@ -1271,7 +1271,7 @@ pub(crate) mod tests {
         let names: Vec<&str> = launched.iter().map(|l| l.session.name.as_str()).collect();
         assert_eq!(
             names,
-            vec!["dev@feat/t-1-coupon-codes-be", "dev@feat/t-1-coupon-codes-fe", "qa@feat/t-1-coupon-codes-be"]
+            vec!["dev-feat-t-1-coupon-codes-be", "dev-feat-t-1-coupon-codes-fe", "qa-feat-t-1-coupon-codes-be"]
         );
 
         // Same branch in both repositories, each in a work tree of its own
@@ -1287,17 +1287,17 @@ pub(crate) mod tests {
         let starts: Vec<String> = f.shell.lines().into_iter().filter(|l| l.contains("new-session")).collect();
         assert_eq!(starts.len(), 3);
         let be_line = &starts[0];
-        assert!(be_line.starts_with("tmux new-session -d -s dev@feat/t-1-coupon-codes-be -c "), "{be_line}");
+        assert!(be_line.starts_with("tmux new-session -d -s dev-feat-t-1-coupon-codes-be -c "), "{be_line}");
         assert!(be_line.contains(&be_tree));
         // The default starting prompt, with the task filled in.
         assert!(be_line.contains("working on task T-1 (Coupon codes) in project shop"), "{be_line}");
         for part in [
-            "&& exec env TMS_AGENT=dev@feat/t-1-coupon-codes-be",
+            "&& exec env TMS_AGENT=dev-feat-t-1-coupon-codes-be",
             "TMS_TASK=T-1",
             "TMS_DB=",
             "TMS_CONFIG=",
             "claude --model opus --session-id",
-            "--name dev@feat/t-1-coupon-codes-be",
+            "--name dev-feat-t-1-coupon-codes-be",
         ] {
             assert!(be_line.contains(part), "{part} missing in {be_line}");
         }
@@ -1311,12 +1311,12 @@ pub(crate) mod tests {
             (SessionState::Starting, Some("claude"), Some("opus"))
         );
         assert!(be_line.contains(s.conversation.as_deref().unwrap()));
-        assert_eq!(launched[0].attach, "if test -n \"$TMUX\"; then tmux switch-client -t =dev@feat/t-1-coupon-codes-be; else tmux attach-session -t =dev@feat/t-1-coupon-codes-be; fi");
+        assert_eq!(launched[0].attach, "if test -n \"$TMUX\"; then tmux switch-client -t =dev-feat-t-1-coupon-codes-be; else tmux attach-session -t =dev-feat-t-1-coupon-codes-be; fi");
 
         // The brief was written and names the agent.
         let brief = std::fs::read_to_string(&launched[0].brief).unwrap();
-        assert!(brief.contains("You are: `dev@feat/t-1-coupon-codes-be`"));
-        assert!(launched[0].brief.ends_with("briefs/T-1-dev_feat_t-1-coupon-codes-be.md"));
+        assert!(brief.contains("You are: `dev-feat-t-1-coupon-codes-be`"));
+        assert!(launched[0].brief.ends_with("briefs/T-1-dev-feat-t-1-coupon-codes-be.md"));
         assert_eq!(f.with(|l| l.brief_dir()), f.data.path().join("briefs"));
 
         // The runner is saved on the task and audited.
@@ -1501,7 +1501,7 @@ pub(crate) mod tests {
             .unwrap();
         let lines: Vec<String> = f.shell.lines().into_iter().filter(|l| l.contains("new-session")).collect();
         assert_eq!(lines.len(), 2);
-        let (be, fe) = ("dev@feat/t-1-coupon-codes-be", "dev@feat/t-1-coupon-codes-fe");
+        let (be, fe) = ("dev-feat-t-1-coupon-codes-be", "dev-feat-t-1-coupon-codes-fe");
         for line in &lines {
             // The first agent's prompt already names the second one.
             assert!(line.contains(&format!("Team: @{be}, @{fe}.")), "{line}");
@@ -1657,8 +1657,8 @@ pub(crate) mod tests {
         let t = f.task(Stack::FullStack);
         *f.shell.fail_start.borrow_mut() = Some("coupon-codes-fe".into());
         let err = f.start(t.id, &["dev:be", "dev:fe"]).unwrap_err().to_string();
-        assert!(err.contains("refused to start 'dev@feat/t-1-coupon-codes-fe' (exit 1): duplicate session"), "{err}");
-        assert!(err.contains("Already running: dev@feat/t-1-coupon-codes-be"));
+        assert!(err.contains("refused to start 'dev-feat-t-1-coupon-codes-fe' (exit 1): duplicate session"), "{err}");
+        assert!(err.contains("Already running: dev-feat-t-1-coupon-codes-be"));
         let sessions = f.w.store.sessions_for(t.id).unwrap();
         assert_eq!(
             sessions.iter().map(|s| s.state).collect::<Vec<_>>(),
@@ -1931,7 +1931,7 @@ pub(crate) mod tests {
         assert_eq!(started.len(), 1, "{lines:#?}");
         assert!(started[0].contains("working on task T-1 (Coupon codes)"), "{}", started[0]);
         assert!(started[0].contains("Review feedback to address") && started[0].contains("Expired codes still apply"));
-        assert!(started[0].contains("-s dev@feat/t-1-coupon-codes-be-2 "), "a new name: {}", started[0]);
+        assert!(started[0].contains("-s dev-feat-t-1-coupon-codes-be-2 "), "a new name: {}", started[0]);
 
         // The agent nobody chose is left alone.
         assert!(!lines.iter().any(|l| l.contains(&qa.name)));
@@ -2105,7 +2105,7 @@ pub(crate) mod tests {
         assert_eq!(f.w.store.dispatch(d.id).unwrap().status, DispatchStatus::Pending, "still waiting");
 
         tasks::move_to(&f.w.ctx(), ME, t.id, Stage::Ready).unwrap();
-        *f.shell.fail_start.borrow_mut() = Some("qa@".into());
+        *f.shell.fail_start.borrow_mut() = Some("qa-feat".into());
         let failed = f.dispatch(d.id).unwrap();
         assert_eq!(failed.status, DispatchStatus::Failed);
         assert!(!failed.targets[0].ok);
@@ -2117,7 +2117,7 @@ pub(crate) mod tests {
         *f.shell.fail_start.borrow_mut() = None;
         let retried = f.dispatch(d.id).unwrap();
         assert_eq!(retried.status, DispatchStatus::Done);
-        assert!(retried.targets[0].outcome.as_deref().unwrap().starts_with("started qa@"));
+        assert!(retried.targets[0].outcome.as_deref().unwrap().starts_with("started qa-feat"));
     }
 
     #[test]

@@ -864,7 +864,7 @@ mod tests {
         let fx = Fx::seeded();
         let (outcome, _) = run_args(&fx, &["run", "T-1", "-a", "dev:be"]);
         outcome.unwrap();
-        let (outcome, text) = run_args(&fx, &["attach", "dev@feat/t-1-coupon-codes-be"]);
+        let (outcome, text) = run_args(&fx, &["attach", "dev-feat-t-1-coupon-codes-be"]);
         assert!(matches!(outcome.unwrap(), Outcome::Exec(cmd) if cmd.contains("tmux attach-session")));
         assert!(text.is_empty());
     }

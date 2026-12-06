@@ -2,9 +2,10 @@
 //!
 //! * branch: `<type>/t-<id>-<slug>`, e.g. `feat/t-42-coupon-codes`; the same
 //!   name is used in the backend and the frontend repository.
-//! * agent session: `<role>@<branch>-<stack>`, e.g.
-//!   `dev@feat/t-42-coupon-codes-be`; a second agent with the same role and
-//!   stack gets `-2`, the third `-3`, and so on.
+//! * agent session: `<role>-<branch>-<stack>` in lower-case kebab form, e.g.
+//!   `dev-feat-t-42-coupon-codes-be` (`/` and other characters in the branch
+//!   become `-`); a second agent with the same role, branch and stack gets
+//!   `-2`, the third `-3`, and so on.
 
 use std::fmt;
 
@@ -16,17 +17,23 @@ use crate::error::{Error, Result};
 
 const SLUG_MAX: usize = 40;
 
-/// Lower-case, dash-separated ASCII form of a title, cut at a word boundary.
-pub fn slugify(title: &str) -> String {
-    let mut slug = String::new();
-    for ch in title.chars() {
+/// Lower-case kebab form: ASCII letters and digits kept, every other run of
+/// characters one `-`, none at either end.
+pub fn kebab(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
         if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-        } else if !slug.is_empty() && !slug.ends_with('-') {
-            slug.push('-');
+            out.push(ch.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
         }
     }
-    let mut slug = slug.trim_end_matches('-').to_string();
+    out.trim_end_matches('-').to_string()
+}
+
+/// Lower-case, dash-separated ASCII form of a title, cut at a word boundary.
+pub fn slugify(title: &str) -> String {
+    let mut slug = kebab(title);
     if slug.len() > SLUG_MAX {
         let cut = slug[..=SLUG_MAX].rfind('-').filter(|i| *i >= SLUG_MAX / 2).unwrap_or(SLUG_MAX);
         slug.truncate(cut);
@@ -75,12 +82,12 @@ pub fn check_role(role: &str) -> Result<()> {
     let ok = !role.is_empty()
         && role.len() <= 24
         && role.starts_with(|c: char| c.is_ascii_lowercase())
-        && role.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        && role.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
     if ok {
         Ok(())
     } else {
         Err(Error::Invalid(format!(
-            "role '{role}' is not valid: use 1-24 lower-case letters, digits or '_', starting with a letter"
+            "role '{role}' is not valid: use 1-24 lower-case letters or digits, starting with a letter"
         )))
     }
 }
@@ -106,36 +113,19 @@ impl SessionName {
         Ok(SessionName { role: role.to_string(), branch: branch.to_string(), stack, seq })
     }
 
-    /// Parses `role@branch-be`, `role@branch-fe-2`, ….
-    pub fn parse(s: &str) -> Result<Self> {
+    /// Parses a name generated for a task on `branch`: `dev-feat-t-1-x-be`,
+    /// `qa-feat-t-1-x-fe-2`, ….
+    pub fn parse(s: &str, branch: &str) -> Result<Self> {
+        let nb = kebab(branch);
         let bad = || {
             Error::Invalid(format!(
-                "'{s}' is not an agent session name (expected <role>@<branch>-<be|fe>, e.g. dev@feat/t-42-coupon-codes-be)"
+                "'{s}' is not an agent session name for branch {branch} (expected <role>-{nb}-<be|fe>[-<n>], e.g. dev-{nb}-be)"
             ))
         };
-        let (role, rest) = s.split_once('@').ok_or_else(bad)?;
-        let (rest, seq) = match rest.rsplit_once('-') {
-            Some((head, tail))
-                if tail.len() <= 4
-                    && !tail.is_empty()
-                    && tail.bytes().all(|b| b.is_ascii_digit())
-                    && (head.ends_with("-be") || head.ends_with("-fe")) =>
-            {
-                let n: u32 = tail.parse().map_err(|_| bad())?;
-                if n < 2 {
-                    return Err(bad());
-                }
-                (head, n)
-            }
-            _ => (rest, 1),
-        };
-        let (branch, stack) = rest.rsplit_once('-').ok_or_else(bad)?;
-        let stack: AgentStack = match stack {
-            "be" => AgentStack::Be,
-            "fe" => AgentStack::Fe,
-            _ => return Err(bad()),
-        };
-        SessionName::new(role, branch, stack, seq).map_err(|_| bad())
+        match split(s) {
+            Some((role, b, stack, seq)) if b == nb => SessionName::new(role, branch, stack, seq).map_err(|_| bad()),
+            _ => Err(bad()),
+        }
     }
 
     /// Compact form for cards: `dev·be`, `dev·be·2`.
@@ -150,7 +140,7 @@ impl SessionName {
 
 impl fmt::Display for SessionName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}@{}-{}", self.role, self.branch, self.stack)?;
+        write!(f, "{}-{}-{}", self.role, kebab(&self.branch), self.stack)?;
         if self.seq > 1 {
             write!(f, "-{}", self.seq)?;
         }
@@ -158,10 +148,39 @@ impl fmt::Display for SessionName {
     }
 }
 
+/// Splits a session name into role, kebab branch, stack and number.
+fn split(s: &str) -> Option<(&str, &str, AgentStack, u32)> {
+    if s != kebab(s) {
+        return None;
+    }
+    let (role, rest) = s.split_once('-')?;
+    let (rest, seq) = match rest.rsplit_once('-') {
+        Some((head, tail))
+            if tail.len() <= 4
+                && tail.bytes().all(|b| b.is_ascii_digit())
+                && (head.ends_with("-be") || head.ends_with("-fe")) =>
+        {
+            (head, tail.parse().ok().filter(|n| *n >= 2)?)
+        }
+        _ => (rest, 1),
+    };
+    let (branch, stack) = rest.rsplit_once('-')?;
+    let stack = match stack {
+        "be" => AgentStack::Be,
+        "fe" => AgentStack::Fe,
+        _ => return None,
+    };
+    Some((role, branch, stack, seq))
+}
+
 /// Compact form of any session name; falls back to the name itself when it
 /// does not follow the scheme.
 pub fn short_name(full: &str) -> String {
-    SessionName::parse(full).map(|n| n.short()).unwrap_or_else(|_| full.to_string())
+    match split(full) {
+        Some((role, _, stack, 1)) => format!("{role}·{stack}"),
+        Some((role, _, stack, seq)) => format!("{role}·{stack}·{seq}"),
+        None => full.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -208,49 +227,66 @@ mod tests {
 
     #[test]
     fn roles() {
-        for ok in ["dev", "qa", "reviewer", "dev_2"] {
+        for ok in ["dev", "qa", "reviewer", "tester", "docs", "dev2"] {
             check_role(ok).unwrap();
         }
-        for bad in ["", "Dev", "2dev", "dev-ops", "dev ops", "d@v", &"x".repeat(25)] {
+        for bad in ["", "Dev", "2dev", "dev-ops", "dev_ops", "dev ops", "d@v", &"x".repeat(25)] {
             assert!(check_role(bad).is_err(), "{bad:?}");
         }
     }
 
     #[test]
     fn session_names_format_and_parse() {
-        let n = SessionName::new("dev", "feat/t-42-coupon-codes", AgentStack::Be, 1).unwrap();
-        assert_eq!(n.to_string(), "dev@feat/t-42-coupon-codes-be");
+        let n = SessionName::new("dev", "feat/coupon-codes", AgentStack::Be, 1).unwrap();
+        assert_eq!(n.to_string(), "dev-feat-coupon-codes-be");
         assert_eq!(n.short(), "dev·be");
-        assert_eq!(SessionName::parse(&n.to_string()).unwrap(), n);
+        assert_eq!(SessionName::parse(&n.to_string(), "feat/coupon-codes").unwrap(), n);
 
-        let n2 = SessionName::new("qa", "fix/t-3-x", AgentStack::Fe, 2).unwrap();
-        assert_eq!(n2.to_string(), "qa@fix/t-3-x-fe-2");
-        assert_eq!(n2.short(), "qa·fe·2");
-        assert_eq!(SessionName::parse("qa@fix/t-3-x-fe-2").unwrap(), n2);
+        let n2 = SessionName::new("reviewer", "fix/login", AgentStack::Fe, 2).unwrap();
+        assert_eq!(n2.to_string(), "reviewer-fix-login-fe-2");
+        assert_eq!(n2.short(), "reviewer·fe·2");
+        assert_eq!(SessionName::parse("reviewer-fix-login-fe-2", "fix/login").unwrap(), n2);
+
+        // Upper case, dots and underscores in a branch still give lower-case kebab names.
+        let n3 = SessionName::new("qa", "Release/1.2_rc", AgentStack::Be, 1).unwrap();
+        assert_eq!(n3.to_string(), "qa-release-1-2-rc-be");
+        assert_eq!(SessionName::parse("qa-release-1-2-rc-be", "Release/1.2_rc").unwrap(), n3);
+    }
+
+    #[test]
+    fn session_names_are_plain_kebab() {
+        for (role, branch, stack, seq) in
+            [("dev", "feat/t-1-x", AgentStack::Be, 1), ("tester", "a_B/c.d", AgentStack::Fe, 3)]
+        {
+            let s = SessionName::new(role, branch, stack, seq).unwrap().to_string();
+            assert!(s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'), "{s}");
+            assert!(!s.starts_with('-') && !s.ends_with('-') && !s.contains("--"), "{s}");
+        }
     }
 
     #[test]
     fn session_name_edge_cases() {
         // A branch that itself ends in a number keeps it.
-        let n = SessionName::parse("dev@feat/t-9-http-2-be").unwrap();
-        assert_eq!(n.branch, "feat/t-9-http-2");
-        assert_eq!(n.seq, 1);
+        let n = SessionName::parse("dev-feat-t-9-http-2-be", "feat/t-9-http-2").unwrap();
+        assert_eq!((n.branch.as_str(), n.seq), ("feat/t-9-http-2", 1));
         // A branch that ends in "-be" still parses.
-        let n = SessionName::parse("dev@feat/t-9-to-be-be").unwrap();
-        assert_eq!(n.branch, "feat/t-9-to-be");
+        let n = SessionName::parse("dev-feat-t-9-to-be-be", "feat/t-9-to-be").unwrap();
+        assert_eq!((n.branch.as_str(), n.stack), ("feat/t-9-to-be", AgentStack::Be));
         for bad in [
             "dev",
-            "dev@",
-            "@x-be",
-            "dev@branch",
-            "dev@branch-xx",
-            "Dev@b-be",
-            "dev@b-be-1",
-            "dev@b-be-0",
-            "dev@-be",
-            "dev@a b-be",
+            "dev-",
+            "-feat-b-be",
+            "dev-feat-b",
+            "dev-feat-b-xx",
+            "Dev-feat-b-be",
+            "dev-feat-b-be-1",
+            "dev-feat-b-be-0",
+            "dev-be",
+            "dev-feat-b be",
+            "dev@feat/b-be",
+            "dev-feat-other-be",
         ] {
-            assert!(SessionName::parse(bad).is_err(), "{bad:?}");
+            assert!(SessionName::parse(bad, "feat/b").is_err(), "{bad:?}");
         }
         assert!(SessionName::new("dev", "b", AgentStack::Be, 0).is_err());
         assert!(SessionName::new("Dev", "b", AgentStack::Be, 1).is_err());
@@ -259,7 +295,8 @@ mod tests {
 
     #[test]
     fn short_name_falls_back() {
-        assert_eq!(short_name("dev@feat/t-1-x-fe"), "dev·fe");
-        assert_eq!(short_name("custom-agent"), "custom-agent");
+        assert_eq!(short_name("dev-feat-t-1-x-fe"), "dev·fe");
+        assert_eq!(short_name("qa-feat-t-1-x-be-2"), "qa·be·2");
+        assert_eq!(short_name("custom_agent"), "custom_agent");
     }
 }

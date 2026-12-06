@@ -160,7 +160,7 @@ fn the_tui_runs_in_a_real_terminal() {
     pane.keys(&["s"]);
     pane.wait("Start agents on T-1");
     pane.keys(&["Enter"]);
-    pane.wait("Started dev@feat/t-1-coupon-codes-be");
+    pane.wait("Started dev-feat-t-1-coupon-codes-be");
     let working = pane.wait("30%");
     assert!(working.contains("In progress  1") && working.contains("▶ dev·be"), "{working}");
 
@@ -177,10 +177,10 @@ fn the_tui_runs_in_a_real_terminal() {
     // output shows, typing reaches it, ctrl-q comes back.
     pane.keys(&["A"]);
     let live = pane.wait("live terminal");
-    assert!(live.contains("dev@feat/t-1-coupon-codes-be"), "{live}");
+    assert!(live.contains("dev-feat-t-1-coupon-codes-be"), "{live}");
     pane.wait("Claimed T-1");
     let clients = pane.tmux(&["list-clients", "-F", "#{client_control_mode} #{session_name}"]);
-    assert!(clients.lines().any(|l| l == "1 dev@feat/t-1-coupon-codes-be"), "no control-mode client: {clients}");
+    assert!(clients.lines().any(|l| l == "1 dev-feat-t-1-coupon-codes-be"), "no control-mode client: {clients}");
     pane.text("typed into the agent");
     pane.wait("typed into the agent");
     pane.keys(&["C-q"]);
@@ -211,11 +211,11 @@ fn the_tui_runs_in_a_real_terminal() {
     pane.wait("Theme: ");
     pane.keys(&["4"]);
     let agents = pane.wait("LAST NOTE");
-    assert!(agents.contains("dev@feat/t-1-coupon-codes-be") && agents.contains("working"), "{agents}");
+    assert!(agents.contains("dev-feat-t-1-coupon-codes-be") && agents.contains("working"), "{agents}");
     pane.keys(&["X"]);
-    pane.wait("Stop dev@feat/t-1-coupon-codes-be?");
+    pane.wait("Stop dev-feat-t-1-coupon-codes-be?");
     pane.keys(&["y"]);
-    pane.wait("Stopped dev@feat/t-1-coupon-codes-be");
+    pane.wait("Stopped dev-feat-t-1-coupon-codes-be");
 
     // q goes back to the board first, then quits from there.
     pane.keys(&["q", "q"]);

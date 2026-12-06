@@ -71,7 +71,7 @@ str_enum! {
 pub struct Session {
     pub id: i64,
     pub task_id: TaskId,
-    /// `<role>@<branch>-<stack>[-n]`; unique across the database.
+    /// `<role>-<kebab branch>-<stack>[-n]`; unique across the database.
     pub name: String,
     pub role: String,
     pub stack: AgentStack,
@@ -216,7 +216,7 @@ pub(crate) mod tests {
         Session {
             id: 1,
             task_id: 1,
-            name: "dev@feat/t-1-x-be".into(),
+            name: "dev-feat-t-1-x-be".into(),
             role: "dev".into(),
             stack: AgentStack::Be,
             seq: 1,

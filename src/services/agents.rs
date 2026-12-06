@@ -125,17 +125,7 @@ fn free_name(s: &Store, task: &Task, role: &str, stack: AgentStack) -> Result<Se
 
 fn resolve_name(s: &Store, task: &Task, req: &ClaimRequest) -> Result<SessionName> {
     let name = match &req.name {
-        Some(full) => {
-            let name = SessionName::parse(full)?;
-            if name.branch != task.branch {
-                return Err(Error::Invalid(format!(
-                    "session name '{full}' does not match the branch of {}; expected <role>@{}-<be|fe>",
-                    task.key(),
-                    task.branch
-                )));
-            }
-            name
-        }
+        Some(full) => SessionName::parse(full, &task.branch)?,
         None => {
             check_role(&req.role)?;
             let stack = match (req.stack, task.stack.agent_stacks()) {
@@ -657,7 +647,7 @@ mod tests {
         let w = World::new();
         let t = w.task("Coupon codes", Stack::Backend, Stage::Ready);
         let s = claim(&w.ctx(), t.id, ClaimRequest { model: Some("opus".into()), ..by_role("dev", None) }).unwrap();
-        assert_eq!(s.name, "dev@feat/t-1-coupon-codes-be");
+        assert_eq!(s.name, "dev-feat-t-1-coupon-codes-be");
         assert_eq!((s.state, s.seq, s.model.as_deref()), (SessionState::Active, 1, Some("opus")));
         assert!(s.claimed_at.is_some());
         let t = w.store.task(t.id).unwrap();
@@ -666,7 +656,7 @@ mod tests {
         assert_eq!(w.kinds(t.id)[2..], ["agent.claimed", "task.moved"]);
         let ev = &w.store.events(t.id).unwrap()[2];
         assert_eq!(ev.actor, s.name);
-        assert_eq!(ev.detail, "dev@feat/t-1-coupon-codes-be using opus");
+        assert_eq!(ev.detail, "dev-feat-t-1-coupon-codes-be using opus");
     }
 
     #[test]
@@ -676,14 +666,14 @@ mod tests {
         let a = w.claim(t.id, AgentStack::Be);
         let b = w.claim(t.id, AgentStack::Be);
         let c = w.claim(t.id, AgentStack::Fe);
-        assert_eq!(a, "dev@feat/t-1-coupon-codes-be");
-        assert_eq!(b, "dev@feat/t-1-coupon-codes-be-2");
-        assert_eq!(c, "dev@feat/t-1-coupon-codes-fe");
+        assert_eq!(a, "dev-feat-t-1-coupon-codes-be");
+        assert_eq!(b, "dev-feat-t-1-coupon-codes-be-2");
+        assert_eq!(c, "dev-feat-t-1-coupon-codes-fe");
         // A released name is handed out again; a stopped one is kept for resume.
         release(&w.ctx(), &a, "").unwrap();
         stop(&w.ctx(), ME, &b, "").unwrap();
         assert_eq!(w.claim(t.id, AgentStack::Be), a);
-        assert_eq!(w.claim(t.id, AgentStack::Be), "dev@feat/t-1-coupon-codes-be-3");
+        assert_eq!(w.claim(t.id, AgentStack::Be), "dev-feat-t-1-coupon-codes-be-3");
     }
 
     #[test]
@@ -697,9 +687,9 @@ mod tests {
         assert_eq!(claim(&w.ctx(), t.id, by_role("dev", Some(AgentStack::Fe))).unwrap_err().exit_code(), 4);
         assert_eq!(claim(&w.ctx(), t.id, by_role("Dev", None)).unwrap_err().exit_code(), 2);
         assert_eq!(claim(&w.ctx(), t.id, by_name("garbage")).unwrap_err().exit_code(), 2);
-        let wrong_branch = claim(&w.ctx(), t.id, by_name("dev@feat/other-be")).unwrap_err();
-        assert!(wrong_branch.to_string().contains("does not match the branch"));
-        assert_eq!(claim(&w.ctx(), t.id, by_name("dev@feat/t-2-coupon-codes-fe")).unwrap_err().exit_code(), 4);
+        let wrong_branch = claim(&w.ctx(), t.id, by_name("dev-feat-other-be")).unwrap_err();
+        assert!(wrong_branch.to_string().contains("not an agent session name for branch"));
+        assert_eq!(claim(&w.ctx(), t.id, by_name("dev-feat-t-2-coupon-codes-fe")).unwrap_err().exit_code(), 4);
 
         let full = w.task("Checkout", Stack::FullStack, Stage::Ready);
         let e = claim(&w.ctx(), full.id, by_role("dev", None)).unwrap_err();
@@ -734,16 +724,16 @@ mod tests {
         let a = w.task("One", Stack::Backend, Stage::Ready);
         let b = w.task("Two", Stack::Backend, Stage::Ready);
         tasks::edit(&w.ctx(), ME, a.id, TaskPatch { branch: Some("shared".into()), ..Default::default() }).unwrap();
-        let name = claim(&w.ctx(), a.id, by_name("dev@shared-be")).unwrap().name;
+        let name = claim(&w.ctx(), a.id, by_name("dev-shared-be")).unwrap().name;
         tasks::set_archived(&w.ctx(), ME, a.id, false).unwrap_err();
         stop(&w.ctx(), ME, &name, "").unwrap();
         tasks::set_archived(&w.ctx(), ME, a.id, true).unwrap();
         tasks::edit(&w.ctx(), ME, b.id, TaskPatch { branch: Some("shared".into()), ..Default::default() }).unwrap();
-        let e = claim(&w.ctx(), b.id, by_name("dev@shared-be")).unwrap_err();
+        let e = claim(&w.ctx(), b.id, by_name("dev-shared-be")).unwrap_err();
         assert_eq!(e.exit_code(), 5);
         assert!(e.to_string().contains("belongs to T-1"));
         // Auto-naming skips the foreign name.
-        assert_eq!(claim(&w.ctx(), b.id, by_role("dev", None)).unwrap().name, "dev@shared-be-2");
+        assert_eq!(claim(&w.ctx(), b.id, by_role("dev", None)).unwrap().name, "dev-shared-be-2");
     }
 
     #[test]

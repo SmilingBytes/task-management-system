@@ -878,7 +878,7 @@ fn start_dialog_asks_before_using_an_existing_branch() {
     assert!(ui.dialog.is_none() && fx.app.store.sessions().unwrap().is_empty());
     // n leaves the old branch and starts on a new one.
     press(&mut ui, "s enter n");
-    assert!(toast(&ui).starts_with("Started dev@feat/t-1-coupon-codes-2-be"), "{}", toast(&ui));
+    assert!(toast(&ui).starts_with("Started dev-feat-t-1-coupon-codes-2-be"), "{}", toast(&ui));
     assert_eq!(fx.app.store.task(1).unwrap().branch, "feat/t-1-coupon-codes-2");
     assert!(GitCli.branch_exists(fx.be.path(), "feat/t-1-coupon-codes").unwrap());
 }
@@ -941,7 +941,7 @@ fn start_dialog_launches_agents_in_tmux() {
     type_text(&mut ui, "Focus on the API");
     press(&mut ui, "enter");
     let started = toast(&ui);
-    assert!(started.starts_with("Started dev@feat/t-1-coupon-codes-be, ") && started.contains("-fe"), "{started}");
+    assert!(started.starts_with("Started dev-feat-t-1-coupon-codes-be, ") && started.contains("-fe"), "{started}");
     let lines = fx.shell.lines();
     let starts: Vec<&String> = lines.iter().filter(|l| l.contains("tmux new-session")).collect();
     assert_eq!(starts.len(), 2, "{lines:#?}");
@@ -952,7 +952,7 @@ fn start_dialog_launches_agents_in_tmux() {
     // The agents view lists them; the footer shows what can be done.
     press(&mut ui, "4");
     let s = screen(&ui);
-    assert!(s.contains("dev@feat/t-1-coupon-codes-be") && s.contains("starting") && s.contains("A  attach"), "{s}");
+    assert!(s.contains("dev-feat-t-1-coupon-codes-be") && s.contains("starting") && s.contains("A  attach"), "{s}");
     assert_eq!(ui.selected_task_id(), Some(1));
     assert_eq!(press(&mut ui, "A"), None);
     assert_eq!(live(&ui).len(), 1, "drawn here, not handed to tmux");
@@ -968,10 +968,10 @@ fn start_dialog_launches_agents_in_tmux() {
     press(&mut ui, "j enter");
     assert_eq!(ui.agent_status, Some(AgentStatus::Starting));
     press(&mut ui, "/");
-    type_text(&mut ui, "-fe");
+    type_text(&mut ui, "codes-fe");
     press(&mut ui, "enter");
     assert_eq!(ui.agent_rows().len(), 1, "the search narrows to one");
-    assert!(screen(&ui).contains("“-fe”"));
+    assert!(screen(&ui).contains("“codes-fe”"));
     press(&mut ui, "esc");
     assert!(!ui.agent_filtered() && ui.agent_rows().len() == 2, "esc clears agent filters");
     press(&mut ui, "space space");
@@ -999,9 +999,9 @@ fn start_dialog_launches_agents_in_tmux() {
     press(&mut ui, "enter");
     assert!(screen(&ui).contains("Stop all 2 agents?"));
     press(&mut ui, "esc X j enter");
-    assert!(screen(&ui).contains("Stop dev@feat/t-1-coupon-codes-be?"));
+    assert!(screen(&ui).contains("Stop dev-feat-t-1-coupon-codes-be?"));
     press(&mut ui, "y");
-    assert_eq!(toast(&ui), "Stopped dev@feat/t-1-coupon-codes-be");
+    assert_eq!(toast(&ui), "Stopped dev-feat-t-1-coupon-codes-be");
     assert!(fx.shell.lines().iter().any(|l| l.contains("kill-session")));
     // One agent left: X goes straight to the confirmation.
     press(&mut ui, "X");
@@ -1019,12 +1019,12 @@ fn start_dialog_launches_agents_in_tmux() {
     type_text(&mut ui, "Rebase on main first");
     let before = fx.shell.lines().len();
     press(&mut ui, "enter");
-    assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-be");
+    assert_eq!(toast(&ui), "Resumed dev-feat-t-1-coupon-codes-be");
     assert!(fx.shell.lines()[before..].iter().any(|l| l.contains("Rebase on main first")));
     // All: the stopped one restarts, the running one is attached to.
     press(&mut ui, "R enter enter");
-    assert_eq!(toast(&ui), "Resumed dev@feat/t-1-coupon-codes-fe, dev@feat/t-1-coupon-codes-be");
-    assert_eq!(live(&ui), ["dev@feat/t-1-coupon-codes-be"]);
+    assert_eq!(toast(&ui), "Resumed dev-feat-t-1-coupon-codes-fe, dev-feat-t-1-coupon-codes-be");
+    assert_eq!(live(&ui), ["dev-feat-t-1-coupon-codes-be"]);
     press(&mut ui, "ctrl-q");
     // Both run now: R offers to attach, or to type a prompt into one.
     press(&mut ui, "R");
@@ -1033,14 +1033,14 @@ fn start_dialog_launches_agents_in_tmux() {
     type_text(&mut ui, "Check CI");
     let before = fx.shell.lines().len();
     press(&mut ui, "enter");
-    assert_eq!(live(&ui), ["dev@feat/t-1-coupon-codes-be"]);
+    assert_eq!(live(&ui), ["dev-feat-t-1-coupon-codes-be"]);
     press(&mut ui, "ctrl-q");
     let sent = &fx.shell.lines()[before..];
     assert!(sent.iter().any(|l| l.contains("send-keys") && l.contains("Check CI")), "{sent:?}");
     assert!(!sent.iter().any(|l| l.contains("new-session")), "nothing restarts: {sent:?}");
     // Stopping the selected agent from the agents view.
     press(&mut ui, "4 X y");
-    assert!(toast(&ui).starts_with("Stopped dev@"));
+    assert!(toast(&ui).starts_with("Stopped dev-feat"));
     // A stopped agent's terminal is gone: A offers to watch it read-only or resume its conversation.
     assert_eq!(press(&mut ui, "G A"), None);
     assert!(screen(&ui).contains("Watch conversation") && screen(&ui).contains("Resume conversation"));
@@ -1268,7 +1268,7 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     let dev_usage = s.lines().find(|l| l.contains("1.00M tok · $")).unwrap_or_else(|| panic!("{s}"));
     assert!(!dev_usage.contains("500.0k"), "{dev_usage}");
     assert!(s.lines().any(|l| l.contains("500.0k tok · —") && !l.contains("1.00M")), "{s}");
-    click(&mut ui, "dev@feat/t-1");
+    click(&mut ui, "dev-feat-t-1");
     assert_eq!(live(&ui), [dev]);
 }
 
@@ -3289,7 +3289,7 @@ fn a_tasks_agents_are_watched_side_by_side_with_zoom_and_fullscreen() {
     press(&mut ui, "W");
     let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("no picker: {:?}", ui.dialog) };
     assert_eq!((p.purpose.clone(), p.marks.as_ref().map(|m| m.len())), (PickPurpose::Watch, Some(2)));
-    assert!(screen(&ui).contains("space  mark") && screen(&ui).contains("● qa@"), "{}", screen(&ui));
+    assert!(screen(&ui).contains("space  mark") && screen(&ui).contains("● qa-feat"), "{}", screen(&ui));
     press(&mut ui, "enter");
     let s = screen(&ui);
     assert!(s.contains("Dev writes code") && s.contains("QA runs tests"), "{s}");
