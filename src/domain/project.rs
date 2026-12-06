@@ -73,7 +73,7 @@ impl Project {
         };
         path.as_deref().filter(|p| !p.is_empty()).ok_or_else(|| {
             Error::NotAllowed(format!(
-                "project '{}' has no {label} repository path; set one with `tms project edit {} {flag} <path>`",
+                "project '{}' has no {label} repository path; set one with `banai project edit {} {flag} <path>`",
                 self.name, self.name
             ))
         })

@@ -74,7 +74,7 @@ pub trait Shell {
     fn run(&self, line: &str, dir: Option<&Path>, env: &BTreeMap<String, String>) -> Result<CmdOutput>;
 }
 
-/// The git operations tms needs.
+/// The git operations banai needs.
 pub trait Git {
     /// Whether `repo` is inside a git work tree.
     fn is_repo(&self, repo: &Path) -> bool;

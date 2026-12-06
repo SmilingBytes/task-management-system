@@ -50,7 +50,7 @@ impl<'a> Ctx<'a> {
 
 /// Actor name for the person at the keyboard: `human:<user>`.
 pub fn human_actor() -> String {
-    let user = ["TMS_USER", "USER", "LOGNAME", "USERNAME"]
+    let user = ["BANAI_USER", "USER", "LOGNAME", "USERNAME"]
         .iter()
         .filter_map(|k| std::env::var(k).ok())
         .map(|v| v.trim().to_string())

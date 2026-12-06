@@ -1,6 +1,6 @@
 <div align="center">
 
-# TMS
+# Banai
 
 **A task board for people and AI coding agents, in your terminal.**
 
@@ -12,23 +12,23 @@ keyboard-driven TUI or a scriptable CLI.
 ![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-![The TMS board for the plexor project: tasks in every stage, with running, paused and blocked work](docs/screenshots/board.png)
+![The Banai board for the plexor project: tasks in every stage, with running, paused and blocked work](docs/screenshots/board.png)
 
 </div>
 
-## 💡 Why TMS
+## 💡 Why Banai
 
 - **Plain words in, finished work out.** Describe the task; an agent writes the goal, constraints, criteria and definition of done.
 - **Isolated agents.** Each agent works in its own git worktree of the task branch.
 - **Agents prove their work.** Progress, decisions, logs and test results arrive as they go; failing tests block the hand-over.
-- **People stay in charge.** Only a person approves a task, and TMS never pushes.
+- **People stay in charge.** Only a person approves a task, and Banai never pushes.
 - **Local and simple.** One Rust binary and one SQLite file. No server, no account.
 
 ## 📦 Install
 
 | Tool | Used for |
 |---|---|
-| Rust 1.89 or newer | Building TMS. SQLite is bundled. |
+| Rust 1.89 or newer | Building Banai. SQLite is bundled. |
 | git | Branches and worktrees for agents. |
 | [tmux](https://github.com/tmux/tmux) | Where agents run. Installed automatically when missing. |
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | The default agent. [Codex, pi, omp, opencode or your own](docs/runners.md) work too. |
@@ -44,7 +44,7 @@ start agents and to write tasks with AI.
 
 ## 🚀 Quick start
 
-1. **Open the board:** run `tms`.
+1. **Open the board:** run `banai`.
 2. **Add a project:** press `5` for Projects, then `n`. Enter the name and the repository paths.
 3. **Describe a task:** press `1` for the board, then `n`. Write what you need and press `enter`; an agent writes the task. Press `>` to move it to **Ready**.
 4. **Start agents:** select the task and press `s`, then **Start**.
@@ -60,7 +60,7 @@ start agents and to write tasks with AI.
 ```
 
 1. You describe the task (or write it yourself) and move it to **Ready**.
-2. TMS creates the branch and a worktree per repository, then starts each agent with a brief.
+2. Banai creates the branch and a worktree per repository, then starts each agent with a brief.
 3. Agents claim the task, implement it, run the tests and report progress and evidence.
 4. The task reaches **Review** only when the tests passed and every acceptance criterion is met.
 5. You approve it (**Done**, optionally merged locally) or send it back with feedback.
@@ -84,7 +84,7 @@ the agent, model and prompt are [settings](docs/configuration.md#task-writing-ag
 
 ## 🖥️ Terminal UI
 
-Run `tms`. Six views, one key each: `1` board, `2` list, `3` review, `4` agents,
+Run `banai`. Six views, one key each: `1` board, `2` list, `3` review, `4` agents,
 `5` projects, `6` configuration.
 
 | Task detail | Start agents |
@@ -116,7 +116,7 @@ More: [Terminal UI](docs/tui.md).
 - **Full-stack tasks** use the same branch in both repositories, with agents on each side.
 - **Watch side by side:** mark agents with `space` in the Agents view and press `A`.
 - **Reopen any past agent:** `R` resumes its conversation, `W` reads it without using tokens.
-- **Starting prompts:** `default`, `plan-first`, `tests-first`, `bugfix` and `small-steps` ship with TMS; add your own.
+- **Starting prompts:** `default`, `plan-first`, `tests-first`, `bugfix` and `small-steps` ship with Banai; add your own.
 
 More: [Working with agents](docs/agents.md) and [Agent runners](docs/runners.md).
 
@@ -128,7 +128,7 @@ Everything can be configured from the TUI: press `6`, find a setting with `/`,
 press `enter` to change it. Changes are checked before they are saved and apply
 at once.
 
-Or edit `~/.config/tms/config.toml`; write only what you change:
+Or edit `~/.config/banai/config.toml`; write only what you change:
 
 ```toml
 [ui]
@@ -143,7 +143,7 @@ default_prompt = "tests-first"
 timezone = "Europe/Berlin"
 ```
 
-Or from the shell: `tms config set time.timezone Europe/Berlin`.
+Or from the shell: `banai config set time.timezone Europe/Berlin`.
 More: [Configuration](docs/configuration.md).
 
 ## ⌨️ Command line
@@ -151,13 +151,13 @@ More: [Configuration](docs/configuration.md).
 Everything in the TUI is scriptable, with `--json` output and stable exit codes:
 
 ```sh
-tms project add plexor --backend ~/src/plexor-api --frontend ~/src/plexor-web
-tms task add "Coupon codes" -p plexor --stack full-stack --ready \
+banai project add plexor --backend ~/src/plexor-api --frontend ~/src/plexor-web
+banai task add "Coupon codes" -p plexor --stack full-stack --ready \
     --goal "Customers can redeem a coupon at checkout" \
     -c "A valid code reduces the total"
-tms run T-1 -a dev:be:opus -a ui:fe:sonnet   # start agents
-tms attach --task T-1                         # watch them
-tms approve T-1 --merge                       # approve and merge locally
+banai run T-1 -a dev:be:opus -a ui:fe:sonnet   # start agents
+banai attach --task T-1                         # watch them
+banai approve T-1 --merge                       # approve and merge locally
 ```
 
 More: [Command line reference](docs/cli.md).

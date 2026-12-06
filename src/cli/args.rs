@@ -5,7 +5,7 @@ use clap_complete::Shell as CompletionShell;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "tms",
+    name = "banai",
     version,
     about = "Task management for humans and AI agents",
     long_about = "Task management for humans and AI agents.\n\nRun without a command to open the TUI. Every command accepts --json.\n\nExit status: 0 ok · 1 failure · 2 bad input · 3 not found · 4 not allowed in the current state · 5 claim conflict or claim lost · 6 tmux or agent runner not installed"
@@ -14,10 +14,10 @@ pub struct Cli {
     /// Print machine-readable JSON instead of text
     #[arg(long, global = true)]
     pub json: bool,
-    /// Database file (default: $XDG_DATA_HOME/tms/tms.db)
+    /// Database file (default: $XDG_DATA_HOME/banai/banai.db)
     #[arg(long, global = true, value_name = "FILE")]
     pub db: Option<String>,
-    /// Configuration file (default: $XDG_CONFIG_HOME/tms/config.toml)
+    /// Configuration file (default: $XDG_CONFIG_HOME/banai/config.toml)
     #[arg(long, global = true, value_name = "FILE")]
     pub config: Option<String>,
     #[command(subcommand)]
@@ -56,7 +56,7 @@ pub enum Command {
         task: Option<String>,
     },
     /// Open any past agent in its own conversation to prompt it, whatever its
-    /// state or its task's stage, or watch it read-only (`tms agents` lists them all)
+    /// state or its task's stage, or watch it read-only (`banai agents` lists them all)
     Reopen {
         session: String,
         /// Print its conversation read-only instead: nothing is started or created
@@ -100,7 +100,7 @@ pub enum Command {
         #[arg(short, long)]
         message: String,
         /// Stage to send it to: in-progress runs the chosen agents now; ready
-        /// and backlog save the choice for `tms feedback <task> --run`
+        /// and backlog save the choice for `banai feedback <task> --run`
         #[arg(long, default_value = "in-progress")]
         stage: String,
         /// Earlier agent session to hand the feedback to, keeping its
@@ -133,11 +133,11 @@ pub enum Command {
     },
     /// Print the brief an agent works from
     Brief {
-        /// Task id (default: $TMS_TASK)
-        #[arg(env = "TMS_TASK")]
+        /// Task id (default: $BANAI_TASK)
+        #[arg(env = "BANAI_TASK")]
         task: String,
         /// Address the brief to this agent session
-        #[arg(long = "as", env = "TMS_AGENT", value_name = "SESSION")]
+        #[arg(long = "as", env = "BANAI_AGENT", value_name = "SESSION")]
         agent: Option<String>,
     },
     /// Commands for AI agents
@@ -169,7 +169,7 @@ pub enum ConfigCmd {
     /// Change one setting or starting prompt template in the configuration
     /// file; the result is checked before it is saved
     #[command(
-        after_help = "Examples:\n  tms config set time.timezone Europe/Berlin\n  tms config set time.time_format 12h\n  tms config set time.date_format %d/%m/%Y\n  tms config set prompts.hotfix \"$(cat hotfix.md)\""
+        after_help = "Examples:\n  banai config set time.timezone Europe/Berlin\n  banai config set time.time_format 12h\n  banai config set time.date_format %d/%m/%Y\n  banai config set prompts.hotfix \"$(cat hotfix.md)\""
     )]
     Set { key: String, value: String },
 }
@@ -349,7 +349,7 @@ pub enum TaskCmd {
         #[arg(long)]
         checkout: bool,
         /// Give the branch a work tree of its own (Worktrunk or git worktree,
-        /// per the project's setting), as `tms run` does
+        /// per the project's setting), as `banai run` does
         #[arg(long, conflicts_with = "checkout")]
         worktree: bool,
     },
@@ -376,7 +376,7 @@ pub struct RunArgs {
     /// Agent runner for agents that do not name one with @runner (default: the task's saved runner, then agent.default_runner)
     #[arg(long)]
     pub runner: Option<String>,
-    /// Starting prompt for agents that do not name one with #prompt (default: agent.default_prompt); `tms prompts` lists them
+    /// Starting prompt for agents that do not name one with #prompt (default: agent.default_prompt); `banai prompts` lists them
     #[arg(long, value_name = "NAME")]
     pub prompt: Option<String>,
     /// If the task branch already exists, use it and its worktree without asking
@@ -392,8 +392,8 @@ pub struct RunArgs {
 
 #[derive(Debug, Args)]
 pub struct Identity {
-    /// Your agent session name (default: $TMS_AGENT)
-    #[arg(long = "as", env = "TMS_AGENT", value_name = "SESSION")]
+    /// Your agent session name (default: $BANAI_AGENT)
+    #[arg(long = "as", env = "BANAI_AGENT", value_name = "SESSION")]
     pub agent: String,
 }
 
@@ -409,11 +409,11 @@ pub enum AgentCmd {
     },
     /// Take a task
     Claim {
-        /// Task id (default: $TMS_TASK)
-        #[arg(env = "TMS_TASK")]
+        /// Task id (default: $BANAI_TASK)
+        #[arg(env = "BANAI_TASK")]
         task: String,
         /// Full session name; otherwise built from --role and --stack
-        #[arg(long = "as", env = "TMS_AGENT", value_name = "SESSION")]
+        #[arg(long = "as", env = "BANAI_AGENT", value_name = "SESSION")]
         agent: Option<String>,
         #[arg(long)]
         role: Option<String>,
@@ -484,7 +484,7 @@ pub enum AgentCmd {
         #[arg(long)]
         undo: bool,
     },
-    /// Report token usage (for runners tms cannot read usage from)
+    /// Report token usage (for runners banai cannot read usage from)
     Usage {
         #[command(flatten)]
         id: Identity,

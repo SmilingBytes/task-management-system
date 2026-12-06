@@ -69,7 +69,7 @@ fn indent(text: &str) -> String {
 
 pub fn projects(list: &[Project]) -> String {
     if list.is_empty() {
-        return "No projects yet. Create one with: tms project add <name> --backend <path> --frontend <path>"
+        return "No projects yet. Create one with: banai project add <name> --backend <path> --frontend <path>"
             .to_string();
     }
     let rows: Vec<Vec<String>> = list
@@ -126,7 +126,7 @@ fn agent_cell(sessions: &[&Session], now: DateTime<Utc>, lease: Duration) -> Str
 
 pub fn tasks(list: &[Task], sessions: &[Session], now: DateTime<Utc>, lease: Duration) -> String {
     if list.is_empty() {
-        return "No tasks match. Create one with: tms task add <title> --project <name>".to_string();
+        return "No tasks match. Create one with: banai task add <title> --project <name>".to_string();
     }
     let rows: Vec<Vec<String>> = list
         .iter()
@@ -176,7 +176,7 @@ fn agent_rows(sessions: &[Session], now: DateTime<Utc>, lease: Duration, with_ta
 
 pub fn agents(sessions: &[Session], now: DateTime<Utc>, lease: Duration) -> String {
     if sessions.is_empty() {
-        return "No agent sessions. Start some with: tms run <task>".to_string();
+        return "No agent sessions. Start some with: banai run <task>".to_string();
     }
     table(&["SESSION", "TASK", "STATUS", "DONE", "MODEL", "SEEN", "NOTE"], &agent_rows(sessions, now, lease, true))
 }
@@ -191,7 +191,7 @@ pub fn launched(list: &[Launched], verb: &str) -> String {
     out.join("\n")
 }
 
-/// A starting prompt, for `tms prompts`.
+/// A starting prompt, for `banai prompts`.
 #[derive(Debug, Clone, Serialize)]
 pub struct PromptInfo {
     pub name: String,
@@ -209,7 +209,7 @@ pub fn prompts(list: &[PromptInfo]) -> String {
         out.push(indent(p.text.trim()));
         out.push(String::new());
     }
-    out.push("Pick one with: tms run <task> --prompt <name>".to_string());
+    out.push("Pick one with: banai run <task> --prompt <name>".to_string());
     out.join(
         "
 ",
@@ -407,7 +407,7 @@ pub fn candidates(list: &[Candidate]) -> String {
         })
         .collect();
     table(&["ID", "PROJECT", "PRIORITY", "OPEN", "KIND", "TITLE"], &rows)
-        + "\nClaim one with: tms agent claim <ID> --role <role> --stack <be|fe>"
+        + "\nClaim one with: banai agent claim <ID> --role <role> --stack <be|fe>"
 }
 
 fn section(out: &mut Vec<String>, title: &str, body: &str) {
@@ -466,7 +466,7 @@ pub fn detail(d: &TaskDetail, u: &UsageSummary, now: DateTime<Utc>, lease: Durat
                 Some(false) => "FAILED",
                 None => "-",
             };
-            let how = if e.verified { "ran by tms" } else { "reported" };
+            let how = if e.verified { "ran by banai" } else { "reported" };
             let cmd = e.command.as_deref().map(|c| format!(" · `{c}`")).unwrap_or_default();
             format!("#{} {} · {} · {result} ({how}){cmd} · {}", e.id, e.kind.as_str(), e.title, e.session)
         })
@@ -497,7 +497,7 @@ pub fn detail(d: &TaskDetail, u: &UsageSummary, now: DateTime<Utc>, lease: Durat
         .collect();
     section(
         &mut out,
-        &format!("Latest activity (all {} events: tms audit {})", d.events.len(), t.key()),
+        &format!("Latest activity (all {} events: banai audit {})", d.events.len(), t.key()),
         &events.join("\n"),
     );
     out.join("\n")

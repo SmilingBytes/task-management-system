@@ -1,4 +1,4 @@
-//! End-to-end tests of the `tms` binary: real process, real SQLite file, real
+//! End-to-end tests of the `banai` binary: real process, real SQLite file, real
 //! git repositories and (where installed) a real tmux server.
 
 use std::path::{Path, PathBuf};
@@ -23,7 +23,7 @@ impl Env {
         env
     }
 
-    /// Puts an executable shell script named `name` first on the PATH tms sees.
+    /// Puts an executable shell script named `name` first on the PATH banai sees.
     fn fake_bin(&self, name: &str, body: &str) {
         use std::os::unix::fs::PermissionsExt;
         let file = self.path("bin").join(name);
@@ -35,14 +35,14 @@ impl Env {
         self.dir.path().join(name)
     }
 
-    fn tms(&self) -> Command {
-        let mut c = Command::cargo_bin("tms").unwrap();
+    fn banai(&self) -> Command {
+        let mut c = Command::cargo_bin("banai").unwrap();
         c.env_clear()
             .env("PATH", format!("{}:{}", self.path("bin").display(), std::env::var("PATH").unwrap()))
             .env("HOME", self.path("home"))
-            .env("TMS_DB", self.path("data/tms.db"))
-            .env("TMS_CONFIG", self.path("config.toml"))
-            .env("TMS_USER", "ada")
+            .env("BANAI_DB", self.path("data/banai.db"))
+            .env("BANAI_CONFIG", self.path("config.toml"))
+            .env("BANAI_USER", "ada")
             .env("GIT_AUTHOR_NAME", "Ada")
             .env("GIT_AUTHOR_EMAIL", "ada@example.com")
             .env("GIT_COMMITTER_NAME", "Ada")
@@ -57,10 +57,10 @@ impl Env {
     }
 
     fn ok(&self, args: &[&str]) -> String {
-        let out = self.tms().args(args).output().unwrap();
+        let out = self.banai().args(args).output().unwrap();
         assert!(
             out.status.success(),
-            "tms {args:?} failed: {}\n{}",
+            "banai {args:?} failed: {}\n{}",
             String::from_utf8_lossy(&out.stderr),
             String::from_utf8_lossy(&out.stdout)
         );
@@ -74,14 +74,14 @@ impl Env {
     }
 
     fn as_agent(&self, agent: &str, args: &[&str]) -> String {
-        let out = self.tms().env("TMS_AGENT", agent).args(args).output().unwrap();
-        assert!(out.status.success(), "tms {args:?} as {agent} failed: {}", String::from_utf8_lossy(&out.stderr));
+        let out = self.banai().env("BANAI_AGENT", agent).args(args).output().unwrap();
+        assert!(out.status.success(), "banai {args:?} as {agent} failed: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
     }
 
     fn fails(&self, args: &[&str], code: i32) -> String {
-        let out = self.tms().args(args).output().unwrap();
-        assert_eq!(out.status.code(), Some(code), "tms {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        let out = self.banai().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(code), "banai {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stderr).unwrap()
     }
 
@@ -153,14 +153,14 @@ const BE: &str = "dev-feat-t-1-coupon-codes-be";
 #[test]
 fn help_version_and_completions() {
     let env = Env::new();
-    env.tms().arg("--help").assert().success().stdout(predicate::str::contains("Exit status"));
-    env.tms().arg("--version").assert().success().stdout(predicate::str::starts_with("tms "));
+    env.banai().arg("--help").assert().success().stdout(predicate::str::contains("Exit status"));
+    env.banai().arg("--version").assert().success().stdout(predicate::str::starts_with("banai "));
     for shell in ["bash", "zsh", "fish"] {
-        env.tms().args(["completions", shell]).assert().success().stdout(predicate::str::contains("tms"));
+        env.banai().args(["completions", shell]).assert().success().stdout(predicate::str::contains("banai"));
     }
     env.fails(&["nonsense"], 2);
     // Nothing was created by commands that need no database.
-    assert!(!env.path("data/tms.db").exists());
+    assert!(!env.path("data/banai.db").exists());
 }
 
 #[test]
@@ -350,7 +350,7 @@ fn agent_protocol_from_claim_to_merge() {
     let (be, _) = env.seeded();
 
     let next = env.ok(&["agent", "next"]);
-    assert!(next.contains("T-1") && next.contains("tms agent claim"), "{next}");
+    assert!(next.contains("T-1") && next.contains("banai agent claim"), "{next}");
     assert_eq!(env.json(&["agent", "next", "--stack", "fe"]).as_array().unwrap().len(), 0);
 
     // Without an identity, agent commands are refused by the grammar.
@@ -385,10 +385,10 @@ fn agent_protocol_from_claim_to_merge() {
     env.as_agent(BE, &["agent", "criterion", "1"]);
 
     // Submitting without proof is refused.
-    let err = env.tms().env("TMS_AGENT", BE).args(["agent", "submit", "-m", "done"]).assert().code(4);
+    let err = env.banai().env("BANAI_AGENT", BE).args(["agent", "submit", "-m", "done"]).assert().code(4);
     err.stderr(predicate::str::contains("evidence"));
 
-    // A failing run is recorded as failing; tms ran it, the agent cannot dress it up.
+    // A failing run is recorded as failing; banai ran it, the agent cannot dress it up.
     let failed = env.as_agent(
         BE,
         &["agent", "evidence", "--kind", "test", "--title", "unit tests", "--run", "echo boom >&2; exit 3"],
@@ -428,7 +428,7 @@ fn agent_protocol_from_claim_to_merge() {
     );
 
     // Review needs every acceptance criterion met.
-    let err = env.tms().env("TMS_AGENT", BE).args(["agent", "submit", "-m", "Coupons work"]).output().unwrap();
+    let err = env.banai().env("BANAI_AGENT", BE).args(["agent", "submit", "-m", "Coupons work"]).output().unwrap();
     assert_eq!(err.status.code(), Some(4));
     let err = String::from_utf8_lossy(&err.stderr);
     assert!(err.contains("1 of 2 acceptance criteria are not met (2. Expired codes are refused)"), "{err}");
@@ -437,15 +437,15 @@ fn agent_protocol_from_claim_to_merge() {
     let submitted = env.as_agent(BE, &["agent", "submit", "-m", "Coupons work"]);
     assert!(submitted.contains("now in Review") && !submitted.contains("unticked"), "{submitted}");
     // After submitting, the agent no longer holds the task.
-    env.tms().env("TMS_AGENT", BE).args(["agent", "progress", "70"]).assert().code(5);
+    env.banai().env("BANAI_AGENT", BE).args(["agent", "progress", "70"]).assert().code(5);
 
     let shown = env.ok(&["task", "show", "T-1"]);
     for part in [
         "stage     Review",
         "[x] 1.",
         "[x] 2.",
-        "unit tests · passed (ran by tms)",
-        "unit tests · FAILED (ran by tms)",
+        "unit tests · passed (ran by banai)",
+        "unit tests · FAILED (ran by banai)",
         "preview · passed (reported)",
         "decision",
         "ran the migration",
@@ -544,7 +544,7 @@ fn claude_transcripts_are_collected_into_usage() {
     let (be, _) = env.seeded();
     env.ok(&["agent", "claim", "T-1", "--role", "dev", "--stack", "be"]);
     // Pretend the session was launched by the claude runner with a known conversation id.
-    let db = rusqlite::Connection::open(env.path("data/tms.db")).unwrap();
+    let db = rusqlite::Connection::open(env.path("data/banai.db")).unwrap();
     db.execute(
         "UPDATE sessions SET runner = 'claude', conversation = 'conv-1', workdir = ?1 WHERE name = ?2",
         (be.display().to_string(), BE),
@@ -582,12 +582,12 @@ fn only_one_of_many_concurrent_claims_wins() {
     env.seeded();
     let handles: Vec<_> = (0..8)
         .map(|_| {
-            let mut cmd = StdCommand::new(assert_cmd::cargo::cargo_bin("tms"));
-            cmd.env("TMS_DB", env.path("data/tms.db"))
-                .env("TMS_CONFIG", env.path("config.toml"))
+            let mut cmd = StdCommand::new(assert_cmd::cargo::cargo_bin("banai"));
+            cmd.env("BANAI_DB", env.path("data/banai.db"))
+                .env("BANAI_CONFIG", env.path("config.toml"))
                 .env("HOME", env.path("home"))
-                .env_remove("TMS_AGENT")
-                .env_remove("TMS_TASK")
+                .env_remove("BANAI_AGENT")
+                .env_remove("BANAI_TASK")
                 .args(["agent", "claim", "T-1", "--as", BE]);
             std::thread::spawn(move || cmd.output().unwrap().status.code())
         })
@@ -667,15 +667,15 @@ fn missing_tools_are_reported_plainly() {
         env.path("config.toml"),
         r#"
 [runners.phantom]
-bin = "tms-test-no-such-runner"
-start = "tms-test-no-such-runner {prompt}"
+bin = "banai-test-no-such-runner"
+start = "banai-test-no-such-runner {prompt}"
 "#,
     )
     .unwrap();
     env.fails(&["hosts"], 2);
     env.fails(&["run", "T-1", "--host", "tmux"], 2);
     let err = env.fails(&["run", "T-1", "--runner", "phantom"], 6);
-    assert!(err.contains("tms-test-no-such-runner"), "{err}");
+    assert!(err.contains("banai-test-no-such-runner"), "{err}");
     env.fails(&["run", "T-1", "-a", "dev:xx"], 2);
     assert!(env.fails(&["run", "T-1", "--file", "/x/setup.exe"], 2).contains("cannot be attached"));
     // Nothing was started and nothing was saved on the task.
@@ -708,7 +708,7 @@ fn missing_tmux_is_installed_once_then_used() {
             tmux = bin.join("tmux").display()
         ),
     );
-    let only_bin = |args: &[&str]| env.tms().env("PATH", &bin).args(args).output().unwrap();
+    let only_bin = |args: &[&str]| env.banai().env("PATH", &bin).args(args).output().unwrap();
     // Agent commands do not need tmux.
     assert!(only_bin(&["task", "list"]).status.success());
     assert!(!log.exists());
@@ -742,7 +742,7 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// Starts two agents for a full-stack task in a real tmux server. The agent
-/// program is a shell script that speaks the `tms agent` protocol.
+/// program is a shell script that speaks the `banai agent` protocol.
 #[test]
 fn full_stack_run_in_tmux_with_scripted_agents() {
     if StdCommand::new("tmux").arg("-V").output().is_err() {
@@ -751,22 +751,22 @@ fn full_stack_run_in_tmux_with_scripted_agents() {
     }
     let env = Env::new();
     let (be, fe) = env.seeded();
-    let bin = assert_cmd::cargo::cargo_bin("tms");
+    let bin = assert_cmd::cargo::cargo_bin("banai");
     let script = env.path("agent.sh");
     std::fs::write(
         &script,
         format!(
             r#"#!/bin/sh
 set -e
-tms="{bin}"
-"$tms" agent claim
+banai="{bin}"
+"$banai" agent claim
 test -f "$1"
-"$tms" agent progress 50 -m "working in $(basename "$PWD") on $(git branch --show-current)"
-echo "$TMS_AGENT" > agent-was-here.txt
-"$tms" agent evidence --title "checks" --run "test -f agent-was-here.txt"
-"$tms" agent usage --model "$2" --input 100 --output 50
+"$banai" agent progress 50 -m "working in $(basename "$PWD") on $(git branch --show-current)"
+echo "$BANAI_AGENT" > agent-was-here.txt
+"$banai" agent evidence --title "checks" --run "test -f agent-was-here.txt"
+"$banai" agent usage --model "$2" --input 100 --output 50
 if [ -f "{hold}" ]; then sleep 600; fi
-"$tms" agent submit -m "done by $TMS_AGENT"
+"$banai" agent submit -m "done by $BANAI_AGENT"
 "#,
             bin = bin.display(),
             hold = env.path("hold").display()
@@ -896,7 +896,7 @@ fn less_common_outputs() {
     assert!(env.ok(&["diff", "T-1"]).contains("no repository"));
     assert!(env.ok(&["diff", "T-1", "--patch"]).trim().is_empty());
     let err = env.fails(&["task", "branch", "T-1"], 4);
-    assert!(err.contains("tms project edit bare --backend"), "{err}");
+    assert!(err.contains("banai project edit bare --backend"), "{err}");
     env.ok(&["task", "archive", "T-1"]);
     assert!(env.ok(&["task", "show", "T-1"]).contains("Ready · archived"));
     env.ok(&["task", "restore", "T-1"]);
@@ -921,7 +921,7 @@ fn less_common_outputs() {
     let shown = env.ok(&["task", "show", "T-1"]);
     assert!(shown.contains("note · context · - (reported)") && shown.contains("lint · FAILED (reported)"), "{shown}");
     // The failed check has to be redone before the hand-over.
-    env.tms().env("TMS_AGENT", AGENT).args(["agent", "submit", "-m", "planned"]).assert().code(4);
+    env.banai().env("BANAI_AGENT", AGENT).args(["agent", "submit", "-m", "planned"]).assert().code(4);
     env.as_agent(AGENT, &["agent", "evidence", "--title", "lint", "--passed"]);
     env.as_agent(AGENT, &["agent", "submit", "-m", "planned"]);
     let approved = env.ok(&["approve", "T-1"]);
@@ -949,7 +949,7 @@ fn evidence_must_pass_and_be_fresh_before_submitting() {
 
     // A failing run is recorded, and blocks the hand-over.
     env.as_agent(BE, &["agent", "evidence", "--title", "unit tests", "--run", "false"]);
-    let err = env.tms().env("TMS_AGENT", BE).args(["agent", "submit", "-m", "done"]).output().unwrap();
+    let err = env.banai().env("BANAI_AGENT", BE).args(["agent", "submit", "-m", "done"]).output().unwrap();
     assert_eq!(err.status.code(), Some(4));
     assert!(String::from_utf8_lossy(&err.stderr).contains("evidence 'unit tests' failed"));
     // A passing run under the same title clears it.
@@ -960,13 +960,13 @@ fn evidence_must_pass_and_be_fresh_before_submitting() {
 
     // A task in Review is decided by review, not moved by hand.
     for to in ["in-progress", "ready", "backlog"] {
-        assert!(env.fails(&["task", "move", "T-1", to], 4).contains("tms reject"));
+        assert!(env.fails(&["task", "move", "T-1", to], 4).contains("banai reject"));
     }
 
     // After feedback, the old evidence no longer counts.
     env.ok(&["reject", "T-1", "-m", "expired codes still apply"]);
     env.ok(&["agent", "claim", "T-1", "--as", BE]);
-    let err = env.tms().env("TMS_AGENT", BE).args(["agent", "submit", "-m", "again"]).output().unwrap();
+    let err = env.banai().env("BANAI_AGENT", BE).args(["agent", "submit", "-m", "again"]).output().unwrap();
     assert_eq!(err.status.code(), Some(4));
     assert!(String::from_utf8_lossy(&err.stderr).contains("new evidence for the requested changes"));
     std::thread::sleep(Duration::from_millis(20));

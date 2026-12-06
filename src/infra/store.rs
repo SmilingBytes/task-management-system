@@ -412,7 +412,7 @@ impl Store {
                 }
                 SCHEMA_VERSION => Ok(()),
                 newer => Err(Error::Config(format!(
-                    "the database was written by a newer tms (schema {newer}, this build understands {SCHEMA_VERSION}); upgrade tms"
+                    "the database was written by a newer banai (schema {newer}, this build understands {SCHEMA_VERSION}); upgrade banai"
                 ))),
             }
         })
@@ -1358,7 +1358,7 @@ pub(crate) mod tests {
     #[test]
     fn file_database_persists_and_reports_changes() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested/dir/tms.db");
+        let path = dir.path().join("nested/dir/banai.db");
         let a = Store::open(&path).unwrap();
         let b = Store::open(&path).unwrap();
         let before = b.data_version().unwrap();
@@ -1374,7 +1374,7 @@ pub(crate) mod tests {
     #[test]
     fn migrates_a_version_1_database() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tms.db");
+        let path = dir.path().join("banai.db");
         {
             let conn = Connection::open(&path).unwrap();
             let old = SCHEMA
@@ -1398,7 +1398,7 @@ pub(crate) mod tests {
     #[test]
     fn migration_to_5_infers_the_project_stack_from_its_paths() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tms.db");
+        let path = dir.path().join("banai.db");
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(SCHEMA).unwrap();
@@ -1425,11 +1425,11 @@ pub(crate) mod tests {
     #[test]
     fn refuses_a_database_from_a_newer_version() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tms.db");
+        let path = dir.path().join("banai.db");
         Store::open(&path).unwrap().conn.pragma_update(None, "user_version", 99).unwrap();
         let err = Store::open(&path).err().unwrap();
         assert_eq!(err.exit_code(), 2);
-        assert!(err.to_string().contains("newer tms"));
+        assert!(err.to_string().contains("newer banai"));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! A tmux control-mode client (`tmux -C`) for one running terminal: tmux
 //! tells it when the pane writes (`%output`), and takes commands on the same
-//! connection, so a terminal drawn inside tms is read only when it changes
+//! connection, so a terminal drawn inside banai is read only when it changes
 //! and no process is started per read or keypress.
 
 use std::collections::VecDeque;
@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 pub type Screen = (Vec<String>, Option<(u16, u16)>);
 
 /// The marker line before the cursor position in a reply.
-const CURSOR: &str = "@@tms-cursor";
+const CURSOR: &str = "@@banai-cursor";
 
 /// What a command's reply block is for, in the order the commands were sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,7 +210,7 @@ mod tests {
         }
         // Inside a block, a %output line is the pane's text, not a notification.
         assert_eq!(s.capture, ["line one", "%output %1 more"]);
-        for l in ["%begin 3 3 1", "@@tms-cursor 4 2 1", "%end 3 3 1"] {
+        for l in ["%begin 3 3 1", "@@banai-cursor 4 2 1", "%end 3 3 1"] {
             s.feed(l);
         }
         assert_eq!(s.fresh.take(), Some((vec!["line one".to_string(), "%output %1 more".to_string()], Some((4, 2)))));
@@ -235,7 +235,7 @@ mod tests {
     /// Against a real tmux server of its own; skipped where tmux cannot run.
     #[test]
     fn a_real_tmux_pane_is_read_when_it_writes() {
-        let socket = format!("tms-test-{}", std::process::id());
+        let socket = format!("banai-test-{}", std::process::id());
         let tmux = |args: &[&str]| Command::new("tmux").arg("-L").arg(&socket).args(args).status();
         let started = tmux(&["new-session", "-d", "-s", "w", "-x", "40", "-y", "5", "cat"]);
         if !started.is_ok_and(|s| s.success()) {

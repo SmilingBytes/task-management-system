@@ -1,9 +1,9 @@
-# Example tms configuration. Copy what you need to
-# $XDG_CONFIG_HOME/tms/config.toml (usually ~/.config/tms/config.toml).
+# Example banai configuration. Copy what you need to
+# $XDG_CONFIG_HOME/banai/config.toml (usually ~/.config/banai/config.toml).
 #
 # Your file is merged over the built-in defaults, so write only what you
-# change. `tms config --default` prints every default with comments and
-# `tms config` prints the merged result.
+# change. `banai config --default` prints every default with comments and
+# `banai config` prints the merged result.
 
 [ui]
 theme = "tokyo-night"   # tokyo-night | tokyo-night-storm | tokyo-night-day | catppuccin-mocha | gruvbox-dark
@@ -22,7 +22,7 @@ default_role = "dev"
 default_runner = "claude"
 default_prompt = "default" # entry of [prompts] new agents start with
 
-# Key bindings replace the defaults of that action. `tms config --keys` lists
+# Key bindings replace the defaults of that action. `banai config --keys` lists
 # every action. Sequences are written with spaces.
 [time]
 date_format = "%d/%m/%Y"      # strftime pattern; default %Y-%m-%d
@@ -34,12 +34,12 @@ timezone = "Europe/Berlin"    # IANA timezone; default UTC
 # start-agents = ["s", "f5"]
 # help = []              # an empty list unbinds
 
-# Icon overrides. `tms config --icons` lists the names.
+# Icon overrides. `banai config --icons` lists the names.
 [icons]
 # agent = "🤖"
 
 # A theme of your own: name a base and change what you like. Themes can also
-# live in ~/.config/tms/themes/<name>.toml with the same keys.
+# live in ~/.config/banai/themes/<name>.toml with the same keys.
 [themes.mine]
 base = "tokyo-night"
 accent = "#ff9e64"
@@ -65,7 +65,7 @@ selection = "#33467c"
 
 # Another agent runner. {model}, {conversation}, {session}, {prompt}, {brief}
 # and {task} are available; text in [brackets] is dropped when its placeholder
-# is empty. Runners without `usage` report tokens with `tms agent usage`.
+# is empty. Runners without `usage` report tokens with `banai agent usage`.
 # claude, codex, pi, omp and opencode are built in (docs/runners.md).
 # [runners.my-agent]
 # bin = "my-agent"
@@ -75,14 +75,14 @@ selection = "#33467c"
 # install_hint = "how to install my-agent"
 
 # Another starting prompt: the first message a new agent gets. Longer ones
-# read better as ~/.config/tms/templates/<name>.md files. Pick it with
-# `tms run --prompt <name>` or in the start dialog; `tms prompts` lists them.
+# read better as ~/.config/banai/templates/<name>.md files. Pick it with
+# `banai run --prompt <name>` or in the start dialog; `banai prompts` lists them.
 # {session} {task} {title} {project} {branch} {base} {brief} {workdir} {role}
 # and {stack} are filled in as is.
 # [prompts]
 # small-steps = """
 # You are {session} on {task} ({title}) in {workdir}. Read {brief}, run
-# `tms agent claim {task}`, and commit after every passing test."""
+# `banai agent claim {task}`, and commit after every passing test."""
 
 # Prices in US dollars per million tokens. A key ending in * matches every
 # model id starting with it; the longest match wins.

@@ -147,8 +147,8 @@ pub fn draw(f: &mut Frame, ui: &Ui) {
     ui.hits.borrow_mut().clear();
     f.render_widget(Block::new().style(Style::new().bg(t.bg).fg(t.text)), area);
     if area.width < 60 || area.height < 12 {
-        let msg =
-            Paragraph::new("The window is too small for tms.\nMake it at least 60 × 12.").alignment(Alignment::Center);
+        let msg = Paragraph::new("The window is too small for banai.\nMake it at least 60 × 12.")
+            .alignment(Alignment::Center);
         f.render_widget(msg.style(Style::new().fg(t.muted)), centered(area, area.width, 2));
         return;
     }
@@ -396,8 +396,10 @@ impl Painter<'_, '_> {
         // Logo row, a blank row, then the tabs.
         let [top, _, tabs] = Layout::vertical([Constraint::Length(1); 3]).areas(area);
         let ctx = ui.app.ctx();
-        let logo =
-            Span::styled(format!(" {} TMS", self.icon("logo")), Style::new().fg(t.accent).add_modifier(Modifier::BOLD));
+        let logo = Span::styled(
+            format!(" {} Banai", self.icon("logo")),
+            Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
+        );
         // The logo is the way home: a click shows the board.
         ui.hit(Rect { width: logo.content.width() as u16, ..top }, Hit::View(View::Board));
 
@@ -1679,7 +1681,7 @@ impl Painter<'_, '_> {
             Some(false) => ("fail", t.red),
             None => ("evidence", t.muted),
         };
-        let how = if e.verified { "ran by tms" } else { "reported by the agent" };
+        let how = if e.verified { "ran by banai" } else { "reported by the agent" };
         Line::from(vec![
             Span::styled(format!("  {} ", self.icon(icon)), Style::new().fg(color)),
             Span::styled(format!("{} · {}", e.kind.as_str(), e.title), Style::new().fg(t.text)),
@@ -1771,7 +1773,7 @@ impl Painter<'_, '_> {
             }
             Tab::Logs => {
                 if data.logs.is_empty() {
-                    lines.push(faint("No log lines yet. Agents write them with `tms agent log`.".to_string()));
+                    lines.push(faint("No log lines yet. Agents write them with `banai agent log`.".to_string()));
                 }
                 for l in &data.logs {
                     let color = match l.level {
@@ -1792,7 +1794,7 @@ impl Painter<'_, '_> {
             }
             Tab::Evidence => {
                 if data.evidence.is_empty() {
-                    lines.push(faint("No evidence yet. Agents attach it with `tms agent evidence`.".to_string()));
+                    lines.push(faint("No evidence yet. Agents attach it with `banai agent evidence`.".to_string()));
                 }
                 for e in &data.evidence {
                     lines.push(self.evidence_line(e));

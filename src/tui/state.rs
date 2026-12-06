@@ -1791,7 +1791,7 @@ impl<'a> Ui<'a> {
                             }
                             _ if past.contains(&name) => self.reopen(&name),
                             _ => {
-                                self.say(format!("{name} has no terminal tms can reach; nothing to resume"));
+                                self.say(format!("{name} has no terminal banai can reach; nothing to resume"));
                                 None
                             }
                         };
@@ -2502,7 +2502,7 @@ impl<'a> Ui<'a> {
                     .hint("default: the runner's own. Add models to the runner in the config view (6)"),
             );
             fields.push(Field::pick(&format!("prompt.{i}"), &format!("Agent {n} prompt"), &prompts, prompt).hint(
-                "The first message this agent gets: a template from templates/ or [prompts]. `tms prompts` lists them",
+                "The first message this agent gets: a template from templates/ or [prompts]. `banai prompts` lists them",
             ));
             fields.push(Field::long(&format!("extra.{i}"), &format!("Agent {n} extra prompt"), extra).hint(EXTRA_HINT));
             fields.push(Field::long(&format!("files.{i}"), &format!("Agent {n} files"), files).hint(FILES_HINT));
@@ -3638,8 +3638,9 @@ impl<'a> Ui<'a> {
                 Ok(text) => text,
                 Err(e) => return self.fail(e),
             };
-            let field = Field::long("text", "config.toml", &text)
-                .hint("ctrl-e opens your editor · checked before it is saved · `tms config --default` shows every key");
+            let field = Field::long("text", "config.toml", &text).hint(
+                "ctrl-e opens your editor · checked before it is saved · `banai config --default` shows every key",
+            );
             (FormPurpose::ConfigFile, format!("Edit {}", row.value), field)
         } else if let Some(name) = row.key.strip_prefix("prompts.") {
             let field = Field::long("text", "Template", cfg.prompt(name).unwrap_or_default()).hint(&template_hint());

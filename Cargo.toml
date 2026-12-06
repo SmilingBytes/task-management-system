@@ -1,5 +1,5 @@
 [package]
-name = "tms"
+name = "banai"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
@@ -11,11 +11,11 @@ keywords = ["tui", "kanban", "tasks", "agents", "cli"]
 categories = ["command-line-utilities"]
 
 [lib]
-name = "tms"
+name = "banai"
 path = "src/lib.rs"
 
 [[bin]]
-name = "tms"
+name = "banai"
 path = "src/main.rs"
 
 [dependencies]

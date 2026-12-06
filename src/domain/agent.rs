@@ -23,7 +23,7 @@ str_enum! {
 str_enum! {
     /// Stored state of an agent session.
     pub enum SessionState("session state") {
-        /// Launched by tms; the agent has not checked in yet.
+        /// Launched by banai; the agent has not checked in yet.
         Starting => "starting",
         /// The agent holds the claim and is working.
         Active => "active",
@@ -77,7 +77,7 @@ pub struct Session {
     pub stack: AgentStack,
     pub seq: u32,
     pub model: Option<String>,
-    /// Agent program tms started it with; `None` when claimed by hand.
+    /// Agent program banai started it with; `None` when claimed by hand.
     pub runner: Option<String>,
     /// The runner's own conversation id, used to resume and to read usage.
     pub conversation: Option<String>,
@@ -103,7 +103,7 @@ impl Session {
         }
     }
 
-    /// Whether tms started it in tmux (a hand-claimed agent has no terminal there).
+    /// Whether banai started it in tmux (a hand-claimed agent has no terminal there).
     pub fn launched(&self) -> bool {
         self.runner.is_some()
     }

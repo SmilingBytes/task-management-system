@@ -1,8 +1,8 @@
-# tms default configuration.
+# banai default configuration.
 #
-# Your own file ($XDG_CONFIG_HOME/tms/config.toml, or $TMS_CONFIG) is merged
+# Your own file ($XDG_CONFIG_HOME/banai/config.toml, or $BANAI_CONFIG) is merged
 # over this one table by table, so you only write what you change.
-# `tms config` shows the merged result.
+# `banai config` shows the merged result.
 
 [ui]
 theme = "tokyo-night"
@@ -169,17 +169,17 @@ timezone = "UTC"
 
 # Key bindings: action = ["key", "other key"]. Keys look like "j", "G",
 # "ctrl-d", "enter", "space", "g g" (a sequence). An empty list unbinds.
-# `tms config --keys` lists every action with its current keys.
+# `banai config --keys` lists every action with its current keys.
 # `leader` (default ",") opens a menu of the actions that work in the current view.
 [keys]
 
-# Icon overrides: name = "glyph". `tms config --icons` lists the names.
+# Icon overrides: name = "glyph". `banai config --icons` lists the names.
 [icons]
 
 # ---- agent runners -------------------------------------------------------
 # A runner is the agent program started inside tmux.
 #
-# Placeholders: {model}, {conversation} (an id tms generates so the same
+# Placeholders: {model}, {conversation} (an id banai generates so the same
 # conversation can be resumed), {session}, {prompt} (the kick-off prompt),
 # {brief} (path of the task brief file), {task} (T-<id>).
 # Text in [square brackets] is dropped when a placeholder inside it is empty.
@@ -189,7 +189,7 @@ bin = "claude"
 models = ["sonnet", "opus", "haiku", "fable"]
 start = "claude [--model {model}] [--settings {allow_read}] --session-id {conversation} --name {session} {prompt}"
 resume = "claude --resume {conversation} [--settings {allow_read}] {prompt}"
-# Opens a past conversation as it is, with no new prompt (`tms reopen`).
+# Opens a past conversation as it is, with no new prompt (`banai reopen`).
 # Claude only appends to the transcript; earlier lines are never rewritten.
 reopen = "claude --resume {conversation}"
 # Reads token usage from Claude Code's own transcripts.
@@ -218,9 +218,9 @@ install_hint = "npm install -g --ignore-scripts @earendil-works/pi-coding-agent"
 [runners.omp]
 bin = "omp"
 models = []
-start = "omp [--model {model}] --session-dir ~/.omp/tms/{conversation} {prompt}"
-resume = "omp --session-dir ~/.omp/tms/{conversation} --continue {prompt}"
-reopen = "omp --session-dir ~/.omp/tms/{conversation} --continue"
+start = "omp [--model {model}] --session-dir ~/.omp/banai/{conversation} {prompt}"
+resume = "omp --session-dir ~/.omp/banai/{conversation} --continue {prompt}"
+reopen = "omp --session-dir ~/.omp/banai/{conversation} --continue"
 print = "omp -p [--model {model}] {prompt}"
 install_hint = "curl -fsSL https://omp.sh/install | sh"
 
@@ -245,11 +245,11 @@ install_hint = "npm install -g @openai/codex"
 
 # ---- starting prompts ----------------------------------------------------
 # The first message a newly started agent receives (the runner's {prompt}).
-# Built-in templates live in templates/*.md in the tms source: default,
+# Built-in templates live in templates/*.md in the banai source: default,
 # plan-first, tests-first, bugfix and small-steps. Add or override one with
-# ~/.config/tms/templates/<name>.md, or inline here as [prompts] name = "...".
-# Pick one per start with `tms run --prompt <name>` or in the start dialog;
-# `tms prompts` lists them. Resumed agents get a fixed "carry on" prompt.
+# ~/.config/banai/templates/<name>.md, or inline here as [prompts] name = "...".
+# Pick one per start with `banai run --prompt <name>` or in the start dialog;
+# `banai prompts` lists them. Resumed agents get a fixed "carry on" prompt.
 #
 # Placeholders (inserted as is): {session} agent session name, {task} T-<id>,
 # {title}, {project}, {branch} task branch, {base} base branch, {brief} path

@@ -71,7 +71,7 @@ impl Workdir {
     /// Copies each file to `<dir>/<n>/<name>`, so equal names cannot clash.
     fn with(files: &[String]) -> Result<Workdir> {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let dir = std::env::temp_dir().join(format!("tms-rewrite-{}-{stamp}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("banai-rewrite-{}-{stamp}", std::process::id()));
         let mut work = Workdir { dir, files: Vec::new() };
         for (n, file) in files.iter().enumerate() {
             let src = Path::new(file);
@@ -306,7 +306,7 @@ mod tests {
         assert!(line.contains(&format!("- {}\n- {}", c1.display(), c2.display())), "{line}");
         assert_eq!(a.seen.borrow().as_slice(), ["first", "second"], "the copies hold the files while the agent runs");
         assert!(!dir.exists(), "the copies are removed afterwards");
-        assert_eq!(a.dirs.borrow()[1], None, "without files the agent runs where tms does");
+        assert_eq!(a.dirs.borrow()[1], None, "without files the agent runs where banai does");
     }
 
     /// Runs the real `claude` without user settings, so only default permissions apply.

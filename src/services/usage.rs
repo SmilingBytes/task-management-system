@@ -42,7 +42,7 @@ pub fn watch(
         .ok_or_else(|| Error::NotAllowed(format!("'{name}' has no saved conversation to watch")))?;
     let rc = session.runner.as_deref().and_then(|r| cfg.runners.get(r));
     let Some(rc) = rc.filter(|rc| rc.usage.as_deref() == Some("claude-transcript")) else {
-        return Err(Error::NotAllowed(format!("tms cannot read the transcripts of '{name}'s runner")));
+        return Err(Error::NotAllowed(format!("banai cannot read the transcripts of '{name}'s runner")));
     };
     let root = transcript::expand_home(rc.transcripts.as_deref().unwrap_or("~/.claude/projects"), home);
     let missing = || Error::NotFound(format!("no transcript of '{name}' under {}", root.display()));

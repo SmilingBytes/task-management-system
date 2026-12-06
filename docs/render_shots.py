@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Renders the cell dumps written by `cargo test --lib shots -- --ignored`
-(set TMS_SHOTS to a directory) into the PNGs under docs/screenshots.
+(set BANAI_SHOTS to a directory) into the PNGs under docs/screenshots.
 
-    TMS_SHOTS=/tmp/shots cargo test --lib shots -- --ignored
+    BANAI_SHOTS=/tmp/shots cargo test --lib shots -- --ignored
     python3 docs/render_shots.py /tmp/shots docs/screenshots
 
 Needs Pillow, fontTools and JetBrains Mono (the Nerd Font build works too);
@@ -59,7 +59,7 @@ def render(src: Path, dst: Path) -> None:
         cx, cy = pad + i * 20 * SCALE, pad // 2 + bar // 2
         d.ellipse((cx - 6 * SCALE, cy - 6 * SCALE, cx + 6 * SCALE, cy + 6 * SCALE), fill=c)
     title = ImageFont.truetype(FONT, 12 * SCALE)
-    d.text((img.width // 2, pad // 2 + bar // 2), "tms — ~/src/plexor", font=title, fill=(86, 95, 137), anchor="mm")
+    d.text((img.width // 2, pad // 2 + bar // 2), "banai — ~/src/plexor", font=title, fill=(86, 95, 137), anchor="mm")
     ox, oy = pad, pad + bar
     for y in range(h):
         for x in range(w):

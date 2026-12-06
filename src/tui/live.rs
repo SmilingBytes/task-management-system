@@ -1,4 +1,4 @@
-//! Running agents' terminals drawn inside tms, in panes like the watch view.
+//! Running agents' terminals drawn inside banai, in panes like the watch view.
 //! Their screens are read from tmux and typing is sent back to it.
 
 use std::cell::Cell;

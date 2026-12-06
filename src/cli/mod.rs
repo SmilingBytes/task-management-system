@@ -215,7 +215,7 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
             let extra = names.iter().map(|n| (n.clone(), prompt.clone().unwrap_or_default())).collect();
             let launched = launcher.resume(&me, id, &names, &extra)?;
             p.emit(&launched, |l| render::launched(l, "Resumed"))?;
-            // An agent that was running is attached to, as `tms attach` would; scripts get the printed command.
+            // An agent that was running is attached to, as `banai attach` would; scripts get the printed command.
             let running: Vec<String> = launched.iter().filter(|l| l.running).map(|l| l.session.name.clone()).collect();
             if !running.is_empty() && !p.json && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
                 return Ok(Outcome::Exec(launcher.attach_split(&running)?));
@@ -308,7 +308,7 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
             let dispatch = match saved {
                 Some(d) if stage == Stage::InProgress => Some(app.launcher(&ctx).dispatch(&me, d.id).map_err(|e| {
                     Error::NotAllowed(format!(
-                        "{e}\n  The feedback is saved as dispatch #{}; retry with `tms feedback T-{} --run`.",
+                        "{e}\n  The feedback is saved as dispatch #{}; retry with `banai feedback T-{} --run`.",
                         d.id, d.task_id
                     ))
                 })?),
@@ -319,9 +319,9 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
                 let key = t.key();
                 let head = format!("Sent {key} back to {} with your feedback.", t.stage.label());
                 match &dispatch {
-                    None => format!("{head} Resume its agents with `tms resume {key}`."),
+                    None => format!("{head} Resume its agents with `banai resume {key}`."),
                     Some(d) if d.status == DispatchStatus::Pending => format!(
-                        "{head}\n{}\nNothing was started. Run `tms feedback {key} --run` when it should begin.",
+                        "{head}\n{}\nNothing was started. Run `banai feedback {key} --run` when it should begin.",
                         render::dispatch(d, &app.cfg.time)
                     ),
                     Some(d) => format!("{head}\n{}", render::dispatch(d, &app.cfg.time)),
@@ -401,7 +401,7 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
             write!(p.out, "{text}")?;
         }
         Command::Completions { shell } => {
-            clap_complete::generate(shell, &mut Cli::command(), "tms", p.out);
+            clap_complete::generate(shell, &mut Cli::command(), "banai", p.out);
         }
     }
     Ok(Outcome::Done)
@@ -621,7 +621,7 @@ fn agent(cmd: AgentCmd, app: &App, ctx: &Ctx, p: &mut Printer) -> Result<()> {
             let s = agents::claim(ctx, id, req)?;
             p.emit(&s, |s| {
                 format!(
-                    "Claimed {} as {}\nUse this name for every later call: export TMS_AGENT='{}' (or pass --as).\nNext: tms brief {}",
+                    "Claimed {} as {}\nUse this name for every later call: export BANAI_AGENT='{}' (or pass --as).\nNext: banai brief {}",
                     format_id(id), s.name, s.name, format_id(id)
                 )
             })
@@ -729,7 +729,7 @@ pub fn main(cli: Cli) -> i32 {
     let json = cli.json;
     match bootstrap(cli) {
         Ok(()) => 0,
-        // A closed pipe (`tms task list | head`) is not worth reporting.
+        // A closed pipe (`banai task list | head`) is not worth reporting.
         Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
         Err(e) => {
             report_error(&e, json, &mut std::io::stderr());
@@ -753,7 +753,7 @@ fn bootstrap(cli: Cli) -> Result<()> {
     // These two need neither a valid configuration nor a database.
     match &cli.command {
         Some(Command::Completions { shell }) => {
-            clap_complete::generate(*shell, &mut Cli::command(), "tms", &mut stdout.lock());
+            clap_complete::generate(*shell, &mut Cli::command(), "banai", &mut stdout.lock());
             return Ok(());
         }
         Some(Command::PrintConfig { default: true, .. }) => {
@@ -775,7 +775,7 @@ fn bootstrap(cli: Cli) -> Result<()> {
     let (cfg, notice) = match Config::load(&paths) {
         Ok(cfg) => (cfg, None),
         Err(Error::Config(e)) if matches!(cli.command, None | Some(Command::Tui)) => {
-            let text = format!("{e}\n\ntms is using its built-in defaults. Fix the file in the Config view (6).");
+            let text = format!("{e}\n\nbanai is using its built-in defaults. Fix the file in the Config view (6).");
             (Config::defaults(), Some(Error::Config(text)))
         }
         Err(e) => return Err(e),
@@ -831,12 +831,12 @@ mod tests {
         assert!(!reuse_answer("n\n").unwrap());
         assert!(!reuse_answer("NO").unwrap());
         assert_eq!(reuse_answer("maybe").unwrap_err().exit_code(), 2);
-        assert!(Cli::try_parse_from(["tms", "run", "T-1", "--reuse", "--new-branch"]).is_err());
+        assert!(Cli::try_parse_from(["banai", "run", "T-1", "--reuse", "--new-branch"]).is_err());
     }
 
     fn run_args(fx: &Fx, args: &[&str]) -> (Result<Outcome>, String) {
         let mut out = Vec::new();
-        let cli = Cli::parse_from(std::iter::once("tms").chain(args.iter().copied()));
+        let cli = Cli::parse_from(std::iter::once("banai").chain(args.iter().copied()));
         let outcome = run(cli, &fx.app, &mut out);
         (outcome, String::from_utf8(out).unwrap())
     }
@@ -856,7 +856,7 @@ mod tests {
         assert_eq!(text, crate::config::DEFAULT_TOML);
         let (outcome, text) = run_args(&fx, &["completions", "bash"]);
         assert_eq!(outcome.unwrap(), Outcome::Done);
-        assert!(text.contains("tms"));
+        assert!(text.contains("banai"));
     }
 
     #[test]

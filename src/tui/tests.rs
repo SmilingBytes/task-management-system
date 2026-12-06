@@ -44,7 +44,7 @@ impl Fx {
         let shell: &'static FakeShell = Box::leak(Box::new(FakeShell::with(bins)));
         let clock: &'static ManualClock = Box::leak(Box::new(ManualClock::fixed()));
         let app = App {
-            paths: Paths { config_file: data.path().join("config.toml"), db_file: data.path().join("tms.db") },
+            paths: Paths { config_file: data.path().join("config.toml"), db_file: data.path().join("banai.db") },
             cfg: Config::defaults(),
             store: Store::in_memory().unwrap(),
             clock,
@@ -522,7 +522,7 @@ fn project_picker_and_projects_view() {
     assert!(screen(&ui).contains("All projects"));
     press(&mut ui, "j enter");
     assert_eq!(ui.project.map(|id| ui.project_name(id).to_string()), Some("blog".to_string()));
-    assert!(screen(&ui).contains("TMS   blog"));
+    assert!(screen(&ui).contains("Banai   blog"));
     assert!(ui.data.tasks.is_empty());
     press(&mut ui, "p");
     assert!(matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.selected == 1), "opens on the current project");
@@ -806,7 +806,7 @@ fn detail_view_tabs_criteria_and_notes() {
     press(&mut ui, "l");
     let s = screen(&ui);
     assert!(
-        s.contains("✓ test · unit tests · ran by tms")
+        s.contains("✓ test · unit tests · ran by banai")
             && s.contains("$ cargo test")
             && s.contains("12 passed")
             && s.contains("exit 0"),
@@ -1022,7 +1022,7 @@ fn start_dialog_launches_agents_in_tmux() {
     assert!(ui.agent_marks.is_empty());
     press(&mut ui, "S enter");
 
-    // From the task, with two running agents, tms asks which one, or all.
+    // From the task, with two running agents, banai asks which one, or all.
     // Enter on an agent asks what to open: watching first, its task last.
     press(&mut ui, "enter");
     let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("{:?}", ui.dialog) };
@@ -1304,7 +1304,7 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     assert_eq!(click(&mut ui, &qa), None);
     press(&mut ui, "j enter");
     assert!(
-        matches!(&ui.dialog, Some(Dialog::Text(t)) if t.lines.join(" ").contains("was not started by tms")),
+        matches!(&ui.dialog, Some(Dialog::Text(t)) if t.lines.join(" ").contains("was not started by banai")),
         "{:?}",
         ui.dialog
     );
@@ -2227,7 +2227,7 @@ fn descriptions_and_notes_render_as_markdown() {
     assert!(s.contains("1. one") && s.contains("2. two"), "{s}");
 }
 
-/// Writes the screens used in the README as JSON cell dumps into `$TMS_SHOTS`.
+/// Writes the screens used in the README as JSON cell dumps into `$BANAI_SHOTS`.
 /// `docs/render_shots.py` turns them into PNGs.
 /// Positions of a task's criteria.
 fn self_criteria(fx: &Fx, task: i64) -> Vec<u32> {
@@ -2238,7 +2238,7 @@ fn self_criteria(fx: &Fx, task: i64) -> Vec<u32> {
 #[ignore = "regenerates the README screenshots"]
 fn shots() {
     use ratatui::style::{Color, Modifier};
-    let Ok(dir) = std::env::var("TMS_SHOTS") else { return };
+    let Ok(dir) = std::env::var("BANAI_SHOTS") else { return };
     use crate::domain::{Priority, TaskType};
     use chrono::Duration;
     let fx = Fx::empty(&["tmux", "claude"]);
@@ -2654,14 +2654,14 @@ fn back_and_the_logo_lead_home() {
     let fx = Fx::seeded();
     let mut ui = fx.ui();
     let s = screen(&ui);
-    assert!(s.contains("▦ TMS") && s.contains(" quit"), "{s}");
+    assert!(s.contains("▦ Banai") && s.contains(" quit"), "{s}");
     press(&mut ui, "4");
     click(&mut ui, " back");
     assert_eq!(ui.view, View::Board, "back from another view goes to the board");
     assert_eq!(press(&mut ui, "q"), Some(Effect::Quit), "the board is the top level");
     press(&mut ui, "2 enter");
     assert!(ui.detail.is_some());
-    click(&mut ui, "TMS");
+    click(&mut ui, "Banai");
     assert!((ui.detail.is_none(), ui.view) == (true, View::Board), "the logo goes home");
 }
 
@@ -3478,7 +3478,7 @@ fn a_tasks_agents_are_watched_side_by_side_with_zoom_and_fullscreen() {
     press(&mut ui, "z");
     assert!(screen(&ui).contains("QA runs tests"));
     // Fullscreen by default (ui.watch_view); M boxes it and back.
-    assert!(ui.watch_full && !screen(&ui).contains("TMS"), "the header is covered");
+    assert!(ui.watch_full && !screen(&ui).contains("Banai"), "the header is covered");
     let full = screen(&ui);
     press(&mut ui, "M");
     assert!(!ui.watch_full && screen(&ui) != full);
@@ -3634,7 +3634,7 @@ fn attached_agents_run_live_in_panes_with_the_watch_views_keys_under_alt() {
     let s = screen(&ui);
     assert!(s.contains(&format!("screen of {}", names[0])) && !s.contains(&format!("screen of {}", names[1])), "{s}");
     press(&mut ui, "alt-z");
-    assert!(ui.watch_full && !screen(&ui).contains("TMS"));
+    assert!(ui.watch_full && !screen(&ui).contains("Banai"));
     press(&mut ui, "alt-M");
     assert!(!ui.watch_full);
     press(&mut ui, "alt-M alt-,");
@@ -3779,7 +3779,7 @@ fn watched_markdown_renders_and_prompts_sit_in_a_tinted_box() {
 
 #[test]
 fn a_live_terminal_in_control_mode_is_read_when_it_writes_and_typed_into_without_new_processes() {
-    let socket = format!("tms-ui-test-{}", std::process::id());
+    let socket = format!("banai-ui-test-{}", std::process::id());
     let tmux = |args: &[&str]| std::process::Command::new("tmux").arg("-L").arg(&socket).args(args).status();
     if !tmux(&["new-session", "-d", "-s", "w", "-x", "60", "-y", "8", "cat"]).is_ok_and(|s| s.success()) {
         eprintln!("skipped: tmux cannot start a server here");

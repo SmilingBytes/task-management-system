@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use chrono::Duration;
 use serde::Serialize;
 
-/// How long a session that tms is starting may be without a terminal
+/// How long a session that banai is starting may be without a terminal
 /// before a sync treats it as ended.
 const STARTING_GRACE_SECS: i64 = 30;
 use super::agents::{self, ClaimRequest, LaunchInfo};
@@ -24,7 +24,7 @@ use crate::domain::{
 use crate::error::{Error, Result};
 use crate::ports::{Git, Shell};
 
-/// The tmux command lines tms runs. {session} is a tmux session name, {dir}
+/// The tmux command lines banai runs. {session} is a tmux session name, {dir}
 /// the agent's work tree, {command} one shell word, {text} typed input.
 mod tmux {
     pub const START: &str = "tmux new-session -d -s {session} -c {dir} {command}";
@@ -41,10 +41,10 @@ mod tmux {
     /// its cursor. Several are joined into one tmux call with `\;`. {format}
     /// is tmux's own, passed as a value since templates read braces.
     pub const CAPTURE: &str = r"capture-pane -p -e -t ={session}: \; display-message -p -t ={session}: {format}";
-    pub const CURSOR: &str = "@@tms-cursor #{cursor_x} #{cursor_y} #{cursor_flag}";
-    /// The agent's window takes the size of the pane tms draws it in.
+    pub const CURSOR: &str = "@@banai-cursor #{cursor_x} #{cursor_y} #{cursor_flag}";
+    /// The agent's window takes the size of the pane banai draws it in.
     pub const RESIZE: &str = "tmux resize-window -t ={session}: -x {width} -y {height}";
-    /// Back to the size of the terminals attached to it, once tms no longer draws it.
+    /// Back to the size of the terminals attached to it, once banai no longer draws it.
     pub const UNSIZE: &str = "tmux set-option -w -t ={session}: window-size latest";
     /// {keys} is a tmux key name such as `Enter` or `C-c`; `TEXT` types {text} as it is.
     pub const KEYS: &str = "tmux send-keys -t ={session}: {keys}";
@@ -52,22 +52,22 @@ mod tmux {
     /// Pasted text arrives as one paste (bracketed, when the program asks
     /// for it), so its lines are not each sent with Enter.
     pub const PASTE: &str =
-        "tmux set-buffer -b tms-paste -- {text} && tmux paste-buffer -p -d -b tms-paste -t ={session}:";
+        "tmux set-buffer -b banai-paste -- {text} && tmux paste-buffer -p -d -b banai-paste -t ={session}:";
     pub const SEND: &str =
         "tmux send-keys -t ={session}: -l {text} && sleep 0.3 && tmux send-keys -t ={session}: Enter";
     /// Run after a session starts; {session} is filled in as one shell word.
-    /// Back to tms from an agent: Ctrl-q, or click the button in the status
-    /// bar. It switches back to the session tms runs in, or detaches when tms
-    /// is not inside tmux. The bindings act only in sessions tms marked
-    /// (@tms); anywhere else Ctrl-q reaches the program and a status click
+    /// Back to banai from an agent: Ctrl-q, or click the button in the status
+    /// bar. It switches back to the session banai runs in, or detaches when banai
+    /// is not inside tmux. The bindings act only in sessions banai marked
+    /// (@banai); anywhere else Ctrl-q reaches the program and a status click
     /// selects the window.
     pub const SETUP: &[&str] = &[
-        "tmux set -t ={session}: @tms 1",
+        "tmux set -t ={session}: @banai 1",
         "tmux set -t ={session}: mouse on",
         "tmux set -t ={session}: status-right-length 60",
-        "tmux set -t ={session}: status-right '#[range=user|tms-back,reverse] ⏎ back to tms: Ctrl-q or click #[norange default] '",
-        r##"tmux bind -n C-q if -F '#{@tms}' 'if -F "#{client_last_session}" "switch-client -l" detach-client' 'send-keys C-q'"##,
-        r##"tmux bind -n MouseDown1Status if -F '#{==:#{mouse_status_range},tms-back}' 'if -F "#{client_last_session}" "switch-client -l" detach-client' 'switch-client -t ='"##,
+        "tmux set -t ={session}: status-right '#[range=user|banai-back,reverse] ⏎ back to banai: Ctrl-q or click #[norange default] '",
+        r##"tmux bind -n C-q if -F '#{@banai}' 'if -F "#{client_last_session}" "switch-client -l" detach-client' 'send-keys C-q'"##,
+        r##"tmux bind -n MouseDown1Status if -F '#{==:#{mouse_status_range},banai-back}' 'if -F "#{client_last_session}" "switch-client -l" detach-client' 'switch-client -t ='"##,
     ];
 }
 
@@ -86,7 +86,7 @@ pub struct Launcher<'a> {
     pub git: &'a dyn Git,
     /// Where brief files are written.
     pub data_dir: PathBuf,
-    /// Environment handed to the agent so its `tms` talks to the same data.
+    /// Environment handed to the agent so its `banai` talks to the same data.
     pub db_file: PathBuf,
     pub config_file: Option<PathBuf>,
 }
@@ -163,11 +163,11 @@ impl<'a> Launcher<'a> {
         self.shell.run(&render(template, &self.tmux_vars(name))?, None, &BTreeMap::new())
     }
 
-    /// Runs `tmux::SETUP` for a session tms just opened. The commands only
+    /// Runs `tmux::SETUP` for a session banai just opened. The commands only
     /// add conveniences, so a failing one does not stop the agent.
     fn setup(&self, name: &str) {
         let session = shell_quote(&self.tmux_vars(name)["session"]);
-        // With the mouse off in tms, a real tmux terminal leaves it to the terminal too.
+        // With the mouse off in banai, a real tmux terminal leaves it to the terminal too.
         let off = self.cfg.ui.mouse == "off";
         for cmd in tmux::SETUP.iter().filter(|c| !(off && c.ends_with("mouse on"))) {
             let _ = self.shell.run(&cmd.replace("{session}", &session), None, &BTreeMap::new());
@@ -232,7 +232,7 @@ impl<'a> Launcher<'a> {
         let mut prompt = match start_prompt {
             Some(template) => fill_text(template, &known)?,
             None => format!(
-                "You are resuming work on task {key} as agent {name}. Run `tms brief {key}` to see the current state and any review feedback, run `tms agent claim {key}` to take the task again, then continue. Report progress with the tms CLI as described in the brief.",
+                "You are resuming work on task {key} as agent {name}. Run `banai brief {key}` to see the current state and any review feedback, run `banai agent claim {key}` to take the task again, then continue. Report progress with the banai CLI as described in the brief.",
                 name = session.name
             ),
         };
@@ -260,12 +260,12 @@ impl<'a> Launcher<'a> {
             _ => &runner.start,
         };
         let mut env = vec![
-            ("TMS_AGENT", session.name.clone()),
-            ("TMS_TASK", key),
-            ("TMS_DB", self.db_file.display().to_string()),
+            ("BANAI_AGENT", session.name.clone()),
+            ("BANAI_TASK", key),
+            ("BANAI_DB", self.db_file.display().to_string()),
         ];
         if let Some(c) = &self.config_file {
-            env.push(("TMS_CONFIG", c.display().to_string()));
+            env.push(("BANAI_CONFIG", c.display().to_string()));
         }
         let env_prefix: Vec<String> = env.iter().map(|(k, v)| format!("{k}={}", shell_quote(v))).collect();
         let command = format!("env {} {}", env_prefix.join(" "), render(template, &vars)?);
@@ -369,7 +369,7 @@ impl<'a> Launcher<'a> {
                 Some(false) => task = review::use_new_branch(ctx, self.git, actor, task.id, &stacks)?,
                 None => {
                     return Err(Error::NotAllowed(format!(
-                        "the branch of {} already exists:\n  {}\n  Answer whether to reuse it: `tms run {} --reuse` or `--new-branch`",
+                        "the branch of {} already exists:\n  {}\n  Answer whether to reuse it: `banai run {} --reuse` or `--new-branch`",
                         task.key(),
                         existing.join("\n  "),
                         task.key()
@@ -513,7 +513,7 @@ impl<'a> Launcher<'a> {
 
     /// Resumes an agent whose terminal is still open: `text`, when there is
     /// any, is typed into it and the session counts as starting again so its
-    /// next `tms agent claim` takes over. Without text it is just attached to.
+    /// next `banai agent claim` takes over. Without text it is just attached to.
     fn continue_running(&self, actor: &str, task: &Task, old: &Session, text: &str) -> Result<Launched> {
         let text = text.trim();
         if !text.is_empty() {
@@ -568,7 +568,7 @@ impl<'a> Launcher<'a> {
         let runner = self.require_runner(&runner_name)?;
         if self.alive(&old.name)? {
             return Err(Error::NotAllowed(format!(
-                "'{}' is still running in tmux; attach to it instead (tms attach '{}')",
+                "'{}' is still running in tmux; attach to it instead (banai attach '{}')",
                 old.name, old.name
             )));
         }
@@ -637,12 +637,12 @@ impl<'a> Launcher<'a> {
     }
 
     /// Types the feedback into an agent's open terminal and registers the
-    /// session as starting again, so its next `tms agent claim` takes over.
+    /// session as starting again, so its next `banai agent claim` takes over.
     fn send_feedback(&self, actor: &str, task: &Task, old: &Session) -> Result<String> {
         let key = task.key();
         let feedback = self.open_feedback(task.id)?.unwrap_or_default();
         let text = format!(
-            "Review feedback on {key}: {} -- Run `tms agent claim {key}` to take the task again, address the feedback (`tms brief {key}` has it in full), then submit again.",
+            "Review feedback on {key}: {} -- Run `banai agent claim {key}` to take the task again, address the feedback (`banai brief {key}` has it in full), then submit again.",
             feedback.split_whitespace().collect::<Vec<_>>().join(" ")
         );
         if !old.is_live(self.ctx.now(), self.ctx.lease) {
@@ -705,7 +705,7 @@ impl<'a> Launcher<'a> {
             let s = self.ctx.store.session(name)?;
             if !s.launched() {
                 return Err(Error::NotAllowed(format!(
-                    "'{name}' was not started by tms, so there is no terminal session to attach to"
+                    "'{name}' was not started by banai, so there is no terminal session to attach to"
                 )));
             }
         }
@@ -715,7 +715,7 @@ impl<'a> Launcher<'a> {
                 return Err(Error::NotAllowed(format!("'{name}' is not running in tmux")));
             }
         }
-        const VIEW: &str = "tms-view";
+        const VIEW: &str = "banai-view";
         // A view left over from last time is replaced; ending it only ends nested clients.
         let _ = self.tmux(tmux::STOP, VIEW);
         for (i, name) in names.iter().enumerate() {
@@ -737,7 +737,7 @@ impl<'a> Launcher<'a> {
         render(tmux::ATTACH, &self.tmux_vars(VIEW))
     }
 
-    /// Agents of a task that a terminal can attach to: started by tms and
+    /// Agents of a task that a terminal can attach to: started by banai and
     /// with their terminal still open, whatever their state (working,
     /// submitted or stopped).
     pub fn attachable(&self, task: TaskId) -> Result<Vec<Session>> {
@@ -753,7 +753,7 @@ impl<'a> Launcher<'a> {
         Ok(out)
     }
 
-    /// A running agent's screen, drawn inside tms: its lines with their
+    /// A running agent's screen, drawn inside banai: its lines with their
     /// colour codes, and the cursor when it is shown.
     pub fn screen(&self, name: &str) -> Result<Screen> {
         self.screens(&[name.to_string()])?
@@ -779,7 +779,7 @@ impl<'a> Launcher<'a> {
         let mut screens: Vec<Option<Screen>> = Vec::new();
         let mut lines = Vec::new();
         for line in out.stdout.lines() {
-            match line.strip_prefix("@@tms-cursor ") {
+            match line.strip_prefix("@@banai-cursor ") {
                 Some(at) => {
                     let n: Vec<Option<u16>> = at.split_whitespace().map(|w| w.parse().ok()).collect();
                     let cursor = match n[..] {
@@ -856,7 +856,7 @@ impl<'a> Launcher<'a> {
         Ok(name)
     }
 
-    /// The command that attaches a real terminal to any running tms tmux
+    /// The command that attaches a real terminal to any running banai tmux
     /// session, an agent's or a shell's.
     pub fn attach_tmux(&self, name: &str) -> Result<String> {
         self.require_tmux()?;
@@ -871,17 +871,17 @@ impl<'a> Launcher<'a> {
         let session = self.ctx.store.session(name)?;
         if !session.launched() {
             return Err(Error::NotAllowed(format!(
-                "'{name}' was not started by tms, so there is no terminal session to attach to"
+                "'{name}' was not started by banai, so there is no terminal session to attach to"
             )));
         }
         self.require_tmux()?;
         if !self.alive(name)? {
             return Err(Error::NotAllowed(format!(
-                "'{name}' is not running in tmux; resume it with `tms resume T-{}`",
+                "'{name}' is not running in tmux; resume it with `banai resume T-{}`",
                 session.task_id
             )));
         }
-        // Agents started before `setup` existed get the "back to tms" key too.
+        // Agents started before `setup` existed get the "back to banai" key too.
         self.setup(name);
         render(tmux::ATTACH, &self.tmux_vars(name))
     }
@@ -895,7 +895,7 @@ impl<'a> Launcher<'a> {
         let session = self.ctx.store.session(name)?;
         if !session.launched() {
             return Err(Error::NotAllowed(format!(
-                "'{name}' was not started by tms, so there is no terminal or conversation to open"
+                "'{name}' was not started by banai, so there is no terminal or conversation to open"
             )));
         }
         let task = self.ctx.store.task(session.task_id)?;
@@ -908,17 +908,17 @@ impl<'a> Launcher<'a> {
         let runner = self.require_runner(&runner_name)?;
         let Some(template) = &runner.reopen else {
             return Err(Error::NotAllowed(format!(
-                "runner '{runner_name}' has no `reopen` command, so tms cannot open a past conversation"
+                "runner '{runner_name}' has no `reopen` command, so banai cannot open a past conversation"
             )));
         };
         let Some(conversation) = &session.conversation else {
             return Err(Error::NotAllowed(format!("'{name}' has no saved conversation to reopen")));
         };
         let dir = session.workdir.clone().unwrap_or_else(|| ".".to_string());
-        // The runner finds a conversation by the folder it ran in; tms does not recreate a removed one.
+        // The runner finds a conversation by the folder it ran in; banai does not recreate a removed one.
         if !Path::new(&dir).is_dir() {
             return Err(Error::NotAllowed(format!(
-                "'{name}' ran in {dir}, which is gone, so its conversation cannot be resumed; watch it read-only with `tms reopen '{name}' --watch`"
+                "'{name}' ran in {dir}, which is gone, so its conversation cannot be resumed; watch it read-only with `banai reopen '{name}' --watch`"
             )));
         }
         let command = render(template, &BTreeMap::from([("conversation", conversation.clone())]))?;
@@ -952,7 +952,7 @@ impl<'a> Launcher<'a> {
     /// the names that changed.
     pub fn sync(&self) -> Result<Vec<String>> {
         let mut ended = Vec::new();
-        // Without tmux, tms cannot ask; it changes nothing.
+        // Without tmux, banai cannot ask; it changes nothing.
         if !self.shell.has("tmux") {
             return Ok(ended);
         }
@@ -1056,7 +1056,7 @@ pub(crate) mod tests {
                         } else if cmd.starts_with("capture-pane") {
                             block(&mut out, &[format!("\x1b[1;32m❯\x1b[0m screen of {name}"), typed.clone()], true)
                         } else if cmd.starts_with("display-message") {
-                            block(&mut out, &["@@tms-cursor 2 0 1".into()], true)
+                            block(&mut out, &["@@banai-cursor 2 0 1".into()], true)
                         } else if cmd.starts_with("send-keys") {
                             if let Some((_, text)) = cmd.split_once(" -l '") {
                                 typed.push_str(text.trim_end_matches('\''));
@@ -1114,7 +1114,7 @@ pub(crate) mod tests {
                     if part.contains("capture-pane") {
                         stdout.push_str(&format!("\x1b[1;32m❯\x1b[0m screen of {session}\n\n"));
                     } else {
-                        stdout.push_str("@@tms-cursor 2 0 1\n");
+                        stdout.push_str("@@banai-cursor 2 0 1\n");
                     }
                 }
                 return Ok(CmdOutput { code: 0, stdout, ..Default::default() });
@@ -1174,10 +1174,8 @@ pub(crate) mod tests {
         });
         let lines = f.shell.lines();
         assert!(
-            lines
-                .iter()
-                .any(|l| l
-                    .contains(r"\; display-message -p -t =dev: '@@tms-cursor #{cursor_x} #{cursor_y} #{cursor_flag}'")),
+            lines.iter().any(|l| l
+                .contains(r"\; display-message -p -t =dev: '@@banai-cursor #{cursor_x} #{cursor_y} #{cursor_flag}'")),
             "{lines:#?}"
         );
         assert!(lines.iter().any(|l| l == "tmux resize-window -t =dev: -x 80 -y 20"), "{lines:#?}");
@@ -1185,7 +1183,7 @@ pub(crate) mod tests {
         assert!(lines.iter().any(|l| l.starts_with("tmux send-keys -t =dev: -l ") && l.contains("it")), "{lines:#?}");
         assert!(lines.iter().any(|l| l == "tmux send-keys -t =dev: C-c"));
         assert!(
-            lines.iter().any(|l| l.contains("set-buffer -b tms-paste -- 'one\ntwo' && tmux paste-buffer -p")),
+            lines.iter().any(|l| l.contains("set-buffer -b banai-paste -- 'one\ntwo' && tmux paste-buffer -p")),
             "{lines:#?}"
         );
     }
@@ -1251,7 +1249,7 @@ pub(crate) mod tests {
                 shell,
                 git: &GitCli,
                 data_dir: self.data.path().to_path_buf(),
-                db_file: self.data.path().join("tms.db"),
+                db_file: self.data.path().join("banai.db"),
                 config_file: Some(self.data.path().join("config.toml")),
             };
             f(&launcher)
@@ -1292,10 +1290,10 @@ pub(crate) mod tests {
         // The default starting prompt, with the task filled in.
         assert!(be_line.contains("working on task T-1 (Coupon codes) in project shop"), "{be_line}");
         for part in [
-            "&& exec env TMS_AGENT=dev-feat-t-1-coupon-codes-be",
-            "TMS_TASK=T-1",
-            "TMS_DB=",
-            "TMS_CONFIG=",
+            "&& exec env BANAI_AGENT=dev-feat-t-1-coupon-codes-be",
+            "BANAI_TASK=T-1",
+            "BANAI_DB=",
+            "BANAI_CONFIG=",
             "claude --model opus --session-id",
             "--name dev-feat-t-1-coupon-codes-be",
         ] {
@@ -1329,7 +1327,7 @@ pub(crate) mod tests {
         assert_eq!(kinds.iter().filter(|k| *k == "task.runner").count(), 1);
     }
 
-    /// A task whose branch and worktree were made outside tms.
+    /// A task whose branch and worktree were made outside banai.
     fn premade(f: &Fixture) -> (Task, String) {
         let t = f.task(Stack::Backend);
         let tree = format!("{}.feat-t-1-coupon-codes", f.be.path().display());
@@ -1368,7 +1366,7 @@ pub(crate) mod tests {
         assert!(!kinds.iter().any(|k| k == "branch.created" || k == "worktree.created"), "{kinds:?}");
         assert!(!GitCli.branch_exists(f.be.path(), "feat/t-1-coupon-codes-2").unwrap());
 
-        // Once tms has started on the branch it is the task's own: no more asking.
+        // Once banai has started on the branch it is the task's own: no more asking.
         assert!(f.with(|l| review::existing_branches(l.ctx, l.git, t.id, &[AgentStack::Be])).unwrap().is_empty());
     }
 
@@ -1570,13 +1568,13 @@ pub(crate) mod tests {
         );
 
         let cmd = f.with(|l| l.attach_split(&names)).unwrap();
-        assert!(cmd.contains("tmux attach-session -t =tms-view"), "{cmd}");
+        assert!(cmd.contains("tmux attach-session -t =banai-view"), "{cmd}");
         let lines = f.shell.lines();
-        let view: Vec<&String> = lines.iter().filter(|x| x.contains("tms-view")).collect();
-        assert!(view[0].starts_with("tmux kill-session -t =tms-view"), "an old view is replaced");
-        assert!(view[1].starts_with("tmux new-session -d -s tms-view") && view[1].contains(&names[0]), "{}", view[1]);
+        let view: Vec<&String> = lines.iter().filter(|x| x.contains("banai-view")).collect();
+        assert!(view[0].starts_with("tmux kill-session -t =banai-view"), "an old view is replaced");
+        assert!(view[1].starts_with("tmux new-session -d -s banai-view") && view[1].contains(&names[0]), "{}", view[1]);
         assert!(
-            view[2].starts_with("tmux split-window -h -t =tms-view: ") && view[2].contains(&names[1]),
+            view[2].starts_with("tmux split-window -h -t =banai-view: ") && view[2].contains(&names[1]),
             "{}",
             view[2]
         );
@@ -1686,7 +1684,7 @@ pub(crate) mod tests {
         let mut f = fixture(&["tmux", "claude"]);
         let t = f.task(Stack::Backend);
         f.start(t.id, &["dev:be"]).unwrap();
-        // tmux was uninstalled: tms cannot ask it, so it changes nothing.
+        // tmux was uninstalled: banai cannot ask it, so it changes nothing.
         f.shell = FakeShell::with(&["claude"]);
         assert!(f.with(|l| l.sync()).unwrap().is_empty());
         assert_eq!(f.w.store.sessions_for(t.id).unwrap()[0].state, SessionState::Starting);
@@ -1711,7 +1709,7 @@ pub(crate) mod tests {
         assert!(f.shell.lines().iter().any(|l| l == &format!("tmux kill-session -t ={be}")));
         assert_eq!(f.w.store.session(&be).unwrap().state, SessionState::Stopped);
         let gone = f.with(|l| l.attach_command(&be)).unwrap_err();
-        assert!(gone.to_string().contains("is not running in tmux; resume it with `tms resume T-1`"), "{gone}");
+        assert!(gone.to_string().contains("is not running in tmux; resume it with `banai resume T-1`"), "{gone}");
 
         // The other one's terminal dies on its own: sync notices.
         // Not while it may still be starting, though.
@@ -1726,7 +1724,7 @@ pub(crate) mod tests {
 
         // Sessions that were claimed by hand have nothing to attach to or sync.
         let manual = f.w.claim(t.id, AgentStack::Be);
-        assert!(f.with(|l| l.attach_command(&manual)).unwrap_err().to_string().contains("was not started by tms"));
+        assert!(f.with(|l| l.attach_command(&manual)).unwrap_err().to_string().contains("was not started by banai"));
         assert!(f.with(|l| l.sync()).unwrap().is_empty());
         f.with(|l| l.stop(ME, &manual, "")).unwrap();
 
@@ -1758,8 +1756,8 @@ pub(crate) mod tests {
         assert_eq!(f.with(|l| l.reopen(&name)).unwrap(), attach);
         let line = f.shell.lines().into_iter().rfind(|l| l.contains("new-session")).unwrap();
         assert!(line.ends_with(&format!("claude --resume {conv}'")), "{line}");
-        // The new terminal gets the "back to tms" key and button.
-        assert!(f.shell.lines().iter().any(|l| l == &format!("tmux set -t ={name}: @tms 1")));
+        // The new terminal gets the "back to banai" key and button.
+        assert!(f.shell.lines().iter().any(|l| l == &format!("tmux set -t ={name}: @banai 1")));
         assert_eq!(f.w.store.session(&name).unwrap(), before, "the session record is untouched");
 
         // With its work tree gone it is refused and nothing is created: watch it instead.
@@ -1991,7 +1989,7 @@ pub(crate) mod tests {
             line.contains("Start by addressing this feedback") && line.contains("Expired codes still apply"),
             "{line}"
         );
-        assert!(line.contains("tms agent claim T-1"), "{line}");
+        assert!(line.contains("banai agent claim T-1"), "{line}");
     }
 
     #[test]
@@ -2038,7 +2036,7 @@ pub(crate) mod tests {
         let be = f.start(t.id, &["dev:be"]).unwrap().remove(0).session;
         f.submit_all(t.id);
         review::request_changes(&f.w.ctx(), ME, t.id, "Again").unwrap();
-        // What an older tms left behind: stopped, still at 100%.
+        // What an older banai left behind: stopped, still at 100%.
         let mut old = f.w.store.session(&be.name).unwrap();
         old.progress = 100;
         f.w.store.update_session(&old).unwrap();
@@ -2086,7 +2084,7 @@ pub(crate) mod tests {
         let sent: Vec<&String> = lines.iter().filter(|l| l.contains("send-keys")).collect();
         assert_eq!(sent.len(), 1, "{lines:#?}");
         assert!(
-            sent[0].contains("Expired codes still apply") && sent[0].contains("tms agent claim T-1"),
+            sent[0].contains("Expired codes still apply") && sent[0].contains("banai agent claim T-1"),
             "{}",
             sent[0]
         );
@@ -2147,7 +2145,7 @@ pub(crate) mod tests {
         f.submit_all(t.id);
         assert_eq!(names(), vec![be.clone(), fe.clone()], "submitted, task in Review");
         review::request_changes(&f.w.ctx(), ME, t.id, "Again").unwrap();
-        // An agent that only claimed (no terminal from tms) is never offered.
+        // An agent that only claimed (no terminal from banai) is never offered.
         let qa = ClaimRequest { role: "qa".into(), stack: Some(AgentStack::Be), ..Default::default() };
         agents::claim(&f.w.ctx(), t.id, qa).unwrap();
         assert_eq!(f.w.store.session(&be).unwrap().state, SessionState::Stopped);

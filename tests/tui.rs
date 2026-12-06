@@ -1,4 +1,4 @@
-//! Drives the real `tms` TUI inside a real terminal (a detached tmux pane):
+//! Drives the real `banai` TUI inside a real terminal (a detached tmux pane):
 //! keys go in with `send-keys`, the screen comes back with `capture-pane`.
 
 use std::path::{Path, PathBuf};
@@ -22,29 +22,29 @@ impl Pane {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    fn tms(&self, args: &[&str]) -> String {
-        let out = Command::new(assert_cmd::cargo::cargo_bin("tms"))
-            .env("TMS_DB", self.path("tms.db"))
-            .env("TMS_CONFIG", self.path("config.toml"))
+    fn banai(&self, args: &[&str]) -> String {
+        let out = Command::new(assert_cmd::cargo::cargo_bin("banai"))
+            .env("BANAI_DB", self.path("banai.db"))
+            .env("BANAI_CONFIG", self.path("config.toml"))
             .env("HOME", self.path("home"))
-            .env("TMS_USER", "ada")
-            .env_remove("TMS_AGENT")
+            .env("BANAI_USER", "ada")
+            .env_remove("BANAI_AGENT")
             .args(args)
             .output()
             .unwrap();
-        assert!(out.status.success(), "tms {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "banai {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
     }
 
-    /// Starts `tms` in a detached 140×40 pane.
+    /// Starts `banai` in a detached 140×40 pane.
     fn open(&self, editor: &Path) {
         let command = format!(
-            "env TMS_DB={} TMS_CONFIG={} HOME={} TMS_USER=ada TMS_ICONS=unicode EDITOR={} {}",
-            self.path("tms.db").display(),
+            "env BANAI_DB={} BANAI_CONFIG={} HOME={} BANAI_USER=ada BANAI_ICONS=unicode EDITOR={} {}",
+            self.path("banai.db").display(),
             self.path("config.toml").display(),
             self.path("home").display(),
             editor.display(),
-            assert_cmd::cargo::cargo_bin("tms").display()
+            assert_cmd::cargo::cargo_bin("banai").display()
         );
         self.tmux(&["new-session", "-d", "-s", "ui", "-x", "140", "-y", "40", &command]);
     }
@@ -117,7 +117,7 @@ fn the_tui_runs_in_a_real_terminal() {
     Command::new("chmod").arg("+x").arg(&editor).status().unwrap();
     // The agent the TUI will start: it claims the task and then idles.
     let agent = pane.path("agent.sh");
-    let bin = assert_cmd::cargo::cargo_bin("tms");
+    let bin = assert_cmd::cargo::cargo_bin("banai");
     std::fs::write(
         &agent,
         format!(
@@ -131,7 +131,7 @@ fn the_tui_runs_in_a_real_terminal() {
         format!("[ui]\nrefresh_ms = 200\n\n[agent]\ndefault_runner = \"script\"\n\n[runners.script]\nbin = \"sh\"\nstart = \"sh {}\"\n", agent.display()),
     )
     .unwrap();
-    pane.tms(&["project", "add", "shop", "--backend", be.to_str().unwrap()]);
+    pane.banai(&["project", "add", "shop", "--backend", be.to_str().unwrap()]);
 
     pane.open(&editor);
     pane.wait("No tasks yet.");
@@ -154,7 +154,7 @@ fn the_tui_runs_in_a_real_terminal() {
     pane.keys(&["Enter"]);
     let board = pane.wait("Created T-1");
     assert!(board.contains("Ready  1") && board.contains("Coupon codes"), "{board}");
-    assert!(pane.tms(&["task", "show", "T-1"]).contains("written in the editor"));
+    assert!(pane.banai(&["task", "show", "T-1"]).contains("written in the editor"));
 
     // Start an agent from the dialog: it runs in tmux and reports in.
     pane.keys(&["s"]);
@@ -167,7 +167,7 @@ fn the_tui_runs_in_a_real_terminal() {
     // Effects that leave the UI: clipboard, link opener, attaching.
     pane.keys(&["y", "y"]);
     pane.wait("Copied T-1");
-    pane.tms(&["task", "edit", "T-1", "--link", "https://example.test/1"]);
+    pane.banai(&["task", "edit", "T-1", "--link", "https://example.test/1"]);
     pane.wait("In progress  1");
     pane.keys(&["C-r"]);
     pane.wait("Refreshed");
@@ -198,7 +198,7 @@ fn the_tui_runs_in_a_real_terminal() {
     pane.wait("tmux ended with");
 
     // A change made by another process shows up without a key press.
-    pane.tms(&["task", "add", "Made elsewhere", "-p", "shop"]);
+    pane.banai(&["task", "add", "Made elsewhere", "-p", "shop"]);
     pane.wait("Made elsewhere");
 
     // Detail view, help, theme, then quit.
@@ -221,19 +221,19 @@ fn the_tui_runs_in_a_real_terminal() {
     pane.keys(&["q", "q"]);
     let start = Instant::now();
     while pane.alive() {
-        assert!(start.elapsed() < Duration::from_secs(10), "tms did not quit:\n{}", pane.screen());
+        assert!(start.elapsed() < Duration::from_secs(10), "banai did not quit:\n{}", pane.screen());
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(pane.tms(&["audit", "T-1"]).contains("agent.stopped"));
+    assert!(pane.banai(&["audit", "T-1"]).contains("agent.stopped"));
 }
 
 #[test]
 fn without_a_terminal_the_tui_refuses_politely() {
     let dir = tempfile::tempdir().unwrap();
     for args in [vec![], vec!["tui"]] {
-        let out = Command::new(assert_cmd::cargo::cargo_bin("tms"))
-            .env("TMS_DB", dir.path().join("tms.db"))
-            .env("TMS_CONFIG", dir.path().join("config.toml"))
+        let out = Command::new(assert_cmd::cargo::cargo_bin("banai"))
+            .env("BANAI_DB", dir.path().join("banai.db"))
+            .env("BANAI_CONFIG", dir.path().join("config.toml"))
             .args(&args)
             .output()
             .unwrap();
