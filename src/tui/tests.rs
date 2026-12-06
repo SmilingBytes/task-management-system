@@ -1277,7 +1277,7 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     let qa_row = s.lines().find(|l| l.contains(&qa)).unwrap();
     assert!(qa_row.contains("500.0k") && qa_row.contains("—") && !qa_row.contains("$0.00"), "{qa_row}");
 
-    // Agents view: click selects, a second click attaches, like A.
+    // Agents view: click selects, a second click opens the agent, like enter.
     let dev_row = ui.agent_rows().iter().position(|s| s.name == dev).unwrap();
     press(&mut ui, "g g");
     if dev_row == 0 {
@@ -1286,12 +1286,18 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
         press(&mut ui, "k");
     }
     assert_eq!(click(&mut ui, &dev), None, "the first click selects");
+    assert!(ui.dialog.is_none());
     click(&mut ui, &dev);
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.selected == 0 && p.items[0].value == format!("watch:{dev}"))
+    );
+    press(&mut ui, "j enter");
     assert_eq!(live(&ui), std::slice::from_ref(&dev));
     press(&mut ui, "ctrl-q");
     // An agent without a terminal is explained, not attached.
     assert_eq!(click(&mut ui, &qa), None);
     assert_eq!(click(&mut ui, &qa), None);
+    press(&mut ui, "j enter");
     assert!(
         matches!(&ui.dialog, Some(Dialog::Text(t)) if t.lines.join(" ").contains("was not started by tms")),
         "{:?}",
@@ -1310,7 +1316,7 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     click(&mut ui, "dev-feat-t-1");
     assert_eq!(live(&ui), std::slice::from_ref(&dev));
 
-    // The Agent tab is the agents view for this task: a click selects a row, a second one attaches.
+    // The Agent tab is the agents view for this task: a click selects a row, a second one opens the agent.
     press(&mut ui, "ctrl-q l");
     let s = screen(&ui);
     assert!(s.contains("Sessions · 2 · 1.50M tokens") && s.contains("HEARTBEAT"), "{s}");
@@ -1321,6 +1327,10 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     assert_eq!(click(&mut ui, &row), None, "the first click selects:\n{s}");
     assert_eq!(ui.detail.as_ref().map(|d| (d.tab, d.scroll)), Some((Tab::Agent, at)));
     click(&mut ui, &row);
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.selected == 0 && p.items[0].value == format!("watch:{dev}"))
+    );
+    press(&mut ui, "j enter");
     assert_eq!(live(&ui), std::slice::from_ref(&dev));
 
     // Enter asks what to do with the selected agent; watching comes first.

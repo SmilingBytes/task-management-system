@@ -1116,14 +1116,13 @@ impl<'a> Ui<'a> {
                 }
             }
             Hit::Row(r) if self.detail.is_some() => {
-                // A row of the task's Agent tab: a click selects, a second one attaches.
-                let again = self.tab_agent().is_some() && self.detail.as_ref().is_some_and(|d| d.scroll == r);
+                // A row of the task's Agent tab: a click selects, a second one opens the agent.
+                let again = self.detail.as_ref().is_some_and(|d| d.scroll == r);
                 if let Some(d) = &mut self.detail {
                     d.scroll = r;
                 }
                 if again {
-                    let name = self.tab_agent()?;
-                    return self.session_chosen(&PickPurpose::Attach, &name);
+                    self.open();
                 }
             }
             Hit::Row(r) => {
@@ -1137,11 +1136,6 @@ impl<'a> Ui<'a> {
                 };
                 let again = *row == r;
                 *row = r;
-                if again && self.in_agents() {
-                    // An agent's own "open" is its terminal, the same as A.
-                    let name = self.agent_rows().get(r).map(|s| s.name.clone())?;
-                    return self.session_chosen(&PickPurpose::Attach, &name);
-                }
                 if again {
                     self.open();
                 }
