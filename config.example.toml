@@ -51,6 +51,17 @@ selection = "#33467c"
 # [rewrite]
 # runner = "claude"
 # model = "haiku"         # empty: the runner's default
+# template = "bugfix"     # the template the new-task form starts on
+#
+# Your own rewrite templates, offered in the form next to the built-in
+# default, bugfix, refactor and research. A built-in name overrides that one.
+# [rewrite.templates]
+# terse = """
+# Turn the request into a task brief with the sections # Title, # Goal, # Description,
+# # Constraints, # Definition of Done and # Acceptance Criteria. Three bullets each at most.
+#
+# {request}
+# """
 
 # Another agent runner. {model}, {conversation}, {session}, {prompt}, {brief}
 # and {task} are available; text in [brackets] is dropped when its placeholder

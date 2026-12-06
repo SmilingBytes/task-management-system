@@ -2752,6 +2752,90 @@ fn config_view_validates_and_saves_settings_and_templates() {
     assert!(text.contains("timezone = \"Asia/Tokyo\"") && text.contains("Hotfix {task} quickly"), "{text}");
 }
 
+fn template_options(ui: &Ui) -> Vec<String> {
+    let Some(Dialog::Form { form, .. }) = &ui.dialog else { panic!("expected the task form") };
+    match &form.fields.iter().find(|f| f.key == "template").unwrap().kind {
+        super::form::FieldKind::Choice { options, .. } => options.iter().map(|(v, _)| v.clone()).collect(),
+        other => panic!("expected a choice, got {other:?}"),
+    }
+}
+
+#[test]
+fn rewrite_templates_are_managed_in_config_and_picked_in_the_task_form() {
+    const ANSWER: &str = "# Title\nFix total\n# Goal\nG.\n# Description\nD.\n# Constraints\nC.\n# Definition of Done\nDone.\n# Acceptance Criteria\n- One\n";
+    let mut fx = Fx::seeded();
+    {
+        let mut ui = fx.ui();
+        // A fresh install offers the built-in templates, "default" chosen; with rewriting off there is no selector.
+        press(&mut ui, "n");
+        assert_eq!(form_get(&ui, "template"), "default");
+        assert_eq!(template_options(&ui), ["bugfix", "default", "refactor", "research"]);
+        assert!(screen(&ui).contains("rewrite template"), "{}", screen(&ui));
+        press(&mut ui, "shift-tab h");
+        assert!(!screen(&ui).contains("rewrite template"), "{}", screen(&ui));
+        press(&mut ui, "esc 6");
+        // n on a rewrite row adds a template; a taken name or a text without {request} is refused.
+        for (name, text) in [("spike", "Spike: {request}"), ("terse", "Terse: {request}")] {
+            config_row(&mut ui, "rewrite.templates.bugfix");
+            press(&mut ui, "n");
+            assert!(matches!(&ui.dialog, Some(Dialog::Form { purpose: FormPurpose::RewriteTemplate, .. })));
+            type_text(&mut ui, "bugfix");
+            press(&mut ui, "enter");
+            assert!(form_error(&ui).contains("taken"), "{}", form_error(&ui));
+            press(&mut ui, "ctrl-u");
+            type_text(&mut ui, name);
+            press(&mut ui, "tab");
+            ui.editor_done("no placeholder");
+            press(&mut ui, "enter");
+            assert!(form_error(&ui).contains("must contain {request}"), "{}", form_error(&ui));
+            ui.editor_done(text);
+            assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload(format!("Created rewrite template {name}"))));
+        }
+    }
+    fx.app.cfg = Config::load(&fx.app.paths).unwrap();
+    {
+        let mut ui = fx.ui();
+        press(&mut ui, "6");
+        assert!(ui.config_rows().iter().filter(|r| r.key.starts_with("rewrite.templates.")).count() == 6);
+        // Edited, made the default (default → refactor → research → spike), and one removed.
+        config_row(&mut ui, "rewrite.templates.spike");
+        press(&mut ui, "enter");
+        ui.editor_done("Spike it: {request}");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved rewrite.templates.spike".into())));
+        config_row(&mut ui, "rewrite.template");
+        press(&mut ui, "e l l l");
+        assert_eq!(press(&mut ui, "enter"), Some(Effect::Reload("Saved rewrite.template".into())));
+        config_row(&mut ui, "rewrite.templates.terse");
+        press(&mut ui, "d d");
+        assert!(screen(&ui).contains("Remove rewrite.templates.terse?"), "{}", screen(&ui));
+        assert_eq!(press(&mut ui, "y"), Some(Effect::Reload("Removed rewrite.templates.terse".into())));
+        // The default cannot be removed while it is the default.
+        config_row(&mut ui, "rewrite.templates.spike");
+        assert_eq!(press(&mut ui, "d d y"), None);
+        assert!(
+            screen(&ui).contains("That did not work") && screen(&ui).contains("rewrite.template:"),
+            "{}",
+            screen(&ui)
+        );
+    }
+    fx.app.cfg = Config::load(&fx.app.paths).unwrap();
+    assert_eq!(fx.app.cfg.rewrite_template("spike").unwrap(), "Spike it: {request}");
+    let mut ui = fx.ui();
+    // The next new task starts on the new default; the template picked in the form is the one used.
+    press(&mut ui, "n");
+    assert_eq!(form_get(&ui, "template"), "spike");
+    assert_eq!(template_options(&ui), ["bugfix", "default", "refactor", "research", "spike"]);
+    type_text(&mut ui, "total is off");
+    press(&mut ui, "tab tab h h h h");
+    assert_eq!((ui_focus_key(&ui), form_get(&ui, "template")), ("template".to_string(), "bugfix".to_string()));
+    fx.shell.answer(0, ANSWER, "");
+    assert_eq!(press(&mut ui, "enter"), Some(Effect::Rewrite));
+    ui.rewrite_task();
+    assert_eq!(toast(&ui), "Created T-4");
+    let ran = fx.shell.lines().into_iter().find(|l| l.starts_with("claude -p")).unwrap();
+    assert!(ran.contains("Turn the bug report") && ran.contains("total is off") && !ran.contains("Spike it"), "{ran}");
+}
+
 #[test]
 fn config_view_adds_edits_and_removes_runners() {
     let mut fx = Fx::seeded();
@@ -2929,8 +3013,8 @@ fn rewrite_mode_has_the_agent_write_the_sections_and_creates_the_task() {
     assert!(tasks::detail(&fx.app.ctx(), 5).is_err());
 
     // When the task cannot be created, the title and sections the agent wrote are shown to fix.
-    // From the request: files, project, type, stack, priority, start in, model, link, branch.
-    press(&mut ui, "n tab tab tab tab tab tab tab tab tab");
+    // From the request: files, template, project, type, stack, priority, start in, model, link, branch.
+    press(&mut ui, "n tab tab tab tab tab tab tab tab tab tab");
     type_text(&mut ui, "a..b");
     // Past the hidden fields, round to the request.
     press(&mut ui, "tab tab");

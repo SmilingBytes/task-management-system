@@ -582,6 +582,15 @@ impl Painter<'_, '_> {
             View::Config if self.ui.config_rows().get(self.ui.config_row).is_some_and(|r| r.group == "runners") => {
                 &[(Edit, "edit runner"), (New, "new runner"), (Archive, "remove runner"), (Help, "help")]
             }
+            View::Config
+                if self
+                    .ui
+                    .config_rows()
+                    .get(self.ui.config_row)
+                    .is_some_and(|r| r.key.starts_with("rewrite.templates.")) =>
+            {
+                &[(Edit, "edit template"), (New, "new template"), (Archive, "remove template"), (Help, "help")]
+            }
             View::Config => &[(Edit, "edit"), (New, "new"), (Help, "help")],
         }));
         list
