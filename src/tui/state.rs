@@ -162,6 +162,8 @@ pub enum FormPurpose {
     Setting(String),
     /// A starting prompt template: a new one, or the named one.
     Template(Option<String>),
+    /// A new rewrite template; an existing one is edited as the setting it is.
+    RewriteTemplate,
     /// An agent runner: a new one, or the named one.
     Runner(Option<String>),
     /// A model's prices: a new model, or the named one.
@@ -271,6 +273,8 @@ pub enum ConfirmPurpose {
     ArchiveProject(String),
     RemoveRunner(String),
     RemovePrice(String),
+    /// The rewrite template with this setting key.
+    RemoveRewrite(String),
     /// The task branch already exists: y uses it, n starts on a new branch.
     Reuse(StartRequest),
 }
@@ -374,11 +378,14 @@ fn sync_rewrite(form: &mut Form) {
     for f in &mut form.fields {
         match f.key.as_str() {
             "title" | "goal" | "description" | "constraints" | "dod" | "criteria" => f.hidden = on,
-            "request" | "files" => f.hidden = !on,
+            "request" | "files" | "template" => f.hidden = !on,
             _ => {}
         }
     }
 }
+
+const REWRITE_HINT: &str =
+    "ctrl-e opens your editor · {request} is the task as written · the answer must keep the six # sections";
 
 fn template_hint() -> String {
     let vars: Vec<String> = crate::services::template::PROMPT_VARS.iter().map(|v| format!("{{{v}}}")).collect();
@@ -1318,7 +1325,10 @@ impl<'a> Ui<'a> {
             New => detail.map_or(view != View::Review && view != View::Agents, |d| d.tab == Tab::Notes),
             Edit => in_config || (in_projects && self.selected_project().is_some()) || task.is_some(),
             Archive => {
-                (in_config && (self.config_runner().is_some() || self.config_price().is_some()))
+                (in_config
+                    && (self.config_runner().is_some()
+                        || self.config_price().is_some()
+                        || self.config_rewrite().is_some()))
                     || (in_projects && self.selected_project().is_some())
                     || task.is_some()
             }
@@ -1394,6 +1404,7 @@ impl<'a> Ui<'a> {
             (New, Some(View::Projects)) => "New project",
             (New, Some(View::Config)) if runner => "New agent runner",
             (New, Some(View::Config)) if price => "Prices for another model",
+            (New, Some(View::Config)) if self.config_group() == "rewrite" => "New rewrite template",
             (New, Some(View::Config)) => "New starting prompt template",
             (New, _) => "New task",
             (Edit, Some(View::Projects)) => "Edit the selected project",
@@ -1403,6 +1414,7 @@ impl<'a> Ui<'a> {
             (Edit, _) => "Edit the task",
             (Archive, Some(View::Projects)) => "Archive the selected project and hide its tasks",
             (Archive, Some(View::Config)) if runner => "Remove the selected runner",
+            (Archive, Some(View::Config)) if self.config_rewrite().is_some() => "Remove the selected rewrite template",
             (Archive, Some(View::Config)) => "Remove the selected model's prices",
             (ToggleCriterion, Some(View::Agents)) => "Mark or unmark the agent",
             (ToggleCriterion, _) => "Tick or untick the selected criterion",
@@ -1705,6 +1717,12 @@ impl<'a> Ui<'a> {
                         "A built-in model goes back to its default prices instead.".to_string(),
                     ];
                     self.confirm(&format!("Remove the price of {model}?"), lines, ConfirmPurpose::RemovePrice(model));
+                } else if let Some(key) = self.config_rewrite() {
+                    let lines = vec![
+                        "It is taken out of the config file.".to_string(),
+                        "A built-in template goes back to its own text instead.".to_string(),
+                    ];
+                    self.confirm(&format!("Remove {key}?"), lines, ConfirmPurpose::RemoveRewrite(key));
                 } else if self.view == View::Config && self.detail.is_none() {
                     if let Some(name) = self.config_runner() {
                         let lines = vec![
@@ -2180,6 +2198,14 @@ impl<'a> Ui<'a> {
             self.form(FormPurpose::Runner(None), self.runner_form(None));
         } else if self.config_price().is_some() {
             self.form(FormPurpose::Price(None), self.price_form(None));
+        } else if self.view == View::Config && self.detail.is_none() && self.config_group() == "rewrite" {
+            let cfg = &self.app.cfg;
+            let fields = vec![
+                Field::text("name", "Name", "").hint("Letters, digits, - and _"),
+                Field::long("text", "Template", cfg.rewrite_template(&cfg.rewrite.template).unwrap_or_default())
+                    .hint(REWRITE_HINT),
+            ];
+            self.form(FormPurpose::RewriteTemplate, Form::new("New rewrite template", fields));
         } else if self.view == View::Config && self.detail.is_none() {
             let cfg = &self.app.cfg;
             let start = cfg.prompt(&cfg.agent.default_prompt).unwrap_or_default();
@@ -2289,6 +2315,10 @@ impl<'a> Ui<'a> {
                 "Write it naturally · enter rewrites it with {with} and creates the task · ctrl-e opens your editor"
             )));
             fields.push(Field::long("files", "Attach files", "").hint(FILES_HINT));
+            let templates: Vec<&str> = rw.templates.keys().map(String::as_str).collect();
+            fields.push(Field::pick("template", "Rewrite template", &templates, &rw.template).hint(
+                "What the agent is asked · yours and the built-in ones; the config view's rewrite category edits them",
+            ));
         }
         fields.extend([
             Field::pick("project", "Project", &names, project),
@@ -3151,6 +3181,7 @@ impl<'a> Ui<'a> {
                         purpose,
                         FormPurpose::Setting(_)
                             | FormPurpose::Template(_)
+                            | FormPurpose::RewriteTemplate
                             | FormPurpose::Runner(_)
                             | FormPurpose::Price(_)
                             | FormPurpose::ConfigFile
@@ -3331,7 +3362,9 @@ impl<'a> Ui<'a> {
     pub fn rewrite_task(&mut self) {
         let Some(Dialog::Form { purpose, mut form }) = self.dialog.take() else { return };
         let written = files::check(&form.get("files"));
-        match written.and_then(|f| rewrite::rewrite(&self.app.cfg, self.app.shell, &form.get("request"), &f)) {
+        match written.and_then(|f| {
+            rewrite::rewrite(&self.app.cfg, self.app.shell, &form.get("template"), &form.get("request"), &f)
+        }) {
             Err(e) => form.error = Some(e.to_string()),
             Ok(r) => {
                 for (key, value) in [
@@ -3453,6 +3486,18 @@ impl<'a> Ui<'a> {
         rows
     }
 
+    /// The category of the configuration view's selected row.
+    fn config_group(&self) -> &'static str {
+        self.config_rows().get(self.config_row).map_or("", |r| r.group)
+    }
+
+    /// The setting key of the rewrite template selected in the configuration view.
+    fn config_rewrite(&self) -> Option<String> {
+        let row = self.config_rows().into_iter().nth(self.config_row)?;
+        (self.view == View::Config && self.detail.is_none() && row.key.starts_with("rewrite.templates."))
+            .then_some(row.key)
+    }
+
     /// The model the selected row of the configuration view prices.
     fn config_price(&self) -> Option<String> {
         let row = self.config_rows().into_iter().nth(self.config_row)?;
@@ -3529,6 +3574,9 @@ impl<'a> Ui<'a> {
         } else if let Some(name) = row.key.strip_prefix("prompts.") {
             let field = Field::long("text", "Template", cfg.prompt(name).unwrap_or_default()).hint(&template_hint());
             (FormPurpose::Template(Some(name.to_string())), format!("Template {name}"), field)
+        } else if row.key.starts_with("rewrite.templates.") {
+            let field = Field::long("value", "Template", &row.value).hint(REWRITE_HINT);
+            (FormPurpose::Setting(row.key.clone()), format!("Edit {}", row.key), field)
         } else {
             let field = match cfg.choices(&row.key) {
                 Some(options) => {
@@ -3563,6 +3611,20 @@ impl<'a> Ui<'a> {
                 }
                 config_edit::set(paths, &format!("prompts.{name}"), &form.get("text"))?;
                 format!("Created template {name}")
+            }
+            FormPurpose::RewriteTemplate => {
+                let name = form.get("name").trim().to_string();
+                let ok = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
+                if !ok || self.app.cfg.rewrite.templates.contains_key(&name) {
+                    return Err(Error::Invalid(format!(
+                        "Give the template a new name of letters, digits, - and _ ('{name}' is taken or not allowed)"
+                    )));
+                }
+                if form.get("text").trim().is_empty() {
+                    return Err(Error::Invalid("Write what the agent is asked, with {request} in it".to_string()));
+                }
+                config_edit::set(paths, &format!("rewrite.templates.{name}"), &form.get("text"))?;
+                format!("Created rewrite template {name}")
             }
             FormPurpose::Template(Some(name)) => {
                 config_edit::set(paths, &format!("prompts.{name}"), &form.get("text"))?;
@@ -3634,6 +3696,7 @@ impl<'a> Ui<'a> {
         let message = match purpose {
             FormPurpose::Setting(_)
             | FormPurpose::Template(_)
+            | FormPurpose::RewriteTemplate
             | FormPurpose::Runner(_)
             | FormPurpose::Price(_)
             | FormPurpose::ConfigFile => self.save_config(purpose, form)?,
@@ -3994,6 +4057,13 @@ impl<'a> Ui<'a> {
                     Err(e) => self.fail(e),
                 }
             }
+            ConfirmPurpose::RemoveRewrite(key) => match config_edit::set(&app.paths, &key, "") {
+                Ok(cfg) if cfg.get(&key).is_some() => {
+                    return Some(Effect::Reload(format!("{key} is built in; its text is back to the default")))
+                }
+                Ok(_) => return Some(Effect::Reload(format!("Removed {key}"))),
+                Err(e) => self.fail(e),
+            },
             ConfirmPurpose::RemoveRunner(name) => match config_edit::set(&app.paths, &format!("runners.{name}"), "") {
                 Ok(cfg) if cfg.runners.contains_key(&name) => {
                     return Some(Effect::Reload(format!("{name} is built in; its settings are back to the defaults")))

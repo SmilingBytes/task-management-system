@@ -48,8 +48,15 @@ default_prompt = "default"
 runner = "claude"
 # Empty: the runner's own default.
 model = "sonnet"
-# {request} is what was written in the form.
-prompt = """
+# Entry of [rewrite.templates] preselected in the new-task form.
+template = "default"
+
+# What the agent is asked: name = prompt, {request} is what was written in
+# the form. The form offers every entry; add your own here or in the config
+# view, or override a built-in one by its name. Each must ask for the six
+# sections above, or the answer is refused.
+[rewrite.templates]
+default = """
 Turn the request below into a task brief for a coding agent. Reply with only these Markdown sections, in order:
 
 # Title
@@ -64,6 +71,81 @@ Hard limits only: what must not change, required tech, compatibility.
 Short bullets.
 # Acceptance Criteria
 "- " bullets, one testable check each.
+
+Be terse: imperative bullets, no filler, and say each fact once, in the section it belongs to.
+Keep every requirement from the request; invent none. Mark an unknown as "Open: <question>" instead of guessing.
+Answer from the request alone, without tools.
+
+Request:
+{request}
+"""
+
+# A bug report: what is wrong now and how to tell it is fixed.
+bugfix = """
+Turn the bug report below into a task brief for a coding agent. Reply with only these Markdown sections, in order:
+
+# Title
+2-4 words, at most 24 characters, starting with "Fix": "Fix cart total".
+# Goal
+One sentence: the correct behaviour once fixed.
+# Description
+Short bullets: what happens now, what should happen, how to reproduce it, where it shows.
+# Constraints
+Hard limits only: behaviour that must not change, required tech, compatibility.
+# Definition of Done
+Short bullets; include a regression test that fails before the fix.
+# Acceptance Criteria
+"- " bullets, one testable check each; the first is the reported case now behaving correctly.
+
+Be terse: imperative bullets, no filler, and say each fact once, in the section it belongs to.
+Keep every requirement from the request; invent none. Mark an unknown as "Open: <question>" instead of guessing.
+Answer from the request alone, without tools.
+
+Request:
+{request}
+"""
+
+# A restructuring that must not change behaviour.
+refactor = """
+Turn the request below into a refactoring brief for a coding agent. Reply with only these Markdown sections, in order:
+
+# Title
+2-4 words, at most 24 characters, like a branch name: "Split order service".
+# Goal
+One sentence: what gets simpler or cleaner, with behaviour unchanged.
+# Description
+Short bullets: what to restructure, move, rename or delete, and what to leave alone.
+# Constraints
+Hard limits only; always include that observable behaviour and public interfaces stay the same unless the request says otherwise.
+# Definition of Done
+Short bullets; include that the existing tests pass unchanged.
+# Acceptance Criteria
+"- " bullets, one testable check each.
+
+Be terse: imperative bullets, no filler, and say each fact once, in the section it belongs to.
+Keep every requirement from the request; invent none. Mark an unknown as "Open: <question>" instead of guessing.
+Answer from the request alone, without tools.
+
+Request:
+{request}
+"""
+
+# A question to investigate: the result is findings, not code.
+research = """
+Turn the question below into an investigation brief for a coding agent. Reply with only these Markdown sections, in order:
+
+# Title
+2-4 words, at most 24 characters, like a branch name: "Compare queues".
+# Goal
+One sentence: the question to answer or the decision to enable.
+# Description
+Short bullets: what to look into, options to compare, sources to check.
+# Constraints
+Hard limits only; always include that no production code changes: the result is a written report.
+# Definition of Done
+Short bullets; include a report with the findings, the evidence and a recommendation.
+# Acceptance Criteria
+"- " bullets, one checkable item each: a question the report must answer.
 
 Be terse: imperative bullets, no filler, and say each fact once, in the section it belongs to.
 Keep every requirement from the request; invent none. Mark an unknown as "Open: <question>" instead of guessing.
