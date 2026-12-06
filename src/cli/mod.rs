@@ -180,7 +180,7 @@ pub fn run(cli: Cli, app: &App, out: &mut dyn Write) -> Result<Outcome> {
                     })
                     .collect()
             } else {
-                specs.iter().map(|s| AgentSpec::parse(s)).collect::<Result<_>>()?
+                specs.iter().map(|s| AgentSpec::parse_for(s, t.stack)).collect::<Result<_>>()?
             };
             let specs: Vec<AgentSpec> = specs.into_iter().map(|s| AgentSpec { files: files.clone(), ..s }).collect();
             let mut reuse = (reuse || new_branch).then_some(reuse);
@@ -864,7 +864,7 @@ mod tests {
         let fx = Fx::seeded();
         let (outcome, _) = run_args(&fx, &["run", "T-1", "-a", "dev:be"]);
         outcome.unwrap();
-        let (outcome, text) = run_args(&fx, &["attach", "dev@feat/t-1-coupon-codes-be"]);
+        let (outcome, text) = run_args(&fx, &["attach", "dev-feat-t-1-coupon-codes-be"]);
         assert!(matches!(outcome.unwrap(), Outcome::Exec(cmd) if cmd.contains("tmux attach-session")));
         assert!(text.is_empty());
     }

@@ -18,7 +18,7 @@ Blocked and archived tasks sit outside this flow until they are unblocked or res
 
 ## Sessions
 
-- Each agent runs in a session named `<role>@<branch>-<be|fe>`, for example `dev@feat/t-1-coupon-codes-be`.
+- Each agent runs in a session named `<role>-<branch>-<be|fe>` in lower-case kebab form (`/` and other characters in the branch become `-`), for example `dev-feat-t-1-coupon-codes-be`. Agents of a standalone project (one repository) have no side: the start dialog hides it, `--agent dev` needs none, and the name has no stack segment (`dev-feat-t-1-coupon-codes`). A second agent with the same role, branch and side gets `-2`, then `-3`. A role is 1-24 lower-case letters or digits, starting with a letter; any role is allowed, not only `dev`, `qa` and the like.
 - Role, side, model, runner and starting prompt are chosen per agent: `-a dev:be:opus@claude#tests-first`. One task may run its agents on different [runners](runners.md); the start dialog's **RUNNER** column starts on the task's runner (or `agent.default_runner`) and **MODEL** offers that runner's `models`.
 - Full-stack tasks use the same branch in both repositories, with one or more agents per side.
 - **Extra prompt per agent:** the start dialog has an **EXTRA PROMPT** column, and resuming (`R`) asks for one per agent. It is added after the agent's prompt and may use the [placeholders](#starting-prompts).
@@ -108,7 +108,7 @@ Read {brief}, run `tms agent claim {task}`, keep commits small and explain each 
 ```
 
 - **Placeholders:** `{session}`, `{task}`, `{title}`, `{project}`, `{branch}`, `{base}`, `{brief}`, `{workdir}`, `{role}`, `{stack}`. Other braces (JSON, code) are left alone; a misspelt placeholder is a config error.
-- **Other agents:** `{agents}` lists every agent on the task as `@session-name`. `{@<role>-<be|fe>}` names one: `{@dev-fe}` becomes `@dev@feat/t-1-coupon-codes-fe`, and `{@qa-be-2}` is the second qa agent on the backend.
+- **Other agents:** `{agents}` lists every agent on the task as `@session-name`. `{@<role>-<be|fe>}` names one: `{@dev-fe}` becomes `@dev-feat-t-1-coupon-codes-fe`, and `{@qa-be-2}` is the second qa agent on the backend. In a standalone project the side can be left out (`{@dev}`, `{@qa-2}`); a side that is written is dropped there, so `{@dev-be}` names `dev-<branch>`.
 
 ```markdown
 You are {session}. The team on {task}: {agents}.

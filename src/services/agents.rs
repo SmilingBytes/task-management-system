@@ -13,8 +13,8 @@ use crate::domain::agent::{combined_progress, is_paused};
 use crate::domain::naming::check_role;
 use crate::domain::task::check_progress;
 use crate::domain::{
-    AgentStack, Evidence, EvidenceKind, LogEntry, LogLevel, Note, NoteKind, Session, SessionName, SessionState, Stage,
-    Task, TaskId, TokenCounts,
+    AgentStack, Evidence, EvidenceKind, LogEntry, LogLevel, Note, NoteKind, ProjectStack, Session, SessionName,
+    SessionState, Stage, Task, TaskId, TokenCounts,
 };
 use crate::error::{Error, Result};
 use crate::infra::store::{Store, TaskFilter};
@@ -111,7 +111,7 @@ pub fn next(ctx: &Ctx, project: Option<&str>, stack: Option<AgentStack>) -> Resu
     Ok(out)
 }
 
-fn free_name(s: &Store, task: &Task, role: &str, stack: AgentStack) -> Result<SessionName> {
+fn free_name(s: &Store, task: &Task, role: &str, stack: Option<AgentStack>) -> Result<SessionName> {
     for seq in 1..=99 {
         let name = SessionName::new(role, &task.branch, stack, seq)?;
         match s.find_session(&name.to_string())? {
@@ -123,43 +123,49 @@ fn free_name(s: &Store, task: &Task, role: &str, stack: AgentStack) -> Result<Se
     Err(Error::conflict(format!("too many '{role}' agents on {}", task.key())))
 }
 
-fn resolve_name(s: &Store, task: &Task, req: &ClaimRequest) -> Result<SessionName> {
-    let name = match &req.name {
+/// The side an agent takes: the one asked for, or the task's only side.
+fn side(task: &Task, asked: Option<AgentStack>) -> Result<AgentStack> {
+    match (asked, task.stack.agent_stacks()) {
+        (Some(st), _) => Ok(st),
+        (None, [only]) => Ok(*only),
+        (None, _) => Err(Error::Invalid(format!(
+            "{} is full-stack: say which side you take with --stack be or --stack fe",
+            task.key()
+        ))),
+    }
+}
+
+/// The session name and the side it works on. Agents of a standalone
+/// project have no stack in their name; everyone else has one.
+fn resolve_name(s: &Store, task: &Task, standalone: bool, req: &ClaimRequest) -> Result<(SessionName, AgentStack)> {
+    let (name, stack) = match &req.name {
         Some(full) => {
-            let name = SessionName::parse(full)?;
-            if name.branch != task.branch {
+            let name = SessionName::parse(full, &task.branch)?;
+            if name.stack.is_some() == standalone {
+                let example = SessionName { stack: (!standalone).then_some(AgentStack::Be), seq: 1, ..name.clone() };
                 return Err(Error::Invalid(format!(
-                    "session name '{full}' does not match the branch of {}; expected <role>@{}-<be|fe>",
-                    task.key(),
-                    task.branch
+                    "session name '{full}' does not fit {}: its agents are named like {example}",
+                    task.key()
                 )));
             }
-            name
+            let stack = side(task, name.stack)?;
+            (name, stack)
         }
         None => {
             check_role(&req.role)?;
-            let stack = match (req.stack, task.stack.agent_stacks()) {
-                (Some(st), _) => st,
-                (None, [only]) => *only,
-                (None, _) => {
-                    return Err(Error::Invalid(format!(
-                        "{} is full-stack: say which side you take with --stack be or --stack fe",
-                        task.key()
-                    )))
-                }
-            };
-            free_name(s, task, &req.role, stack)?
+            let stack = side(task, req.stack)?;
+            (free_name(s, task, &req.role, (!standalone).then_some(stack))?, stack)
         }
     };
-    if !task.stack.allows(name.stack) {
+    if !task.stack.allows(stack) {
         return Err(Error::NotAllowed(format!(
             "{} is a {} task; a '{}' agent cannot work on it",
             task.key(),
             task.stack,
-            name.stack
+            stack
         )));
     }
-    Ok(name)
+    Ok((name, stack))
 }
 
 /// Creates or revives the session row and moves the task to In progress.
@@ -182,7 +188,7 @@ fn engage(
             task.key()
         )));
     }
-    let name = resolve_name(s, &task, req)?;
+    let (name, stack) = resolve_name(s, &task, project.stack == ProjectStack::Standalone, req)?;
     let full = name.to_string();
     let now = ctx.now();
     let launched = launch.is_some();
@@ -196,7 +202,7 @@ fn engage(
                 task_id,
                 name: full.clone(),
                 role: name.role.clone(),
-                stack: name.stack,
+                stack,
                 seq: name.seq,
                 model: req.model.clone().or_else(|| task.model.clone()),
                 runner: None,
@@ -657,7 +663,7 @@ mod tests {
         let w = World::new();
         let t = w.task("Coupon codes", Stack::Backend, Stage::Ready);
         let s = claim(&w.ctx(), t.id, ClaimRequest { model: Some("opus".into()), ..by_role("dev", None) }).unwrap();
-        assert_eq!(s.name, "dev@feat/t-1-coupon-codes-be");
+        assert_eq!(s.name, "dev-feat-t-1-coupon-codes-be");
         assert_eq!((s.state, s.seq, s.model.as_deref()), (SessionState::Active, 1, Some("opus")));
         assert!(s.claimed_at.is_some());
         let t = w.store.task(t.id).unwrap();
@@ -666,7 +672,37 @@ mod tests {
         assert_eq!(w.kinds(t.id)[2..], ["agent.claimed", "task.moved"]);
         let ev = &w.store.events(t.id).unwrap()[2];
         assert_eq!(ev.actor, s.name);
-        assert_eq!(ev.detail, "dev@feat/t-1-coupon-codes-be using opus");
+        assert_eq!(ev.detail, "dev-feat-t-1-coupon-codes-be using opus");
+    }
+
+    #[test]
+    fn standalone_agents_have_no_stack_in_their_name() {
+        use crate::services::projects::{self, ProjectInput};
+        let w = World::new();
+        let input = ProjectInput {
+            name: "mono".into(),
+            stack: Some(ProjectStack::Standalone),
+            path: Some("/srv/mono".into()),
+            ..Default::default()
+        };
+        projects::create(&w.ctx(), ME, input).unwrap();
+        let input = tasks::TaskInput { project: "mono".into(), title: "Coupon codes".into(), ..Default::default() };
+        let t = tasks::create(&w.ctx(), ME, input).unwrap();
+        let t = tasks::move_to(&w.ctx(), ME, t.id, Stage::Ready).unwrap();
+        let a = claim(&w.ctx(), t.id, by_role("dev", None)).unwrap();
+        assert_eq!((a.name.as_str(), a.stack), ("dev-feat-t-1-coupon-codes", AgentStack::Be));
+        assert_eq!(claim(&w.ctx(), t.id, by_role("dev", None)).unwrap().name, "dev-feat-t-1-coupon-codes-2");
+        let e = claim(&w.ctx(), t.id, by_name("qa-feat-t-1-coupon-codes-be")).unwrap_err();
+        assert!(e.to_string().contains("named like qa-feat-t-1-coupon-codes"), "{e}");
+        assert_eq!(
+            claim(&w.ctx(), t.id, by_name("qa-feat-t-1-coupon-codes")).unwrap().name,
+            "qa-feat-t-1-coupon-codes"
+        );
+
+        // A project with two repositories keeps the stack in every name.
+        let s = w.task("Other", Stack::Backend, Stage::Ready);
+        let e = claim(&w.ctx(), s.id, by_name("dev-feat-t-2-other")).unwrap_err();
+        assert!(e.to_string().contains("named like dev-feat-t-2-other-be"), "{e}");
     }
 
     #[test]
@@ -676,14 +712,14 @@ mod tests {
         let a = w.claim(t.id, AgentStack::Be);
         let b = w.claim(t.id, AgentStack::Be);
         let c = w.claim(t.id, AgentStack::Fe);
-        assert_eq!(a, "dev@feat/t-1-coupon-codes-be");
-        assert_eq!(b, "dev@feat/t-1-coupon-codes-be-2");
-        assert_eq!(c, "dev@feat/t-1-coupon-codes-fe");
+        assert_eq!(a, "dev-feat-t-1-coupon-codes-be");
+        assert_eq!(b, "dev-feat-t-1-coupon-codes-be-2");
+        assert_eq!(c, "dev-feat-t-1-coupon-codes-fe");
         // A released name is handed out again; a stopped one is kept for resume.
         release(&w.ctx(), &a, "").unwrap();
         stop(&w.ctx(), ME, &b, "").unwrap();
         assert_eq!(w.claim(t.id, AgentStack::Be), a);
-        assert_eq!(w.claim(t.id, AgentStack::Be), "dev@feat/t-1-coupon-codes-be-3");
+        assert_eq!(w.claim(t.id, AgentStack::Be), "dev-feat-t-1-coupon-codes-be-3");
     }
 
     #[test]
@@ -697,9 +733,9 @@ mod tests {
         assert_eq!(claim(&w.ctx(), t.id, by_role("dev", Some(AgentStack::Fe))).unwrap_err().exit_code(), 4);
         assert_eq!(claim(&w.ctx(), t.id, by_role("Dev", None)).unwrap_err().exit_code(), 2);
         assert_eq!(claim(&w.ctx(), t.id, by_name("garbage")).unwrap_err().exit_code(), 2);
-        let wrong_branch = claim(&w.ctx(), t.id, by_name("dev@feat/other-be")).unwrap_err();
-        assert!(wrong_branch.to_string().contains("does not match the branch"));
-        assert_eq!(claim(&w.ctx(), t.id, by_name("dev@feat/t-2-coupon-codes-fe")).unwrap_err().exit_code(), 4);
+        let wrong_branch = claim(&w.ctx(), t.id, by_name("dev-feat-other-be")).unwrap_err();
+        assert!(wrong_branch.to_string().contains("not an agent session name for branch"));
+        assert_eq!(claim(&w.ctx(), t.id, by_name("dev-feat-t-2-coupon-codes-fe")).unwrap_err().exit_code(), 4);
 
         let full = w.task("Checkout", Stack::FullStack, Stage::Ready);
         let e = claim(&w.ctx(), full.id, by_role("dev", None)).unwrap_err();
@@ -734,16 +770,16 @@ mod tests {
         let a = w.task("One", Stack::Backend, Stage::Ready);
         let b = w.task("Two", Stack::Backend, Stage::Ready);
         tasks::edit(&w.ctx(), ME, a.id, TaskPatch { branch: Some("shared".into()), ..Default::default() }).unwrap();
-        let name = claim(&w.ctx(), a.id, by_name("dev@shared-be")).unwrap().name;
+        let name = claim(&w.ctx(), a.id, by_name("dev-shared-be")).unwrap().name;
         tasks::set_archived(&w.ctx(), ME, a.id, false).unwrap_err();
         stop(&w.ctx(), ME, &name, "").unwrap();
         tasks::set_archived(&w.ctx(), ME, a.id, true).unwrap();
         tasks::edit(&w.ctx(), ME, b.id, TaskPatch { branch: Some("shared".into()), ..Default::default() }).unwrap();
-        let e = claim(&w.ctx(), b.id, by_name("dev@shared-be")).unwrap_err();
+        let e = claim(&w.ctx(), b.id, by_name("dev-shared-be")).unwrap_err();
         assert_eq!(e.exit_code(), 5);
         assert!(e.to_string().contains("belongs to T-1"));
         // Auto-naming skips the foreign name.
-        assert_eq!(claim(&w.ctx(), b.id, by_role("dev", None)).unwrap().name, "dev@shared-be-2");
+        assert_eq!(claim(&w.ctx(), b.id, by_role("dev", None)).unwrap().name, "dev-shared-be-2");
     }
 
     #[test]

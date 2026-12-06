@@ -1228,10 +1228,10 @@ pub(crate) mod tests {
     #[test]
     fn sessions_round_trip_and_names_are_unique() {
         let (s, _, tid) = seeded();
-        let id = s.insert_session(&session(tid, "dev@feat/x-be")).unwrap();
-        let dup = s.insert_session(&session(tid, "dev@feat/x-be")).unwrap_err();
+        let id = s.insert_session(&session(tid, "dev-feat-x-be")).unwrap();
+        let dup = s.insert_session(&session(tid, "dev-feat-x-be")).unwrap_err();
         assert_eq!(dup.exit_code(), 5);
-        let mut got = s.session("dev@feat/x-be").unwrap();
+        let mut got = s.session("dev-feat-x-be").unwrap();
         assert_eq!(got.id, id);
         assert_eq!(got.conversation.as_deref(), Some("c-1"));
         got.state = SessionState::Submitted;
@@ -1240,7 +1240,7 @@ pub(crate) mod tests {
         got.ended_at = Some(t0());
         got.note = Some("done".into());
         s.update_session(&got).unwrap();
-        assert_eq!(s.session("dev@feat/x-be").unwrap(), got);
+        assert_eq!(s.session("dev-feat-x-be").unwrap(), got);
         assert!(s.find_session("nobody").unwrap().is_none());
         assert_eq!(s.session("nobody").unwrap_err().exit_code(), 3);
         assert_eq!(s.sessions_for(tid).unwrap().len(), 1);

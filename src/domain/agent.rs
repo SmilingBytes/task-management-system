@@ -3,8 +3,8 @@
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
 
-use super::naming::check_role;
-use super::task::TaskId;
+use super::naming::{check_role, short_name};
+use super::task::{Stack, TaskId};
 use crate::error::{Error, Result};
 
 /// Responses this soon after submitting are the agent's closing reply, not new work.
@@ -71,7 +71,7 @@ str_enum! {
 pub struct Session {
     pub id: i64,
     pub task_id: TaskId,
-    /// `<role>@<branch>-<stack>[-n]`; unique across the database.
+    /// `<role>-<kebab branch>-<stack>[-n]`; unique across the database.
     pub name: String,
     pub role: String,
     pub stack: AgentStack,
@@ -93,6 +93,16 @@ pub struct Session {
 }
 
 impl Session {
+    /// Compact form for cards: `dev·be`, `dev·be·2`, or `dev`, `dev·2` for an
+    /// agent of a standalone project, whose name has no stack.
+    pub fn short(&self) -> String {
+        match short_name(&self.name) {
+            short if short != self.name => short,
+            _ if self.seq > 1 => format!("{}·{}", self.role, self.seq),
+            _ => self.role.clone(),
+        }
+    }
+
     /// Whether tms started it in tmux (a hand-claimed agent has no terminal there).
     pub fn launched(&self) -> bool {
         self.runner.is_some()
@@ -178,6 +188,12 @@ pub struct AgentSpec {
 impl AgentSpec {
     /// Parses `role:stack[:model][@runner][#prompt]`, e.g. `dev:be:sonnet@claude#tests-first`.
     pub fn parse(s: &str) -> Result<Self> {
+        Self::parse_for(s, Stack::FullStack)
+    }
+
+    /// Like [`AgentSpec::parse`] for a task of the given stack: the stack may be
+    /// left out (`dev`, `dev::sonnet`) when the task has only one side.
+    pub fn parse_for(s: &str, task: Stack) -> Result<Self> {
         let part = |p: &str| Some(p.trim()).filter(|p| !p.is_empty()).map(str::to_string);
         let (s, prompt) = match s.rsplit_once('#') {
             Some((head, p)) => (head, part(p)),
@@ -189,22 +205,18 @@ impl AgentSpec {
         };
         let mut parts = s.splitn(3, ':');
         let role = parts.next().unwrap_or_default().trim();
-        let stack = parts.next().ok_or_else(|| {
-            Error::Invalid(format!(
-                "agent '{s}' must look like role:stack[:model][@runner][#prompt], e.g. dev:be:sonnet@claude#tests-first"
-            ))
-        })?;
+        let stack = match (parts.next().map(str::trim).filter(|p| !p.is_empty()), task.agent_stacks()) {
+            (Some(st), _) => st.parse()?,
+            (None, [only]) => *only,
+            (None, _) => {
+                return Err(Error::Invalid(format!(
+                    "agent '{s}' must look like role:stack[:model][@runner][#prompt], e.g. dev:be:sonnet@claude#tests-first"
+                )))
+            }
+        };
         check_role(role)?;
         let model = parts.next().map(str::trim).filter(|m| !m.is_empty()).map(str::to_string);
-        Ok(AgentSpec {
-            role: role.to_string(),
-            stack: stack.parse()?,
-            model,
-            runner,
-            prompt,
-            extra: None,
-            files: Vec::new(),
-        })
+        Ok(AgentSpec { role: role.to_string(), stack, model, runner, prompt, extra: None, files: Vec::new() })
     }
 }
 
@@ -212,11 +224,21 @@ impl AgentSpec {
 pub(crate) mod tests {
     use super::*;
 
+    #[test]
+    fn short_names_for_cards() {
+        let mut s = session(SessionState::Active, 0);
+        assert_eq!(s.short(), "dev·be");
+        (s.name, s.seq) = ("dev-feat-t-1-x-2".into(), 2);
+        assert_eq!(s.short(), "dev·2", "standalone: no stack");
+        (s.name, s.seq) = ("dev-feat-t-1-x".into(), 1);
+        assert_eq!(s.short(), "dev");
+    }
+
     pub(crate) fn session(state: SessionState, progress: u8) -> Session {
         Session {
             id: 1,
             task_id: 1,
-            name: "dev@feat/t-1-x-be".into(),
+            name: "dev-feat-t-1-x-be".into(),
             role: "dev".into(),
             stack: AgentStack::Be,
             seq: 1,
@@ -337,6 +359,9 @@ pub(crate) mod tests {
         assert_eq!(AgentSpec::parse("dev:be@omp").unwrap().runner.as_deref(), Some("omp"));
         assert_eq!(AgentSpec::parse("dev:be:sonnet").unwrap().runner, None);
         assert!(AgentSpec::parse("dev").is_err());
+        assert_eq!(AgentSpec::parse_for("dev", Stack::Backend).unwrap().stack, AgentStack::Be);
+        assert_eq!(AgentSpec::parse_for("qa::opus", Stack::Frontend).unwrap().model.as_deref(), Some("opus"));
+        assert!(AgentSpec::parse_for("dev", Stack::FullStack).is_err());
         assert!(AgentSpec::parse("Dev:be").is_err());
         assert!(AgentSpec::parse("dev:xx").is_err());
     }

@@ -148,7 +148,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-const BE: &str = "dev@feat/t-1-coupon-codes-be";
+const BE: &str = "dev-feat-t-1-coupon-codes-be";
 
 #[test]
 fn help_version_and_completions() {
@@ -676,12 +676,12 @@ start = "tms-test-no-such-runner {prompt}"
     env.fails(&["run", "T-1", "--host", "tmux"], 2);
     let err = env.fails(&["run", "T-1", "--runner", "phantom"], 6);
     assert!(err.contains("tms-test-no-such-runner"), "{err}");
-    env.fails(&["run", "T-1", "-a", "dev"], 2);
+    env.fails(&["run", "T-1", "-a", "dev:xx"], 2);
     assert!(env.fails(&["run", "T-1", "--file", "/x/setup.exe"], 2).contains("cannot be attached"));
     // Nothing was started and nothing was saved on the task.
     assert_eq!(env.json(&["agents"]).as_array().unwrap().len(), 0);
     assert_eq!(env.json(&["task", "show", "T-1"])["task"]["runner"], Value::Null);
-    env.fails(&["attach", "nobody@x-be"], 3);
+    env.fails(&["attach", "nobody-x-be"], 3);
     env.fails(&["resume", "T-1"], 4);
 }
 
@@ -783,7 +783,7 @@ if [ -f "{hold}" ]; then sleep 600; fi
     .unwrap();
     env.ok(&["task", "add", "Checkout page", "-p", "shop", "--stack", "full-stack", "--ready"]);
 
-    let (b, f) = ("dev@feat/t-2-checkout-page-be", "ui@feat/t-2-checkout-page-fe");
+    let (b, f) = ("dev-feat-t-2-checkout-page-be", "ui-feat-t-2-checkout-page-fe");
     let started = env.json(&["run", "T-2", "-a", "dev:be:claude-opus-5-5", "-a", "ui:fe:claude-sonnet-5-5"]);
     assert_eq!(started.as_array().unwrap().len(), 2);
     assert_eq!(started[0]["session"]["name"], b);
@@ -901,7 +901,7 @@ fn less_common_outputs() {
     assert!(env.ok(&["task", "show", "T-1"]).contains("Ready · archived"));
     env.ok(&["task", "restore", "T-1"]);
 
-    const AGENT: &str = "dev@feat/t-1-plan-the-launch-be";
+    const AGENT: &str = "dev-feat-t-1-plan-the-launch-be";
     env.ok(&["agent", "claim", "T-1", "--role", "dev", "--stack", "be"]);
     env.as_agent(AGENT, &["agent", "evidence", "--kind", "note", "--title", "context", "--body", "see the plan"]);
     env.as_agent(AGENT, &["agent", "evidence", "--title", "lint", "--failed"]);

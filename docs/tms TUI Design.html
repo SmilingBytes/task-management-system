@@ -140,8 +140,8 @@ pre{margin:0;background:var(--bg);border:1px solid var(--line);border-radius:8px
   <div class="tscroll"><table>
     <tr><th>Task T-42 · full-stack</th><th>Backend repo</th><th>Frontend repo</th></tr>
     <tr><td>Branch</td><td class="m cy">feat/t-42-coupon-codes</td><td class="m cy">feat/t-42-coupon-codes</td></tr>
-    <tr><td>Agent session</td><td class="m">dev@feat/t-42-coupon-codes-be</td><td class="m">dev@feat/t-42-coupon-codes-fe</td></tr>
-    <tr><td>Extra agent, other role</td><td class="m">tester@feat/t-42-coupon-codes-be</td><td class="m mu">none</td></tr>
+    <tr><td>Agent session</td><td class="m">dev-feat-t-42-coupon-codes-be</td><td class="m">dev-feat-t-42-coupon-codes-fe</td></tr>
+    <tr><td>Extra agent, other role</td><td class="m">tester-feat-t-42-coupon-codes-be</td><td class="m mu">none</td></tr>
   </table></div>
   <ul>
     <li><b>Stack suffix</b> is always <code>be</code> or <code>fe</code>, including on single-stack tasks, so a name always says which repository the agent is in.</li>
@@ -214,9 +214,9 @@ pre{margin:0;background:var(--bg);border:1px solid var(--line);border-radius:8px
       <div class="ln"><span class="k">runner</span><span class="el">claude <span class="mu">▾</span></span></div>
       <div class="gap"></div>
       <div class="ln mu"><span style="width:22px">#</span><span style="width:88px">ROLE</span><span style="width:62px">STACK</span><span style="width:90px">MODEL</span><span>SESSION NAME</span></div>
-      <div class="ln cur"><span style="width:22px" class="mu">1</span><span style="width:88px">dev <span class="mu">▾</span></span><span style="width:62px">be</span><span style="width:90px">sonnet <span class="mu">▾</span></span><span class="el">dev@feat/t-42-coupon-codes-be</span></div>
-      <div class="ln"><span style="width:22px" class="mu">2</span><span style="width:88px">dev <span class="mu">▾</span></span><span style="width:62px">fe</span><span style="width:90px">sonnet <span class="mu">▾</span></span><span class="el">dev@feat/t-42-coupon-codes-fe</span></div>
-      <div class="ln"><span style="width:22px" class="mu">3</span><span style="width:88px">tester <span class="mu">▾</span></span><span style="width:62px">be</span><span style="width:90px">haiku <span class="mu">▾</span></span><span class="el">tester@feat/t-42-coupon-codes-be</span></div>
+      <div class="ln cur"><span style="width:22px" class="mu">1</span><span style="width:88px">dev <span class="mu">▾</span></span><span style="width:62px">be</span><span style="width:90px">sonnet <span class="mu">▾</span></span><span class="el">dev-feat-t-42-coupon-codes-be</span></div>
+      <div class="ln"><span style="width:22px" class="mu">2</span><span style="width:88px">dev <span class="mu">▾</span></span><span style="width:62px">fe</span><span style="width:90px">sonnet <span class="mu">▾</span></span><span class="el">dev-feat-t-42-coupon-codes-fe</span></div>
+      <div class="ln"><span style="width:22px" class="mu">3</span><span style="width:88px">tester <span class="mu">▾</span></span><span style="width:62px">be</span><span style="width:90px">haiku <span class="mu">▾</span></span><span class="el">tester-feat-t-42-coupon-codes-be</span></div>
       <div class="ln mu"><span style="width:22px">+</span><span>add agent</span></div>
       <div class="gap"></div>
       <div class="ln"><span class="btn">Start 3 agents</span><span class="sp"></span><span class="hint"><span class="kc">h l</span>change</span><span class="hint"><span class="kc">a</span>add</span><span class="hint"><span class="kc">d</span>remove</span><span class="hint"><span class="kc">enter</span>start</span><span class="hint"><span class="kc">esc</span>cancel</span></div>
@@ -263,7 +263,7 @@ Nothing was started.</pre>
       <div class="ln"><span class="k">open</span><span class="el">1 of 4 criteria unmet</span></div>
       <div class="gap"></div>
       <div class="ln mu"><span style="width:22px"></span><span style="width:300px">SESSION</span><span style="width:110px">STATE</span><span>ACTION</span></div>
-      <div class="ln cur"><span style="width:22px" class="gr">✓</span><span style="width:300px">dev@fix/t-43-order-export-be</span><span style="width:110px" class="ye">◌ exited</span><span class="el">relaunch, restore conversation</span></div>
+      <div class="ln cur"><span style="width:22px" class="gr">✓</span><span style="width:300px">dev-fix-t-43-order-export-be</span><span style="width:110px" class="ye">◌ exited</span><span class="el">relaunch, restore conversation</span></div>
       <div class="gap"></div>
       <div class="ln"><span class="btn">Resume 1 agent</span><span class="sp"></span><span class="hint"><span class="kc">space</span>include</span><span class="hint"><span class="kc">m</span>change model</span><span class="hint"><span class="kc">enter</span>resume</span><span class="hint"><span class="kc">esc</span>cancel</span></div>
     </fieldset>
@@ -311,11 +311,11 @@ Nothing was started.</pre>
           <div class="ln"><span class="k">created</span><span class="mu">today 14:02 · you</span></div>
         </fieldset>
         <fieldset class="box"><legend>Agents · 2 running</legend>
-          <div class="ln"><span class="el"><span class="gr">●</span> dev@feat/t-42-coupon-codes-be</span></div>
+          <div class="ln"><span class="el"><span class="gr">●</span> dev-feat-t-42-coupon-codes-be</span></div>
           <div class="ln"><span class="el">&nbsp; <span class="ye">━━━━━━━━━</span><span class="gu">━━━━</span> <span class="mu">70% · sonnet · 12s ago</span></span></div>
           <div class="ln"><span class="el mu i">&nbsp; writing redemption idempotency test</span></div>
           <div class="gap"></div>
-          <div class="ln"><span class="el"><span class="gr">●</span> dev@feat/t-42-coupon-codes-fe</span></div>
+          <div class="ln"><span class="el"><span class="gr">●</span> dev-feat-t-42-coupon-codes-fe</span></div>
           <div class="ln"><span class="el">&nbsp; <span class="ye">━━━━━━</span><span class="gu">━━━━━━━</span> <span class="mu">45% · sonnet · 40s ago</span></span></div>
           <div class="ln"><span class="el mu i">&nbsp; wiring coupon field into CartSummary</span></div>
         </fieldset>
@@ -379,7 +379,7 @@ Nothing was started.</pre>
         <div class="card"><div>Order export drops rows</div><div class="mu">T-43 · submitted 9m ago</div><div class="ye">! 3 of 4 criteria</div></div>
       </div>
       <div style="min-width:0;display:flex;flex-direction:column;gap:8px">
-        <fieldset class="box"><legend>Summary from dev@feat/t-41-low-stock-alerts-be</legend>
+        <fieldset class="box"><legend>Summary from dev-feat-t-41-low-stock-alerts-be</legend>
           <div class="ln"><span class="el">Nightly job emails the buyer when on-hand quantity falls below the per-SKU threshold.</span></div>
         </fieldset>
         <fieldset class="box"><legend>Criteria · 5 of 5 met</legend>
@@ -412,10 +412,10 @@ Nothing was started.</pre>
     <div class="bar" style="gap:4px"><span class="tab">Board</span><span class="tab">List</span><span class="tab">Review <span class="pu">2</span></span><span class="tab on">Agents</span><span class="tab">Projects</span><span class="sp"></span><span class="mu"><span class="gr">●</span> 3 running &nbsp; <span class="ye">◌</span> 1 paused</span></div>
     <fieldset class="box on"><legend>Sessions</legend>
       <div class="ln mu"><span style="width:330px">SESSION</span><span style="width:70px">TASK</span><span style="width:80px">MODEL</span><span style="width:100px">STATE</span><span style="width:170px">PROGRESS</span><span>HEARTBEAT</span></div>
-      <div class="ln cur"><span style="width:330px">dev@feat/t-42-coupon-codes-be</span><span style="width:70px">T-42</span><span style="width:80px" class="mu">sonnet</span><span style="width:100px"><span class="gr">●</span> running</span><span style="width:170px"><span class="ye">━━━━━━━</span><span class="gu">━━━</span> <span class="mu">70%</span></span><span class="mu">12s ago</span></div>
-      <div class="ln"><span style="width:330px">dev@feat/t-42-coupon-codes-fe</span><span style="width:70px">T-42</span><span style="width:80px" class="mu">sonnet</span><span style="width:100px"><span class="gr">●</span> running</span><span style="width:170px"><span class="ye">━━━━</span><span class="gu">━━━━━━</span> <span class="mu">45%</span></span><span class="mu">40s ago</span></div>
-      <div class="ln"><span style="width:330px">dev@feat/t-44-webhook-retries-be</span><span style="width:70px">T-44</span><span style="width:80px" class="mu">opus</span><span style="width:100px"><span class="gr">●</span> running</span><span style="width:170px"><span class="ye">━━</span><span class="gu">━━━━━━━━</span> <span class="mu">25%</span></span><span class="mu">2m ago</span></div>
-      <div class="ln"><span style="width:330px">dev@hotfix/t-45-3ds-timeout-be</span><span style="width:70px">T-45</span><span style="width:80px" class="mu">sonnet</span><span style="width:100px" class="ye">◌ paused</span><span style="width:170px"><span class="ye">━━━━</span><span class="gu">━━━━━━</span> <span class="mu">40%</span></span><span class="ye">exited 22m ago</span></div>
+      <div class="ln cur"><span style="width:330px">dev-feat-t-42-coupon-codes-be</span><span style="width:70px">T-42</span><span style="width:80px" class="mu">sonnet</span><span style="width:100px"><span class="gr">●</span> running</span><span style="width:170px"><span class="ye">━━━━━━━</span><span class="gu">━━━</span> <span class="mu">70%</span></span><span class="mu">12s ago</span></div>
+      <div class="ln"><span style="width:330px">dev-feat-t-42-coupon-codes-fe</span><span style="width:70px">T-42</span><span style="width:80px" class="mu">sonnet</span><span style="width:100px"><span class="gr">●</span> running</span><span style="width:170px"><span class="ye">━━━━</span><span class="gu">━━━━━━</span> <span class="mu">45%</span></span><span class="mu">40s ago</span></div>
+      <div class="ln"><span style="width:330px">dev-feat-t-44-webhook-retries-be</span><span style="width:70px">T-44</span><span style="width:80px" class="mu">opus</span><span style="width:100px"><span class="gr">●</span> running</span><span style="width:170px"><span class="ye">━━</span><span class="gu">━━━━━━━━</span> <span class="mu">25%</span></span><span class="mu">2m ago</span></div>
+      <div class="ln"><span style="width:330px">dev-hotfix-t-45-3ds-timeout-be</span><span style="width:70px">T-45</span><span style="width:80px" class="mu">sonnet</span><span style="width:100px" class="ye">◌ paused</span><span style="width:170px"><span class="ye">━━━━</span><span class="gu">━━━━━━</span> <span class="mu">40%</span></span><span class="ye">exited 22m ago</span></div>
     </fieldset>
     <div class="bar"><span class="hint"><span class="kc">A</span>attach</span><span class="hint"><span class="kc">R</span>resume</span><span class="hint"><span class="kc">X</span>stop</span><span class="hint"><span class="kc">enter</span>open task</span><span class="hint"><span class="kc">F</span>follow log</span><span class="sp"></span><span class="mu">4 sessions · 3 tasks</span></div>
   </div></div>
@@ -554,8 +554,8 @@ tms task add "Fix cart total rounding" -p shopfront -t fix -s backend
 tms task move T-48 ready
 tms run T-42 --agent dev:be:sonnet --agent dev:fe:sonnet
 tms resume T-43
-tms attach dev@feat/t-42-coupon-codes-be
-tms stop   dev@feat/t-42-coupon-codes-be
+tms attach dev-feat-t-42-coupon-codes-be
+tms stop   dev-feat-t-42-coupon-codes-be
 tms approve T-41 --merge
 tms reject  T-43 -m "null SKU rows still dropped"
 tms audit   T-42</pre>
@@ -586,7 +586,7 @@ tms agent submit T-42 -m "ready for review"</pre>
     <tr><td class="m">3</td><td>Where do agent sessions run?</td><td><b style="color:var(--green)">Settled.</b> Always tmux, installed with the system package manager when missing; a clear message if that fails.</td></tr>
     <tr><td class="m">4</td><td>Should approving ever run git?</td><td>Optionally. "Approve and merge" does a local <code>git merge --no-ff</code> into the base branch in each repo, never a push. Approve-only is the default.</td></tr>
     <tr><td class="m">5</td><td>Nerd Font detection, which no terminal can report.</td><td>Default to Nerd icons on a UTF-8 terminal with a one-time first-run prompt to switch to Unicode. Alternative: Unicode by default, Nerd opt-in.</td></tr>
-    <tr><td class="m">6</td><td>Two agents with the same role and stack on one task would get the same name, and would also share one checkout of the branch.</td><td>The second gets a number: <code>dev@feat/t-42-coupon-codes-be-2</code>. The start dialog warns that two writing agents in one repository can collide, and suggests a different role instead.</td></tr>
+    <tr><td class="m">6</td><td>Two agents with the same role and stack on one task would get the same name, and would also share one checkout of the branch.</td><td>The second gets a number: <code>dev-feat-t-42-coupon-codes-be-2</code>. The start dialog warns that two writing agents in one repository can collide, and suggests a different role instead.</td></tr>
     <tr><td class="m">7</td><td>Is the new visual direction right?</td><td><b style="color:var(--green)">Settled.</b> Approved.</td></tr>
   </table></div>
   <p class="gate">The design is approved. Decisions 1, 2, 4, 5 and 6 were not answered, so the Phase 2 plan assumes the recommendations above; say so if any should change.</p>
