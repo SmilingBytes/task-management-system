@@ -11,7 +11,7 @@ agent of a task can use a different runner.
 - **CLI**: `banai run T-1 -a dev:be@claude -a dev:fe:openai/gpt-5.2@pi`
   (`role:stack[:model][@runner][#prompt]`). `--runner` applies to agents that
   name none.
-- **Config view** (`6`, runners section): one row per runner. `n` adds one,
+- **Config view** (`5`, runners section): one row per runner. `n` adds one,
   `enter` edits it, `d d` removes it. A built-in runner cannot be removed;
   removing it resets it to its defaults.
 

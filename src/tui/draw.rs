@@ -464,16 +464,17 @@ impl Painter<'_, '_> {
         // Row two: view tabs, then the active filters on the right.
         let mut spans = vec![Span::raw(" ")];
         let mut x = tabs.x + 1;
-        for view in View::ALL {
+        for view in View::ALL.iter().filter(|v| **v != View::List) {
             let count = match view {
                 View::Review => ui.review_tasks().len(),
                 _ => 0,
             };
-            let active = *view == ui.view;
+            // Board and list share one tab.
+            let active = *view == ui.view || (*view == View::Board && ui.view == View::List);
             let pill = self.tab_style(active);
             let start = spans.len();
             spans.push(Span::raw(" "));
-            spans.push(Span::styled(view.label(), pill));
+            spans.push(Span::styled(if *view == View::Board { "Tasks" } else { view.label() }, pill));
             if count > 0 {
                 spans.push(Span::styled(format!(" {count}"), pill.fg(t.magenta).add_modifier(Modifier::BOLD)));
             }
@@ -482,6 +483,17 @@ impl Painter<'_, '_> {
             ui.hit(Rect { x, y: tabs.y, width, height: 1 }, Hit::View(*view));
             x += width + 1;
             spans.push(Span::raw(" "));
+        }
+        if matches!(ui.view, View::Board | View::List) {
+            // The view style switcher: a click picks board or list, as `v` does.
+            spans.push(Span::styled("│", Style::new().fg(t.faint)));
+            x += 1;
+            for (style, name) in [(View::Board, " board "), (View::List, " list ")] {
+                let width = name.width() as u16;
+                spans.push(Span::styled(name, self.tab_style(style == ui.view)));
+                ui.hit(Rect { x, y: tabs.y, width, height: 1 }, Hit::View(style));
+                x += width;
+            }
         }
         f.render_widget(Line::from(spans), tabs);
 
