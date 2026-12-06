@@ -1116,7 +1116,7 @@ impl<'a> Ui<'a> {
                 }
             }
             Hit::Row(r) if self.detail.is_some() => {
-                // A row of the task's Agent tab: a click selects, a second one opens the agent.
+                // A card of the task's Agent tab: a click selects, a second one opens the agent.
                 let again = self.detail.as_ref().is_some_and(|d| d.scroll == r);
                 if let Some(d) = &mut self.detail {
                     d.scroll = r;

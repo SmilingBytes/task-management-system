@@ -787,10 +787,15 @@ fn detail_view_tabs_criteria_and_notes() {
     let s = screen(&ui);
     assert!(s.contains("Overview   Agent 1   Activity"), "{s}");
     // The same table as the agents view, without the task column.
-    assert!(s.contains("Sessions · 1 · 485.4k tokens · $0.15") && s.contains("SESSION") && !s.contains("TASK"), "{s}");
-    let row = s.lines().find(|l| l.contains("submitted")).unwrap_or_else(|| panic!("{s}"));
-    assert!(row.contains("dev·be") && row.contains("100%") && row.contains("485.4k"), "{row}");
-    assert!(screen_sized(&ui, 200, 40).contains("CONTEXT"), "a wide screen has room for every column");
+    // One card per agent: state and name, progress and figures, last note.
+    let at = s
+        .lines()
+        .position(|l| l.contains("✓ submitted  dev-feat-t-4-order-history-be"))
+        .unwrap_or_else(|| panic!("{s}"));
+    let card: Vec<&str> = s.lines().skip(at - 1).take(5).collect();
+    assert!(card[0].contains("╭") && card[4].contains("╰"), "{card:#?}");
+    assert!(card[2].contains("100% · just now · sonnet · ctx 48% · 485.4k tok · $0.15"), "{card:#?}");
+    assert!(card[3].contains("All done"), "{card:#?}");
     assert!(s.contains("Agents · 1") && s.contains("cache read"), "the sidebar stays:\n{s}");
     press(&mut ui, "l");
     let s = screen(&ui);
@@ -1320,14 +1325,14 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     press(&mut ui, "j enter");
     assert_eq!(live(&ui), std::slice::from_ref(&dev));
 
-    // The Agent tab is the agents view for this task: a click selects a row, a second one opens the agent.
+    // The Agent tab is the agents view for this task: a click selects a card, a second one opens the agent.
     press(&mut ui, "ctrl-q l");
     let s = screen(&ui);
-    assert!(s.contains("Sessions · 2 · 1.50M tokens") && s.contains("HEARTBEAT"), "{s}");
+    assert!(s.contains(&format!("starting  {dev}")) && s.contains(&format!("working  {qa}")), "{s}");
     let rows = ui.data.detail.as_ref().unwrap().agents.clone();
     let at = rows.iter().position(|a| a.name == dev).unwrap();
     press(&mut ui, if at == 0 { "j" } else { "g g" });
-    let row = format!("{}  ", crate::domain::naming::short_name(&dev));
+    let row = dev.clone();
     assert_eq!(click(&mut ui, &row), None, "the first click selects:\n{s}");
     assert_eq!(ui.detail.as_ref().map(|d| (d.tab, d.scroll)), Some((Tab::Agent, at)));
     click(&mut ui, &row);

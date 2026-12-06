@@ -1280,6 +1280,7 @@ impl Painter<'_, '_> {
 
     fn agents(&self, f: &mut Frame, area: Rect) {
         let ui = self.ui;
+        let t = &ui.theme;
         let sessions = ui.agent_rows();
         if sessions.is_empty() && ui.agent_filtered() {
             return self.empty(f, area, "No agent matches the search or filter.\nPress esc to clear them.");
@@ -1292,94 +1293,8 @@ impl Painter<'_, '_> {
                 &format!("No agents have worked here yet.\nSelect a task on the board and press {key} to start some."),
             );
         }
-        let mut title = String::new();
-        if ui.agent_group != super::state::AgentGroup::None {
-            title.push_str(&format!(" · by {}", ui.agent_group.label()));
-        }
-        title.push_str(&format!(" · {}", ui.agent_sort_label()));
-        if let Some(s) = ui.agent_status {
-            title.push_str(&format!(" · {}", s.as_str()));
-        }
-        if let Some(id) = ui.agent_task {
-            title.push_str(&format!(" · {}", format_id(id)));
-        }
-        if !ui.agent_search.is_empty() {
-            title.push_str(&format!(" · “{}”", ui.agent_search));
-        }
-        if !ui.agent_marks.is_empty() {
-            title.push_str(&format!(" · {} marked", ui.agent_marks.len()));
-        }
-        self.agent_table(f, area, &sessions, &title, ui.agent_row, false);
-    }
-
-    /// The sessions table of the agents view. `one_task` is the Agent tab of
-    /// a task: no task column, groups or marks.
-    fn agent_table(
-        &self,
-        f: &mut Frame,
-        area: Rect,
-        sessions: &[&Session],
-        more: &str,
-        selected: usize,
-        one_task: bool,
-    ) {
-        let ui = self.ui;
-        let t = &ui.theme;
-        let grouped = !one_task && ui.agent_group != super::state::AgentGroup::None;
-        let marking = !one_task && !ui.agent_marks.is_empty();
-        use Constraint::{Length, Min};
-        // The task's own tab names agents the way cards do: the task is already known.
-        let shown = |s: &Session| if one_task { short_name(&s.name) } else { s.name.clone() };
-        let name = sessions.iter().map(|s| shown(s).width()).max().unwrap_or(10).clamp(10, 40) as u16
-            + if marking { 2 } else { 0 };
-        let group_width = sessions.iter().map(|s| ui.agent_group_key(s).width()).max().unwrap_or(0).max(5) as u16;
-        let mut widths = vec![
-            Length(name),
-            Length(5),
-            Length(7),
-            Length(11),
-            Length(13),
-            Length(11),
-            Length(7),
-            Length(7),
-            Length(7),
-            Min(0),
-        ];
-        let mut header = vec![
-            "SESSION",
-            "TASK",
-            "MODEL",
-            "STATE",
-            "PROGRESS",
-            "HEARTBEAT",
-            "CONTEXT",
-            "TOKENS",
-            "COST",
-            "LAST NOTE",
-        ];
-        // Columns left out, by position. A task's tab is narrower than the page: it has no
-        // task column, and gives up what the sidebar also shows before it squeezes the rest.
-        let mut hidden = Vec::new();
-        if one_task {
-            hidden.push(1);
-            for column in [2, 6, 8, 7] {
-                let need: u16 = (widths.iter().enumerate())
-                    .map(|(i, w)| match w {
-                        Length(n) if !hidden.contains(&i) => n + 2,
-                        _ => 0,
-                    })
-                    .sum();
-                if need <= area.width.saturating_sub(2) {
-                    break;
-                }
-                hidden.push(column);
-            }
-            hidden.sort_unstable_by(|a, b| b.cmp(a));
-        }
-        for i in &hidden {
-            widths.remove(*i);
-            header.remove(*i);
-        }
+        let grouped = ui.agent_group != super::state::AgentGroup::None;
+        let marking = !ui.agent_marks.is_empty();
         let mut last_group = None;
         let rows = sessions
             .iter()
@@ -1405,7 +1320,7 @@ impl Painter<'_, '_> {
                 };
                 let mut cells = vec![Cell::from(Line::from(vec![
                     Span::styled(mark, Style::new().fg(t.accent)),
-                    Span::styled(shown(s), Style::new().fg(t.text)),
+                    Span::styled(s.name.clone(), Style::new().fg(t.text)),
                 ]))];
                 if grouped {
                     cells.insert(
@@ -1443,12 +1358,37 @@ impl Painter<'_, '_> {
                     )),
                     Cell::from(Span::styled(s.note.clone().unwrap_or_default(), Style::new().fg(t.muted))),
                 ]);
-                for i in &hidden {
-                    cells.remove(*i);
-                }
                 Row::new(cells)
             })
             .collect();
+        use Constraint::{Length, Min};
+        let name = sessions.iter().map(|s| s.name.width()).max().unwrap_or(10).clamp(10, 40) as u16
+            + if marking { 2 } else { 0 };
+        let group_width = sessions.iter().map(|s| ui.agent_group_key(s).width()).max().unwrap_or(0).max(5) as u16;
+        let mut widths = vec![
+            Length(name),
+            Length(5),
+            Length(7),
+            Length(11),
+            Length(13),
+            Length(11),
+            Length(7),
+            Length(7),
+            Length(7),
+            Min(0),
+        ];
+        let mut header = vec![
+            "SESSION",
+            "TASK",
+            "MODEL",
+            "STATE",
+            "PROGRESS",
+            "HEARTBEAT",
+            "CONTEXT",
+            "TOKENS",
+            "COST",
+            "LAST NOTE",
+        ];
         let group_title = ui.agent_group.label().to_uppercase();
         if grouped {
             widths.insert(0, Length(group_width.max(group_title.width() as u16)));
@@ -1462,8 +1402,67 @@ impl Painter<'_, '_> {
         if tokens > 0 {
             title.push_str(&format!(" · {} tokens · {}", format_tokens(tokens), format_cost(cost)));
         }
-        title.push_str(more);
-        self.table(f, area, &title, &header, &widths, rows, selected);
+        if grouped {
+            title.push_str(&format!(" · by {}", ui.agent_group.label()));
+        }
+        title.push_str(&format!(" · {}", ui.agent_sort_label()));
+        if let Some(s) = ui.agent_status {
+            title.push_str(&format!(" · {}", s.as_str()));
+        }
+        if let Some(id) = ui.agent_task {
+            title.push_str(&format!(" · {}", format_id(id)));
+        }
+        if !ui.agent_search.is_empty() {
+            title.push_str(&format!(" · “{}”", ui.agent_search));
+        }
+        if marking {
+            title.push_str(&format!(" · {} marked", ui.agent_marks.len()));
+        }
+        self.table(f, area, &title, &header, &widths, rows, ui.agent_row);
+    }
+
+    /// The agents of the open task, one card to a line; the selected one stays in sight.
+    fn agent_cards(&self, f: &mut Frame, area: Rect, data: &TaskDetail, selected: usize) {
+        const HEIGHT: u16 = 5;
+        let ui = self.ui;
+        let t = &ui.theme;
+        let usage = ui.data.usage.get(&data.task.id);
+        let width = area.width.saturating_sub(4) as usize;
+        let room = usize::from(area.height / HEIGHT).max(1);
+        let first = (selected + 1).saturating_sub(room);
+        for (row, (i, s)) in data.agents.iter().enumerate().skip(first).take(room).enumerate() {
+            let status = self.status(s);
+            let color = self.status_color(status);
+            let mut facts = vec![ago(self.now, s.last_seen())];
+            facts.extend(s.model.as_deref().map(short_model));
+            facts.extend(session_context(usage, &s.name).map(|c| format!("ctx {c}%")));
+            let (tokens, cost) = session_usage(usage, &s.name);
+            if tokens > 0 {
+                facts.push(format!("{} tok", format_tokens(tokens)));
+                facts.push(format_cost(cost));
+            }
+            let mut second = self.bar(s.progress, 12, self.stage_color(data.task.stage));
+            second.push(Span::styled(
+                fit(&format!(" · {}", facts.join(" · ")), width.saturating_sub(17)),
+                Style::new().fg(t.muted),
+            ));
+            let state = format!("{} {}", self.icon(status.as_str()), status.as_str());
+            let note = s.note.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| "no note yet".to_string());
+            let lines = vec![
+                Line::from(vec![
+                    Span::styled(format!("{state}  "), Style::new().fg(color)),
+                    Span::styled(fit(&s.name, width.saturating_sub(state.width() + 2)), Style::new().fg(t.text)),
+                ]),
+                Line::from(second),
+                Line::from(Span::styled(
+                    fit(&note.replace('\n', " "), width),
+                    Style::new().fg(t.muted).add_modifier(Modifier::ITALIC),
+                )),
+            ];
+            let rect = Rect { y: area.y + row as u16 * HEIGHT, height: HEIGHT.min(area.height), ..area };
+            ui.hit(rect, Hit::Row(i));
+            self.card(f, rect, lines, i == selected);
+        }
     }
 
     fn projects(&self, f: &mut Frame, area: Rect) {
@@ -1973,11 +1972,10 @@ impl Painter<'_, '_> {
                 let key = ui.keymap.hint(Action::StartAgents);
                 self.empty(f, content, &format!("No agents on this task yet.\nPress {key} to start some."));
             } else {
-                // The scroll position is the selected row here.
+                // The scroll position is the selected card here.
                 let last = data.agents.len() - 1;
                 ui.max_scroll.set(last);
-                let sessions: Vec<&Session> = data.agents.iter().collect();
-                self.agent_table(f, content, &sessions, "", d.scroll.min(last), true);
+                self.agent_cards(f, content, data, d.scroll.min(last));
             }
             None
         } else if d.tab == Tab::Overview {
