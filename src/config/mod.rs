@@ -75,7 +75,7 @@ pub struct RunnerConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
     /// Opens a past {conversation} as it is, with no new prompt; what
-    /// `tms reopen` runs.
+    /// `banai reopen` runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reopen: Option<String>,
     /// Models offered in the start dialog. Any other id can still be typed.
@@ -133,7 +133,7 @@ pub struct Config {
     pub themes: BTreeMap<String, ThemeDef>,
 }
 
-/// Where tms keeps its files.
+/// Where banai keeps its files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
     pub config_file: PathBuf,
@@ -144,16 +144,68 @@ fn env_path(get: &dyn Fn(&str) -> Option<String>, key: &str) -> Option<PathBuf> 
     get(key).filter(|v| !v.trim().is_empty()).map(PathBuf::from)
 }
 
+fn xdg_homes(get: &dyn Fn(&str) -> Option<String>) -> (PathBuf, PathBuf) {
+    let home = env_path(get, "HOME").unwrap_or_else(|| PathBuf::from("."));
+    let config_home = env_path(get, "XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
+    let data_home = env_path(get, "XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
+    (config_home, data_home)
+}
+
+/// banai used to be called tms. Copies `TMS_*` variables to unset `BANAI_*`
+/// ones, then moves the old config and data directories (and `tms.db`) to the
+/// new names, once, when the new ones do not exist yet. Call it at startup,
+/// before any other thread runs.
+pub fn migrate_from_tms() {
+    for (key, value) in std::env::vars() {
+        if let Some(rest) = key.strip_prefix("TMS_") {
+            let new = format!("BANAI_{rest}");
+            if std::env::var_os(&new).is_none() {
+                std::env::set_var(new, value);
+            }
+        }
+    }
+    // Only default paths move: a path set in BANAI_CONFIG or BANAI_DB is the user's own.
+    let get = |k: &str| std::env::var(k).ok();
+    let (config_home, data_home) = xdg_homes(&get);
+    let config_home = env_path(&get, "BANAI_CONFIG").is_none().then_some(config_home);
+    let data_home = env_path(&get, "BANAI_DB").is_none().then_some(data_home);
+    for warning in move_tms_dirs(config_home.as_deref(), data_home.as_deref()) {
+        eprintln!("{warning}");
+    }
+}
+
+/// Renames `<home>/tms` to `<home>/banai` and `tms.db*` to `banai.db*`
+/// in the homes given; returns a warning for each move that failed.
+fn move_tms_dirs(config_home: Option<&Path>, data_home: Option<&Path>) -> Vec<String> {
+    let mut moves: Vec<(PathBuf, PathBuf)> =
+        config_home.map(|h| (h.join("tms"), h.join("banai"))).into_iter().collect();
+    if let Some(home) = data_home {
+        let dir = home.join("banai");
+        moves.push((home.join("tms"), dir.clone()));
+        // After the directory move, so the db files are found in the moved directory.
+        moves.extend(
+            ["", "-wal", "-shm"].map(|ext| (dir.join(format!("tms.db{ext}")), dir.join(format!("banai.db{ext}")))),
+        );
+    }
+    let mut warnings = Vec::new();
+    for (old, new) in moves {
+        if old.exists() && !new.exists() {
+            if let Err(e) = std::fs::rename(&old, &new) {
+                warnings.push(format!("banai: could not move {} to {}: {e}", old.display(), new.display()));
+            }
+        }
+    }
+    warnings
+}
+
 impl Paths {
-    /// Resolves paths from the given environment lookup. `TMS_CONFIG` and
-    /// `TMS_DB` win; otherwise the XDG base directories are used.
+    /// Resolves paths from the given environment lookup. `BANAI_CONFIG` and
+    /// `BANAI_DB` win; otherwise the XDG base directories are used.
     pub fn resolve(get: &dyn Fn(&str) -> Option<String>) -> Paths {
-        let home = env_path(get, "HOME").unwrap_or_else(|| PathBuf::from("."));
-        let config_home = env_path(get, "XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
-        let data_home = env_path(get, "XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
+        let (config_home, data_home) = xdg_homes(get);
         Paths {
-            config_file: env_path(get, "TMS_CONFIG").unwrap_or_else(|| config_home.join("tms/config.toml")),
-            db_file: env_path(get, "TMS_DB").unwrap_or_else(|| data_home.join("tms/tms.db")),
+            config_file: env_path(get, "BANAI_CONFIG").unwrap_or_else(|| config_home.join("banai/config.toml")),
+            db_file: env_path(get, "BANAI_DB").unwrap_or_else(|| data_home.join("banai/banai.db")),
         }
     }
 
@@ -417,13 +469,13 @@ impl Config {
         })
     }
 
-    /// The merged configuration as TOML, for `tms config`.
+    /// The merged configuration as TOML, for `banai config`.
     pub fn to_toml(&self) -> String {
         toml::to_string_pretty(self).unwrap_or_default()
     }
 }
 
-/// Small choices tms remembers between runs (never hand-edited).
+/// Small choices banai remembers between runs (never hand-edited).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     /// Answer to the first-run "do these icons render?" question.
@@ -569,28 +621,31 @@ mod tests {
     #[test]
     fn paths_follow_xdg_and_overrides() {
         let p = Paths::resolve(&env(&[("HOME", "/home/me")]));
-        assert_eq!(p.config_file, PathBuf::from("/home/me/.config/tms/config.toml"));
-        assert_eq!(p.db_file, PathBuf::from("/home/me/.local/share/tms/tms.db"));
-        assert_eq!(p.data_dir(), PathBuf::from("/home/me/.local/share/tms"));
-        assert_eq!(p.themes_dir(), PathBuf::from("/home/me/.config/tms/themes"));
-        assert_eq!(p.state_file(), PathBuf::from("/home/me/.local/share/tms/state.toml"));
+        assert_eq!(p.config_file, PathBuf::from("/home/me/.config/banai/config.toml"));
+        assert_eq!(p.db_file, PathBuf::from("/home/me/.local/share/banai/banai.db"));
+        assert_eq!(p.data_dir(), PathBuf::from("/home/me/.local/share/banai"));
+        assert_eq!(p.themes_dir(), PathBuf::from("/home/me/.config/banai/themes"));
+        assert_eq!(p.state_file(), PathBuf::from("/home/me/.local/share/banai/state.toml"));
 
         let p = Paths::resolve(&env(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "/c"), ("XDG_DATA_HOME", "/d")]));
-        assert_eq!((p.config_file, p.db_file), (PathBuf::from("/c/tms/config.toml"), PathBuf::from("/d/tms/tms.db")));
+        assert_eq!(
+            (p.config_file, p.db_file),
+            (PathBuf::from("/c/banai/config.toml"), PathBuf::from("/d/banai/banai.db"))
+        );
 
         let p = Paths::resolve(&env(&[
             ("HOME", "/h"),
-            ("TMS_CONFIG", "/x/c.toml"),
-            ("TMS_DB", "/y/t.db"),
+            ("BANAI_CONFIG", "/x/c.toml"),
+            ("BANAI_DB", "/y/t.db"),
             ("XDG_DATA_HOME", " "),
         ]));
         assert_eq!((p.config_file, p.db_file), (PathBuf::from("/x/c.toml"), PathBuf::from("/y/t.db")));
 
         let bare = Paths::resolve(&env(&[]));
-        assert_eq!(bare.db_file, PathBuf::from("./.local/share/tms/tms.db"));
+        assert_eq!(bare.db_file, PathBuf::from("./.local/share/banai/banai.db"));
         let odd = Paths { config_file: PathBuf::from("/"), db_file: PathBuf::from("/") };
         assert_eq!((odd.data_dir(), odd.themes_dir()), (PathBuf::from("."), PathBuf::from("themes")));
-        assert!(Paths::from_env().db_file.ends_with("tms.db") || std::env::var("TMS_DB").is_ok());
+        assert!(Paths::from_env().db_file.ends_with("banai.db") || std::env::var("BANAI_DB").is_ok());
     }
 
     #[test]
@@ -613,7 +668,8 @@ bugfix = \"fix {task}\"\n",
         }
 
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { config_file: dir.path().join("tms/config.toml"), db_file: dir.path().join("data/tms.db") };
+        let paths =
+            Paths { config_file: dir.path().join("banai/config.toml"), db_file: dir.path().join("data/banai.db") };
         std::fs::create_dir_all(paths.templates_dir()).unwrap();
         std::fs::write(paths.templates_dir().join("hotfix.md"), "Hotfix {task} on {branch}.\n").unwrap();
         std::fs::write(paths.templates_dir().join("default.md"), "Mine: {task}").unwrap();
@@ -631,7 +687,8 @@ bugfix = \"fix {task}\"\n",
     #[test]
     fn load_reads_the_file_and_theme_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { config_file: dir.path().join("tms/config.toml"), db_file: dir.path().join("data/tms.db") };
+        let paths =
+            Paths { config_file: dir.path().join("banai/config.toml"), db_file: dir.path().join("data/banai.db") };
         assert_eq!(Config::load(&paths).unwrap(), Config::defaults(), "a missing file means defaults");
 
         std::fs::create_dir_all(paths.themes_dir()).unwrap();
@@ -666,5 +723,29 @@ bugfix = \"fix {task}\"\n",
         assert_eq!(State::load(&path), s);
         std::fs::write(&path, "garbage [").unwrap();
         assert_eq!(State::load(&path), State::default());
+    }
+
+    #[test]
+    fn old_tms_directories_move_to_banai_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, data) = (dir.path().join("c"), dir.path().join("d"));
+        std::fs::create_dir_all(config.join("tms")).unwrap();
+        std::fs::write(config.join("tms/config.toml"), "x").unwrap();
+        std::fs::create_dir_all(data.join("tms")).unwrap();
+        std::fs::write(data.join("tms/tms.db"), "db").unwrap();
+        std::fs::write(data.join("tms/tms.db-wal"), "wal").unwrap();
+        assert!(move_tms_dirs(Some(&config), Some(&data)).is_empty());
+        assert_eq!(std::fs::read_to_string(config.join("banai/config.toml")).unwrap(), "x");
+        assert_eq!(std::fs::read_to_string(data.join("banai/banai.db")).unwrap(), "db");
+        assert_eq!(std::fs::read_to_string(data.join("banai/banai.db-wal")).unwrap(), "wal");
+        assert!(!config.join("tms").exists() && !data.join("tms").exists());
+        // A new tms directory made later is left alone: banai already has its own.
+        std::fs::create_dir_all(data.join("tms")).unwrap();
+        assert!(move_tms_dirs(Some(&config), Some(&data)).is_empty());
+        assert!(data.join("tms").exists());
+        // A home left out (its path set by BANAI_DB) is not touched.
+        std::fs::remove_dir_all(data.join("banai")).unwrap();
+        assert!(move_tms_dirs(Some(&config), None).is_empty());
+        assert!(data.join("tms").exists() && !data.join("banai").exists());
     }
 }

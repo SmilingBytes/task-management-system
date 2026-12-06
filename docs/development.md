@@ -18,8 +18,8 @@ The images in [`screenshots/`](screenshots) are rendered from the real UI, not
 drawn by hand:
 
 ```sh
-TMS_SHOTS=/tmp/shots cargo test --lib shots -- --ignored
+BANAI_SHOTS=/tmp/shots cargo test --lib shots -- --ignored
 python3 docs/render_shots.py /tmp/shots docs/screenshots   # needs Pillow, fontTools and JetBrains Mono
 ```
 
-[`tms TUI Design.html`](tms%20TUI%20Design.html) is the original design mock-up of the TUI.
+[`banai TUI Design.html`](banai%20TUI%20Design.html) is the original design mock-up of the TUI.

@@ -58,7 +58,7 @@ pub struct EvidenceInput {
     pub exit_code: Option<i32>,
     pub body: String,
     pub passed: Option<bool>,
-    /// True only when tms ran the command itself.
+    /// True only when banai ran the command itself.
     pub verified: bool,
 }
 
@@ -228,7 +228,7 @@ fn engage(
         }
         Some(mut old) => {
             match old.state {
-                // Launched by tms and now checking in: the normal hand-over.
+                // Launched by banai and now checking in: the normal hand-over.
                 SessionState::Starting if !launched => {}
                 SessionState::Starting | SessionState::Active if old.is_live(now, ctx.lease) => {
                     return Err(Error::Conflict(format!(
@@ -297,7 +297,7 @@ pub fn claim(ctx: &Ctx, task_id: TaskId, req: ClaimRequest) -> Result<Session> {
     ctx.store.tx(|s| engage(ctx, s, task_id, &req, None, None))
 }
 
-/// Registers a session that tms is about to launch (or relaunch) on behalf
+/// Registers a session that banai is about to launch (or relaunch) on behalf
 /// of `actor`. The agent turns it into a full claim when it checks in.
 pub fn register_launch(
     ctx: &Ctx,
@@ -480,7 +480,7 @@ fn check_evidence(s: &Store, task: &Task, name: &str) -> Result<()> {
     if mine.is_empty() {
         let when = if since.is_some() { "new evidence for the requested changes" } else { "evidence" };
         return Err(Error::NotAllowed(format!(
-            "attach {when} before submitting, e.g. `tms agent evidence --kind test --title \"unit tests\" --run \"<test command>\"`"
+            "attach {when} before submitting, e.g. `banai agent evidence --kind test --title \"unit tests\" --run \"<test command>\"`"
         )));
     }
     let mut latest: BTreeMap<&str, &Evidence> = BTreeMap::new();
@@ -504,7 +504,7 @@ pub(crate) fn check_criteria_met(s: &Store, task: &Task) -> Result<()> {
         return Ok(());
     }
     Err(Error::NotAllowed(format!(
-        "{} cannot go to review: {} of {} acceptance criteria are not met ({}). Tick each one once it is met: `tms agent criterion <n>`",
+        "{} cannot go to review: {} of {} acceptance criteria are not met ({}). Tick each one once it is met: `banai agent criterion <n>`",
         task.key(),
         open.len(),
         all.len(),
@@ -608,7 +608,7 @@ pub fn release(ctx: &Ctx, name: &str, reason: &str) -> Result<Task> {
     })
 }
 
-/// A session that tms registered but could not start gives its claim back,
+/// A session that banai registered but could not start gives its claim back,
 /// so the task returns to where it was and the name is free for a retry.
 pub fn launch_failed(ctx: &Ctx, name: &str) -> Result<Task> {
     ctx.store.tx(|s| {

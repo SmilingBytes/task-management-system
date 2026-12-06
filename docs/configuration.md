@@ -1,9 +1,10 @@
 # Configuration
 
-TMS works with no configuration. Write only what you want to change.
+Banai works with no configuration. Write only what you want to change.
 
-- **File:** `~/.config/tms/config.toml` (`$XDG_CONFIG_HOME/tms/config.toml`, or `$TMS_CONFIG`), merged over the built-in defaults table by table.
-- **Inspect:** `tms config --default` prints every setting with comments; `tms config` prints what TMS actually uses. See also [`config.example.toml`](../config.example.toml).
+- **File:** `~/.config/banai/config.toml` (`$XDG_CONFIG_HOME/banai/config.toml`, or `$BANAI_CONFIG`), merged over the built-in defaults table by table.
+- **Upgrading from tms:** on first start, banai moves `~/.config/tms` and `~/.local/share/tms` (with `tms.db`) to the `banai` names, and reads `TMS_*` variables as `BANAI_*`.
+- **Inspect:** `banai config --default` prints every setting with comments; `banai config` prints what Banai actually uses. See also [`config.example.toml`](../config.example.toml).
 - **Safe edits:** your comments and layout are kept, and a value that does not validate is refused without writing anything. Changes apply at once.
 - **A broken file:** commands stop with the reason (exit status `2`); the TUI opens on the defaults and says why, so you can fix it there.
 
@@ -31,12 +32,12 @@ rewrite, runners, prompts, keys, time, icons, pricing and file.
 ## From the shell
 
 ```sh
-tms config set time.timezone Europe/Berlin
-tms config get keys.quit
-tms config set pricing."my-model".input 3
-tms config set keys.quit "ctrl-c, Z Z"          # lists are comma separated
-tms config set prompts.hotfix "$(cat hotfix.md)" # a starting prompt template
-tms config set keys.quit ""                      # back to the default
+banai config set time.timezone Europe/Berlin
+banai config get keys.quit
+banai config set pricing."my-model".input 3
+banai config set keys.quit "ctrl-c, Z Z"          # lists are comma separated
+banai config set prompts.hotfix "$(cat hotfix.md)" # a starting prompt template
+banai config set keys.quit ""                      # back to the default
 ```
 
 ## Settings
@@ -60,7 +61,7 @@ tms config set keys.quit ""                      # back to the default
 | `[rewrite.templates]` | `<name>` | default, bugfix, refactor, research | What that agent is asked; see [Rewrite templates](#rewrite-templates) |
 | `[time]` | `date_format`, `time_format`, `timezone` | `%Y-%m-%d`, `24h`, `UTC` | [Date and time](#date-and-time) |
 | `[keys]` | `<action>` | | [Key bindings](#keys) |
-| `[icons]` | `<name>` | | Icon overrides; `tms config --icons` lists the names |
+| `[icons]` | `<name>` | | Icon overrides; `banai config --icons` lists the names |
 | `[runners.<name>]` | | claude, codex, pi, omp, opencode | Agent programs; see [Agent runners](runners.md) |
 | `[prompts]` | `<name>` | | Inline [starting prompts](agents.md#starting-prompts) |
 | `[pricing."<model>"]` | | Anthropic models | [Pricing](#pricing) |
@@ -98,11 +99,11 @@ Turn the request into a task brief with the sections # Title, # Goal, # Descript
 
 - **Add, edit, remove:** in the configuration view (`6`), on a row of the
   rewrite category: `n` adds a template, `enter` edits the selected one, `d d`
-  removes it. Or `tms config set rewrite.templates.<name> "<text>"`; an empty
+  removes it. Or `banai config set rewrite.templates.<name> "<text>"`; an empty
   text removes it.
 - **Default:** set `rewrite.template`. The template it names cannot be removed.
 - **Built-ins:** editing one writes your version to the file under the same
-  name; removing that brings the built-in back. `tms config --default` shows their text.
+  name; removing that brings the built-in back. `banai config --default` shows their text.
 - Every template must contain `{request}` and ask for the six sections, or
   the agent's answer is refused and no task is created.
 - A `prompt` set under `[rewrite]` by an earlier version is read as the `default` template.
@@ -123,7 +124,7 @@ timezone = "Europe/Berlin"   # any IANA zone; daylight saving is followed. Defau
 
 Every action can be rebound, key sequences included. Keys look like `j`, `G`,
 `ctrl-d`, `enter`, `space` or `g g` (a sequence); an empty list unbinds.
-`tms config --keys` lists every action with its current keys.
+`banai config --keys` lists every action with its current keys.
 
 `leader` (default `,`) opens the leader menu: the commands that work in the
 current view, each with its key and help text.
@@ -154,7 +155,7 @@ cache_read = 0.0
 ### Themes
 
 Colours are `"#rrggbb"`. A theme may name a `base` and override a few colours.
-Files in `~/.config/tms/themes/<name>.toml` are loaded as themes too. `ctrl-t`
+Files in `~/.config/banai/themes/<name>.toml` are loaded as themes too. `ctrl-t`
 cycles themes in the TUI.
 
 ```toml
@@ -209,5 +210,5 @@ require_evidence = true     # agents must attach passing evidence before submit
 lease_secs = 900            # silent this long = stale
 
 [prompts]                   # an inline starting prompt
-review-ready = "You are {session} on {task}. Read {brief}, run `tms agent claim {task}`, and submit only with passing tests."
+review-ready = "You are {session} on {task}. Read {brief}, run `banai agent claim {task}`, and submit only with passing tests."
 ```

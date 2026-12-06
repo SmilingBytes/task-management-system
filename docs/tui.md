@@ -1,6 +1,6 @@
 # Terminal UI
 
-Run `tms` to open the board.
+Run `banai` to open the board.
 
 - **Colour marks state, not decoration:** only the stage dot, progress bar and agent state are coloured.
 - **One accent border:** the selected card is the only highlighted one.
@@ -91,7 +91,7 @@ each have their own mark and colour. Tool calls, thinking and tool output start 
 ### Agent terminals and shells
 
 Attach (`A`), resume (`R`) and *Resume conversation* open running agents'
-terminals inside TMS, and `t` opens a shell per side of the task (backend and
+terminals inside Banai, and `t` opens a shell per side of the task (backend and
 frontend side by side on a full-stack task) in the folders where its branch is
 checked out. Each shell runs in its own tmux session (`shell-T-1-be`):
 `ctrl-q` detaches from it, and `t` later, even hours later, finds the same
@@ -108,12 +108,12 @@ The view's own keys are `alt` with the watch view's key:
 | `alt-,` | Leader menu |
 | `alt-W` | Watch mode: the agents' conversations in the watch view, to scroll back and search; `W` or `esc` there goes back to the terminals (shells have no conversation). Fullscreen or boxed stays as it was |
 | `alt-A` | Open the focused agent in a real tmux terminal (`ctrl-q` there comes back) |
-| `ctrl-q` | Detach, back to TMS; the agents and shells keep running |
+| `ctrl-q` | Detach, back to Banai; the agents and shells keep running |
 
-Each open terminal has a tmux control-mode client (`tmux -C`): tmux says when the pane writes, and only then does TMS read the screen; typing and sizing go over the same connection, so an idle terminal costs nothing and no process starts per keypress. A terminal whose client cannot start is read with one tmux call for all such panes, ten times a second while they change and once a second when quiet. TMS sizes each tmux window
+Each open terminal has a tmux control-mode client (`tmux -C`): tmux says when the pane writes, and only then does Banai read the screen; typing and sizing go over the same connection, so an idle terminal costs nothing and no process starts per keypress. A terminal whose client cannot start is read with one tmux call for all such panes, ten times a second while they change and once a second when quiet. Banai sizes each tmux window
 to the pane; the window gets its own size back when you leave.
 
-Press `?` in any view for the full list, or run `tms config --keys`. Every key
+Press `?` in any view for the full list, or run `banai config --keys`. Every key
 can be [rebound](configuration.md#keys).
 
 ## Writing tasks with AI
@@ -126,7 +126,7 @@ words.
 
 1. Write the task naturally, or press `ctrl-e` to write it in `$EDITOR`.
    **Rewrite template** below it picks what the agent is asked: `default`, `bugfix`, `refactor`, `research` or one of [your own](configuration.md#rewrite-templates). It shows only while rewriting is on.
-2. Press `enter`. TMS runs the configured agent once and creates the task from its answer:
+2. Press `enter`. Banai runs the configured agent once and creates the task from its answer:
    - a **title** of at most 24 characters, short like a branch name, so it fits a board card;
    - **Goal**, **Description**, **Constraints**, **Definition of Done** and **Acceptance Criteria**, written concisely for a coding agent.
 3. If the agent fails or leaves out a section, nothing is created and your text stays in the form with the reason. Repeated key presses while the agent runs never create a second task.

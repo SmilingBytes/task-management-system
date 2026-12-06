@@ -104,19 +104,19 @@ fn render_detail(ctx: &Ctx, d: &TaskDetail, session: Option<&str>) -> String {
     let _ = write!(
         out,
         "\n## How to work on this task\n\n\
-         Report through the `tms` command line. `TMS_AGENT` and `TMS_TASK` are set in your\n\
-         environment when tms started you, so `--as` can be left out there.\n\n\
-         1. Claim: `tms agent claim {key}{who}`\n\
+         Report through the `banai` command line. `BANAI_AGENT` and `BANAI_TASK` are set in your\n\
+         environment when banai started you, so `--as` can be left out there.\n\n\
+         1. Claim: `banai agent claim {key}{who}`\n\
          2. Work only on branch `{branch}` in your repository. Commit there; do not push or merge.\n\
          3. Report as you go:\n   \
-            - `tms agent progress <0-100> -m \"what is done\"`\n   \
-            - `tms agent log \"what you just did\"`\n   \
-            - `tms agent decide \"what you chose and why\"`\n   \
-            - `tms agent criterion <n>` when an acceptance criterion is met\n\
-         4. Prove it: `tms agent evidence --kind test --title \"unit tests\" --run \"<command>\"`\n   \
+            - `banai agent progress <0-100> -m \"what is done\"`\n   \
+            - `banai agent log \"what you just did\"`\n   \
+            - `banai agent decide \"what you chose and why\"`\n   \
+            - `banai agent criterion <n>` when an acceptance criterion is met\n\
+         4. Prove it: `banai agent evidence --kind test --title \"unit tests\" --run \"<command>\"`\n   \
             runs the command and records its real output and exit status.\n\
-         5. Hand over: `tms agent submit -m \"summary of the change\"`. A person reviews and merges.\n\n\
-         If you cannot continue, run `tms agent release -m \"why\"`. Exit status 5 from any\n\
+         5. Hand over: `banai agent submit -m \"summary of the change\"`. A person reviews and merges.\n\n\
+         If you cannot continue, run `banai agent release -m \"why\"`. Exit status 5 from any\n\
          command means you no longer hold the task: stop and claim again.\n",
         branch = t.branch
     );
@@ -183,8 +183,8 @@ mod tests {
             "## Decisions so far\n\n- dev-feat-t-1-coupon-codes-be: Use a join table",
             "## Notes from people\n\n- human:me: Ask Sam about tax",
             "## Other agents on this task\n\n- `dev-feat-t-1-coupon-codes-be`: working, 40% — endpoints",
-            "tms agent claim T-1 --as 'dev-feat-t-1-coupon-codes-fe'",
-            "tms agent submit",
+            "banai agent claim T-1 --as 'dev-feat-t-1-coupon-codes-fe'",
+            "banai agent submit",
         ] {
             assert!(brief.contains(part), "missing {part:?} in:\n{brief}");
         }
@@ -203,7 +203,7 @@ mod tests {
         assert!(brief.contains("Expired codes still apply\n  see test"));
         assert!(brief.contains("- Stage: Ready (BLOCKED)"));
         assert!(brief.contains("- Blocked because: waiting for keys"));
-        assert!(brief.contains("tms agent claim T-1 --as <session>"));
+        assert!(brief.contains("banai agent claim T-1 --as <session>"));
         assert!(!brief.contains("You are:"));
         assert!(!brief.contains("Other agents"));
         assert_eq!(render(&w.ctx(), 99, None).unwrap_err().exit_code(), 3);

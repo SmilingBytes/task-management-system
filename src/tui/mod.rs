@@ -35,7 +35,7 @@ use state::{Effect, Ui};
 pub fn run(app: &mut App, notice: Option<Error>) -> Result<()> {
     if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
         return Err(Error::Io(std::io::Error::other(
-            "the terminal UI needs an interactive terminal; in scripts use the commands listed by `tms --help`",
+            "the terminal UI needs an interactive terminal; in scripts use the commands listed by `banai --help`",
         )));
     }
     let mut terminal = init();
@@ -261,7 +261,7 @@ pub fn editor_command(get: &dyn Fn(&str) -> Option<String>) -> String {
 
 /// Opens `text` in the user's editor and returns what they saved.
 fn edit(text: &str) -> std::io::Result<String> {
-    let file = std::env::temp_dir().join(format!("tms-edit-{}.md", uuid::Uuid::new_v4()));
+    let file = std::env::temp_dir().join(format!("banai-edit-{}.md", uuid::Uuid::new_v4()));
     std::fs::write(&file, text)?;
     let editor = editor_command(&|k| std::env::var(k).ok());
     // The editor setting may carry arguments ("code -w"), so let the shell split it.

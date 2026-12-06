@@ -158,12 +158,12 @@ impl Stage {
         }
         if to == Stage::Done {
             return Err(Error::not_allowed(
-                "a task reaches Done only by approval: use `tms approve` (or `a` in the TUI)",
+                "a task reaches Done only by approval: use `banai approve` (or `a` in the TUI)",
             ));
         }
         if self == Stage::Review {
             return Err(Error::not_allowed(
-                "a task in Review is decided by review: use `tms approve` or `tms reject` (`a` / `r` in the TUI)",
+                "a task in Review is decided by review: use `banai approve` or `banai reject` (`a` / `r` in the TUI)",
             ));
         }
         if self == Stage::Done {
@@ -340,7 +340,7 @@ mod tests {
         assert!(Stage::Ready.check_human_move(Stage::InProgress, 0).is_ok());
         for to in [Stage::Backlog, Stage::Ready, Stage::InProgress] {
             let err = Stage::Review.check_human_move(to, 0).unwrap_err();
-            assert!(err.to_string().contains("tms reject"), "{err}");
+            assert!(err.to_string().contains("banai reject"), "{err}");
         }
         assert!(Stage::InProgress.check_human_move(Stage::Review, 2).is_ok());
         let same = Stage::Ready.check_human_move(Stage::Ready, 0).unwrap_err();

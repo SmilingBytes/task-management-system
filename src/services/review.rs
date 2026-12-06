@@ -109,7 +109,7 @@ pub struct Approval {
     pub merged: Vec<String>,
 }
 
-/// Repositories where the task branch already exists although tms has not
+/// Repositories where the task branch already exists although banai has not
 /// started on it yet (the branch is not locked), one line each, so the user
 /// can be asked before it is reused. Empty when there is nothing to ask.
 pub fn existing_branches(ctx: &Ctx, git: &dyn Git, id: TaskId, stacks: &[AgentStack]) -> Result<Vec<String>> {
@@ -188,7 +188,7 @@ pub fn ensure_branches(
         let created = !git.branch_exists(repo, &task.branch)?;
         if created && !git.branch_exists(repo, &project.base_branch)? {
             return Err(Error::Git(format!(
-                "base branch '{}' does not exist in {repo_str}; set the right one with `tms project edit {} --base <branch>`",
+                "base branch '{}' does not exist in {repo_str}; set the right one with `banai project edit {} --base <branch>`",
                 project.base_branch, project.name
             )));
         }

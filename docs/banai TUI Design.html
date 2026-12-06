@@ -1,5 +1,5 @@
 <!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
-<title>tms TUI Design</title>
+<title>banai TUI Design</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:ital,wght@0,400;0,600;0,700;1,400&display=swap">
 <style>
@@ -90,9 +90,9 @@ pre{margin:0;background:var(--bg);border:1px solid var(--line);border-radius:8px
 
 <header style="display:flex;flex-direction:column;gap:14px">
   <span class="eyebrow">Phase 1 of 3 · UI design · revision 3 · design approved</span>
-  <h1>tms: a task board for humans and AI agents</h1>
-  <p class="lede">The terminal UI and CLI surface for a Rust task manager where a human defines work, starts agents on it, and reviews the evidence before anything merges. <code>tms</code> is a working name.</p>
-  <div class="new"><b>What changed in this revision.</b> The look is rebuilt: rounded cards, more whitespace, one accent colour per element instead of colour everywhere, quieter bars. You can now start agents on a task from the TUI, choose model, role and count, and resume a task whose agents stopped. Agent sessions and branches follow your naming pattern. <b>Revision 3:</b> agents run in tmux, which tms installs when it is missing, and each task tracks tokens and cost, with cached tokens priced separately.</div>
+  <h1>banai: a task board for humans and AI agents</h1>
+  <p class="lede">The terminal UI and CLI surface for a Rust task manager where a human defines work, starts agents on it, and reviews the evidence before anything merges. <code>banai</code> is a working name.</p>
+  <div class="new"><b>What changed in this revision.</b> The look is rebuilt: rounded cards, more whitespace, one accent colour per element instead of colour everywhere, quieter bars. You can now start agents on a task from the TUI, choose model, role and count, and resume a task whose agents stopped. Agent sessions and branches follow your naming pattern. <b>Revision 3:</b> agents run in tmux, which banai installs when it is missing, and each task tracks tokens and cost, with cached tokens priced separately.</div>
   <p class="gate">Nothing has been written to the repository. Section 10 lists the decisions that need your answer; once you approve, Phase 2 (architecture and plan) starts.</p>
   <nav aria-label="Sections">
     <a href="#ref">1 Reference study</a><a href="#life">2 Lifecycle</a><a href="#naming">3 Naming</a><a href="#board">4 Board</a><a href="#run">5 Start &amp; resume</a><a href="#detail">6 Task detail</a><a href="#review">7 Review</a><a href="#agents">8 Agents &amp; forms</a><a href="#keys">9 Keys, themes, CLI</a><a href="#open">10 Decisions</a>
@@ -103,16 +103,16 @@ pre{margin:0;background:var(--bg);border:1px solid var(--line);border-radius:8px
   <h2>1 · What the reference project teaches</h2>
   <p>I cloned <code>smilingbytes/merge-conflict-resolver</code> (mcr) and read its README, config, themes, action table and UI code. The layouts here are new because the domain is different; the interaction grammar carries over.</p>
   <div class="tscroll"><table>
-    <tr><th>mcr pattern</th><th>Verdict</th><th>How it appears in tms</th></tr>
+    <tr><th>mcr pattern</th><th>Verdict</th><th>How it appears in banai</th></tr>
     <tr><td>Status bar: mode, hints, state</td><td class="m gr">adopt</td><td>Bottom line names the view, shows the keys that matter right now, and summarises the selection.</td></tr>
     <tr><td>One action vocabulary</td><td class="m gr">adopt</td><td>A named action (<code>start_agents</code>) is what the keymap produces, what the config rebinds, and what <kbd>?</kbd> lists.</td></tr>
     <tr><td>Multi-key sequences, <code>[]</code> to unbind</td><td class="m gr">adopt</td><td><kbd>g g</kbd>, <kbd>d d</kbd>, <kbd>y b</kbd>, in typed or Vim notation.</td></tr>
     <tr><td>Themes with a <code>base</code>; <kbd>ctrl-t</kbd> cycles</td><td class="m gr">adopt</td><td>Tokyo Night default; a theme file can be two lines.</td></tr>
     <tr><td>Icon tiers: nerd / unicode / ascii</td><td class="m ye">adapt</td><td>Same tiers plus an <code>auto</code> mode.</td></tr>
     <tr><td><code>$EDITOR</code> hand-off, confirm before loss, <code>print-config</code></td><td class="m gr">adopt</td><td>Long text is edited in nvim; destructive or outward actions ask first.</td></tr>
-    <tr><td>Borderless, dense panes</td><td class="m ye">adapt</td><td>mcr is dense because it shows code. A board has less text per cell, so tms uses rounded cards and spacing, and keeps mcr's rule that focus is shown by one accent cue.</td></tr>
+    <tr><td>Borderless, dense panes</td><td class="m ye">adapt</td><td>mcr is dense because it shows code. A board has less text per cell, so banai uses rounded cards and spacing, and keeps mcr's rule that focus is shown by one accent cue.</td></tr>
     <tr><td>Undo / redo stack</td><td class="m re">replace</td><td>The audit log is append-only. A mistaken move is corrected by moving back; both stay on record.</td></tr>
-    <tr><td>Synced diff panes, syntax highlighting</td><td class="m mu">skip</td><td>Specific to diffing. tms shells out to <code>git diff</code> in your pager.</td></tr>
+    <tr><td>Synced diff panes, syntax highlighting</td><td class="m mu">skip</td><td>Specific to diffing. banai shells out to <code>git diff</code> in your pager.</td></tr>
   </table></div>
 </section>
 
@@ -156,7 +156,7 @@ pre{margin:0;background:var(--bg);border:1px solid var(--line);border-radius:8px
   <h2>4 · Board (the home screen)</h2>
   <p>Each task is a rounded card. Colour is spent on three things only: the stage dot, the progress bar, and agent state. The selected card is the only one with an accent border.</p>
   <div class="scroll"><div class="term">
-    <div class="bar"><span class="logo">tms</span><span class="mu">shopfront</span><span class="sp"></span><span class="mu"><span class="gr">●</span> 3 agents running</span><span class="mu"><span class="ye">◌</span> 1 paused</span><span><span class="gr">━━━━━━━━━</span><span class="gu">━━━━━━━━━━━━</span></span><span class="mu">9 of 21 done</span></div>
+    <div class="bar"><span class="logo">banai</span><span class="mu">shopfront</span><span class="sp"></span><span class="mu"><span class="gr">●</span> 3 agents running</span><span class="mu"><span class="ye">◌</span> 1 paused</span><span><span class="gr">━━━━━━━━━</span><span class="gu">━━━━━━━━━━━━</span></span><span class="mu">9 of 21 done</span></div>
     <div class="bar" style="gap:4px"><span class="tab on">Board</span><span class="tab">List</span><span class="tab">Review <span class="pu">2</span></span><span class="tab">Agents</span><span class="tab">Projects</span><span class="sp"></span><span class="mu">all types · all stacks</span></div>
     <div class="cols">
       <div>
@@ -223,7 +223,7 @@ pre{margin:0;background:var(--bg);border:1px solid var(--line);border-radius:8px
     </fieldset>
   </div></div>
   <h3>tmux</h3>
-  <p>Agents always run in tmux. When tmux is missing, the TUI, <code>tms run</code>, <code>tms resume</code> and <code>tms attach</code> install it with the system package manager first (brew, apt-get, dnf, yum, pacman, zypper or apk). If that fails, nothing starts and you get a plain message:</p>
+  <p>Agents always run in tmux. When tmux is missing, the TUI, <code>banai run</code>, <code>banai resume</code> and <code>banai attach</code> install it with the system package manager first (brew, apt-get, dnf, yum, pacman, zypper or apk). If that fails, nothing starts and you get a plain message:</p>
 <pre><span class="re b">tmux is not installed and installing it failed</span>
 
   To install it    <span class="cy">macOS: brew install tmux · Debian/Ubuntu: sudo apt-get install tmux · …</span>
@@ -235,7 +235,7 @@ Nothing was started.</pre>
       <h3>What start does</h3>
       <ul>
         <li>Creates the branch under the same name in each repository the task touches, or checks it out if it exists.</li>
-        <li>Launches each agent in its own terminal session named with its session name, in the matching repository, with a generated brief: the goal, constraints, criteria, definition of done, and how to report back through the <code>tms</code> CLI.</li>
+        <li>Launches each agent in its own terminal session named with its session name, in the matching repository, with a generated brief: the goal, constraints, criteria, definition of done, and how to report back through the <code>banai</code> CLI.</li>
         <li>Records a claim per agent and moves the task to In progress.</li>
         <li>Returns you to the board. Agents keep running if you quit the TUI.</li>
       </ul>
@@ -279,7 +279,7 @@ Nothing was started.</pre>
   <h2>6 · Task detail</h2>
   <p><kbd>enter</kbd> on a card. Tabbed content on the left; facts and the task's agents, under their full session names, on the right.</p>
   <div class="scroll"><div class="term">
-    <div class="bar"><span class="logo">tms</span><span class="mu">shopfront › T-42</span><span class="b">Coupon codes at checkout</span><span class="sp"></span><span><span class="ye">●</span> In progress</span><span><span class="ye">━━━━━━━━━━━━</span><span class="gu">━━━━━━━━</span></span><span class="mu">60%</span></div>
+    <div class="bar"><span class="logo">banai</span><span class="mu">shopfront › T-42</span><span class="b">Coupon codes at checkout</span><span class="sp"></span><span><span class="ye">●</span> In progress</span><span><span class="ye">━━━━━━━━━━━━</span><span class="gu">━━━━━━━━</span></span><span class="mu">60%</span></div>
     <div class="split" style="grid-template-columns:minmax(0,1.7fr) minmax(0,1fr)">
       <div style="min-width:0;display:flex;flex-direction:column;gap:8px">
         <div class="bar" style="gap:4px"><span class="tab on">Overview</span><span class="tab">Activity 18</span><span class="tab">Logs 42</span><span class="tab">Evidence 3</span><span class="tab">Notes 2</span></div>
@@ -370,7 +370,7 @@ Nothing was started.</pre>
 <section id="review">
   <h2>7 · Review (the approval gate)</h2>
   <div class="scroll"><div class="term">
-    <div class="bar"><span class="logo">tms</span><span class="mu">shopfront</span><span class="sp"></span><span class="mu">2 awaiting review</span></div>
+    <div class="bar"><span class="logo">banai</span><span class="mu">shopfront</span><span class="sp"></span><span class="mu">2 awaiting review</span></div>
     <div class="bar" style="gap:4px"><span class="tab">Board</span><span class="tab">List</span><span class="tab on">Review <span class="pu">2</span></span><span class="tab">Agents</span><span class="tab">Projects</span></div>
     <div class="split" style="grid-template-columns:minmax(0,1fr) minmax(0,2.4fr)">
       <div style="min-width:0">
@@ -519,7 +519,7 @@ Nothing was started.</pre>
     </div>
     <div>
       <h3>Configuration sketch</h3>
-<pre><span class="mu"># ~/.config/tms/config.toml</span>
+<pre><span class="mu"># ~/.config/banai/config.toml</span>
 [ui]
 theme = "tokyonight"
 icons = "auto"       <span class="mu"># nerd | unicode | ascii</span>
@@ -545,32 +545,32 @@ resume = "claude --resume {conversation} {brief}"</pre>
   </div>
 
   <h3>CLI shape</h3>
-  <p>Everything the TUI does has a command, and every command takes <code>--json</code>. Agents started by tms get their session name in <code>TMS_AGENT</code>, so their own calls need no <code>--as</code>.</p>
+  <p>Everything the TUI does has a command, and every command takes <code>--json</code>. Agents started by banai get their session name in <code>BANAI_AGENT</code>, so their own calls need no <code>--as</code>.</p>
   <div class="two">
     <div>
 <pre><span class="mu"># human</span>
-tms                                 <span class="mu"># open the TUI</span>
-tms task add "Fix cart total rounding" -p shopfront -t fix -s backend
-tms task move T-48 ready
-tms run T-42 --agent dev:be:sonnet --agent dev:fe:sonnet
-tms resume T-43
-tms attach dev-feat-t-42-coupon-codes-be
-tms stop   dev-feat-t-42-coupon-codes-be
-tms approve T-41 --merge
-tms reject  T-43 -m "null SKU rows still dropped"
-tms audit   T-42</pre>
+banai                                 <span class="mu"># open the TUI</span>
+banai task add "Fix cart total rounding" -p shopfront -t fix -s backend
+banai task move T-48 ready
+banai run T-42 --agent dev:be:sonnet --agent dev:fe:sonnet
+banai resume T-43
+banai attach dev-feat-t-42-coupon-codes-be
+banai stop   dev-feat-t-42-coupon-codes-be
+banai approve T-41 --merge
+banai reject  T-43 -m "null SKU rows still dropped"
+banai audit   T-42</pre>
     </div>
     <div>
-<pre><span class="mu"># agent (TMS_AGENT is set by the launcher)</span>
-tms agent next --stack be --json    <span class="mu"># discover</span>
-tms agent claim T-42
-tms agent heartbeat T-42
-tms agent progress T-42 70 -m "validation done"
-tms agent log T-42 "ran migration locally"
-tms agent decide T-42 "separate redemptions table" --why "…"
-tms agent evidence T-42 --kind test \
+<pre><span class="mu"># agent (BANAI_AGENT is set by the launcher)</span>
+banai agent next --stack be --json    <span class="mu"># discover</span>
+banai agent claim T-42
+banai agent heartbeat T-42
+banai agent progress T-42 70 -m "validation done"
+banai agent log T-42 "ran migration locally"
+banai agent decide T-42 "separate redemptions table" --why "…"
+banai agent evidence T-42 --kind test \
     --run "cargo test -p checkout" --criteria 1,2,3
-tms agent submit T-42 -m "ready for review"</pre>
+banai agent submit T-42 -m "ready for review"</pre>
     </div>
   </div>
   <p class="cap"><code>evidence --run</code> executes the command itself and records the real exit status and output, so a verification result cannot be claimed without being run.</p>
@@ -581,7 +581,7 @@ tms agent submit T-42 -m "ready for review"</pre>
   <p>Each has a recommendation. "Approved, go with your recommendations" is a complete answer.</p>
   <div class="tscroll"><table>
     <tr><th>#</th><th>Question</th><th>Recommendation</th></tr>
-    <tr><td class="m">1</td><td>Name and binary. <code>tms</code> is a placeholder from the repository name.</td><td>Keep <code>tms</code> unless you have a name in mind.</td></tr>
+    <tr><td class="m">1</td><td>Name and binary. <code>banai</code> is a placeholder from the repository name.</td><td>Keep <code>banai</code> unless you have a name in mind.</td></tr>
     <tr><td class="m">2</td><td>Stage set: Backlog, Ready, In progress, Review, Done; Blocked as a flag; Paused derived; Cancelled archived.</td><td>As drawn. Fixed stages keep the agent protocol simple.</td></tr>
     <tr><td class="m">3</td><td>Where do agent sessions run?</td><td><b style="color:var(--green)">Settled.</b> Always tmux, installed with the system package manager when missing; a clear message if that fails.</td></tr>
     <tr><td class="m">4</td><td>Should approving ever run git?</td><td>Optionally. "Approve and merge" does a local <code>git merge --no-ff</code> into the base branch in each repo, never a push. Approve-only is the default.</td></tr>

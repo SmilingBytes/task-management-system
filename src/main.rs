@@ -1,5 +1,6 @@
 use clap::Parser;
 
 fn main() {
-    std::process::exit(tms::cli::main(tms::cli::args::Cli::parse()));
+    banai::config::migrate_from_tms();
+    std::process::exit(banai::cli::main(banai::cli::args::Cli::parse()));
 }

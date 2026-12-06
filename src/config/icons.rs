@@ -97,7 +97,7 @@ impl Icons {
     pub fn new(set: IconSet, overrides: &BTreeMap<String, String>) -> Result<Icons> {
         if let Some(unknown) = overrides.keys().find(|k| !TABLE.iter().any(|(n, ..)| n == k)) {
             return Err(Error::Config(format!(
-                "icons.{unknown} is not an icon name (run `tms config --icons` for the list)"
+                "icons.{unknown} is not an icon name (run `banai config --icons` for the list)"
             )));
         }
         Ok(Icons { set, overrides: overrides.clone() })
@@ -129,7 +129,7 @@ impl Icons {
 /// and the environment. Returns the tier and whether the first-run question
 /// should be asked.
 pub fn choose(configured: &str, remembered: Option<&str>, get: &dyn Fn(&str) -> Option<String>) -> (IconSet, bool) {
-    if let Some(forced) = get("TMS_ICONS").as_deref().and_then(IconSet::parse) {
+    if let Some(forced) = get("BANAI_ICONS").as_deref().and_then(IconSet::parse) {
         return (forced, false);
     }
     if let Some(set) = IconSet::parse(configured) {
@@ -202,9 +202,9 @@ mod tests {
         assert_eq!(choose("auto", Some("unicode"), &env(&utf8)), (IconSet::Unicode, false));
         assert_eq!(choose("ascii", Some("unicode"), &env(&utf8)), (IconSet::Ascii, false));
         // The environment variable beats everything.
-        let forced = [("LANG", "en_US.UTF-8"), ("TMS_ICONS", "unicode")];
+        let forced = [("LANG", "en_US.UTF-8"), ("BANAI_ICONS", "unicode")];
         assert_eq!(choose("nerd", Some("nerd"), &env(&forced)), (IconSet::Unicode, false));
-        let junk = [("LANG", "en_US.UTF-8"), ("TMS_ICONS", "sparkles")];
+        let junk = [("LANG", "en_US.UTF-8"), ("BANAI_ICONS", "sparkles")];
         assert_eq!(choose("auto", None, &env(&junk)), (IconSet::Nerd, true));
         // No UTF-8 or the bare Linux console: fall back to ASCII silently.
         assert_eq!(choose("auto", None, &env(&[("LANG", "C")])), (IconSet::Ascii, false));

@@ -60,7 +60,7 @@ const ABOUT: &[(&str, &str)] = &[
     ("context_window", "Tokens the model's context holds; agents' context % is measured against it"),
 ];
 
-/// One setting as the configuration view and `tms config get` show it.
+/// One setting as the configuration view and `banai config get` show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Setting {
     pub group: &'static str,
@@ -376,7 +376,7 @@ mod tests {
 
     fn paths() -> (tempfile::TempDir, Paths) {
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { config_file: dir.path().join("tms/config.toml"), db_file: dir.path().join("tms.db") };
+        let paths = Paths { config_file: dir.path().join("banai/config.toml"), db_file: dir.path().join("banai.db") };
         (dir, paths)
     }
 

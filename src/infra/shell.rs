@@ -66,7 +66,7 @@ pub fn ensure_tmux(shell: &dyn Shell) -> Result<()> {
     let Some(line) = tmux_install_line(shell) else {
         return missing("no known package manager was found to install it".into());
     };
-    eprintln!("tms runs agents in tmux, which is not installed. Installing it: {line}");
+    eprintln!("banai runs agents in tmux, which is not installed. Installing it: {line}");
     let status = Command::new("sh")
         .arg("-c")
         .arg(&line)
@@ -146,8 +146,8 @@ mod tests {
     #[test]
     fn runs_commands_with_dir_and_env() {
         let dir = tempfile::tempdir().unwrap();
-        let env = BTreeMap::from([("TMS_X".to_string(), "hello".to_string())]);
-        let out = SystemShell.run("echo $TMS_X; pwd; echo oops >&2; exit 3", Some(dir.path()), &env).unwrap();
+        let env = BTreeMap::from([("BANAI_X".to_string(), "hello".to_string())]);
+        let out = SystemShell.run("echo $BANAI_X; pwd; echo oops >&2; exit 3", Some(dir.path()), &env).unwrap();
         assert_eq!(out.code, 3);
         assert!(out.stdout.starts_with("hello\n"));
         assert!(out.stdout.contains(dir.path().file_name().unwrap().to_str().unwrap()));

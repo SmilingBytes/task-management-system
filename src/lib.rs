@@ -1,4 +1,4 @@
-//! tms: task management for humans and AI agents.
+//! banai: task management for humans and AI agents.
 //!
 //! The crate is layered: [`domain`] holds pure types and rules, [`services`]
 //! the use cases, [`infra`] the SQLite store and the adapters for git,

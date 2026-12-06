@@ -83,7 +83,7 @@ pub struct Evidence {
     pub body: String,
     /// `Some(true)` passed, `Some(false)` failed, `None` not a verification.
     pub passed: Option<bool>,
-    /// True when tms itself ran the command and recorded the result.
+    /// True when banai itself ran the command and recorded the result.
     pub verified: bool,
 }
 
@@ -125,7 +125,7 @@ str_enum! {
 str_enum! {
     /// Where a feedback dispatch stands.
     pub enum DispatchStatus("dispatch status") {
-        /// Saved; waits to be run by hand (`tms feedback <task> --run`).
+        /// Saved; waits to be run by hand (`banai feedback <task> --run`).
         Pending => "pending",
         /// Being delivered right now; a second run is refused.
         Running => "running",
