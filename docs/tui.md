@@ -47,6 +47,7 @@ Run `tms` to open the board.
 | `y y`, `y b`, `o`, `t` | Copy task id, copy branch, open link, shell in the worktree |
 | `/`, `f`, `S`, `p` | Search, filter, sort, project |
 | `space` | Agents view: mark an agent |
+| `enter` | Agents view and a task's Agent tab: open the selected agent (watch, attach, stop or resume; the Agents view also offers its task) |
 | `ctrl-e`, `ctrl-s` | In forms: open `$EDITOR`, save |
 | `,`, `:`, `?` | Leader menu, command palette, help |
 | `ctrl-t`, `ctrl-r`, `ctrl-c` | Next theme, reload, quit |

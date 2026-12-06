@@ -258,6 +258,7 @@ fn gallery() {
     show(&mut ui, "enter", "config: edit a setting");
     show(&mut ui, "esc", "back from the setting");
     show(&mut ui, "3 enter", "detail overview");
+    show(&mut ui, "l", "detail agent");
     show(&mut ui, "l", "detail activity");
     show(&mut ui, "l", "detail logs");
     show(&mut ui, "l", "detail evidence");
@@ -781,6 +782,22 @@ fn detail_view_tabs_criteria_and_notes() {
     assert!(ui.detail.is_some(), "enter does nothing more inside the detail view");
 
     press(&mut ui, "l");
+    let d = ui.detail.as_ref().unwrap();
+    assert_eq!((d.task, d.tab), (4, Tab::Agent), "the tab after Overview, on the same task");
+    let s = screen(&ui);
+    assert!(s.contains("Overview   Agent 1   Activity"), "{s}");
+    // The same table as the agents view, without the task column.
+    // One card per agent: state and name, progress and figures, last note.
+    let at = s
+        .lines()
+        .position(|l| l.contains("✓ submitted  dev-feat-t-4-order-history-be"))
+        .unwrap_or_else(|| panic!("{s}"));
+    let card: Vec<&str> = s.lines().skip(at - 1).take(5).collect();
+    assert!(card[0].contains("╭") && card[4].contains("╰"), "{card:#?}");
+    assert!(card[2].contains("100% · just now · sonnet · ctx 48% · 485.4k tok · $0.15"), "{card:#?}");
+    assert!(card[3].contains("All done"), "{card:#?}");
+    assert!(s.contains("Agents · 1") && s.contains("cache read"), "the sidebar stays:\n{s}");
+    press(&mut ui, "l");
     let s = screen(&ui);
     assert!(s.contains("agent.claimed") && s.contains("task.moved") && s.contains("00:00  me "), "{s}");
     press(&mut ui, "tab");
@@ -857,7 +874,7 @@ fn detail_view_scrolls_and_follows_the_log() {
     assert!(screen(&ui).contains("No evidence yet"));
     press(&mut ui, "l");
     assert!(screen(&ui).contains("No notes yet"));
-    press(&mut ui, "esc 1 l enter l l");
+    press(&mut ui, "esc 1 l enter l l l");
     assert!(screen(&ui).contains("No log lines yet"));
 }
 
@@ -1006,7 +1023,12 @@ fn start_dialog_launches_agents_in_tmux() {
     press(&mut ui, "S enter");
 
     // From the task, with two running agents, tms asks which one, or all.
+    // Enter on an agent asks what to open: watching first, its task last.
     press(&mut ui, "enter");
+    let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("{:?}", ui.dialog) };
+    let values: Vec<&str> = p.items.iter().map(|i| i.value.split(':').next().unwrap()).collect();
+    assert_eq!((p.selected, values), (0, vec!["watch", "attach", "stop", "task"]));
+    press(&mut ui, "j j j enter");
     assert!(ui.detail.is_some());
     press(&mut ui, "A");
     assert!(screen(&ui).contains("Attach to which agent?") && screen(&ui).contains("All 2 side by side"));
@@ -1260,7 +1282,7 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     let qa_row = s.lines().find(|l| l.contains(&qa)).unwrap();
     assert!(qa_row.contains("500.0k") && qa_row.contains("—") && !qa_row.contains("$0.00"), "{qa_row}");
 
-    // Agents view: click selects, a second click attaches, like A.
+    // Agents view: click selects, a second click opens the agent, like enter.
     let dev_row = ui.agent_rows().iter().position(|s| s.name == dev).unwrap();
     press(&mut ui, "g g");
     if dev_row == 0 {
@@ -1269,12 +1291,18 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
         press(&mut ui, "k");
     }
     assert_eq!(click(&mut ui, &dev), None, "the first click selects");
+    assert!(ui.dialog.is_none());
     click(&mut ui, &dev);
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.selected == 0 && p.items[0].value == format!("watch:{dev}"))
+    );
+    press(&mut ui, "j enter");
     assert_eq!(live(&ui), std::slice::from_ref(&dev));
     press(&mut ui, "ctrl-q");
     // An agent without a terminal is explained, not attached.
     assert_eq!(click(&mut ui, &qa), None);
     assert_eq!(click(&mut ui, &qa), None);
+    press(&mut ui, "j enter");
     assert!(
         matches!(&ui.dialog, Some(Dialog::Text(t)) if t.lines.join(" ").contains("was not started by tms")),
         "{:?}",
@@ -1282,7 +1310,7 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     );
     press(&mut ui, "esc");
 
-    // Task details: the sidebar lists the agents and a click on one attaches to it.
+    // Task details: the sidebar lists the agents and a click on one opens it, like enter.
     press(&mut ui, "esc 1 h h h h l l enter");
     let s = screen(&ui);
     assert!(s.contains("Agents · 2") && s.contains("Usage · 1.50M tokens"), "{s}");
@@ -1291,7 +1319,38 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     assert!(!dev_usage.contains("500.0k"), "{dev_usage}");
     assert!(s.lines().any(|l| l.contains("500.0k tok · —") && !l.contains("1.00M")), "{s}");
     click(&mut ui, "dev-feat-t-1");
-    assert_eq!(live(&ui), [dev]);
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.selected == 0 && p.items[0].value == format!("watch:{dev}"))
+    );
+    press(&mut ui, "j enter");
+    assert_eq!(live(&ui), std::slice::from_ref(&dev));
+
+    // The Agent tab is the agents view for this task: a click selects a card, a second one opens the agent.
+    press(&mut ui, "ctrl-q l");
+    let s = screen(&ui);
+    assert!(s.contains(&format!("starting  {dev}")) && s.contains(&format!("working  {qa}")), "{s}");
+    let rows = ui.data.detail.as_ref().unwrap().agents.clone();
+    let at = rows.iter().position(|a| a.name == dev).unwrap();
+    press(&mut ui, if at == 0 { "j" } else { "g g" });
+    let row = dev.clone();
+    assert_eq!(click(&mut ui, &row), None, "the first click selects:\n{s}");
+    assert_eq!(ui.detail.as_ref().map(|d| (d.tab, d.scroll)), Some((Tab::Agent, at)));
+    click(&mut ui, &row);
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.selected == 0 && p.items[0].value == format!("watch:{dev}"))
+    );
+    press(&mut ui, "j enter");
+    assert_eq!(live(&ui), std::slice::from_ref(&dev));
+
+    // Enter asks what to do with the selected agent; watching comes first.
+    press(&mut ui, "ctrl-q enter");
+    let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("{:?}", ui.dialog) };
+    let values: Vec<&str> = p.items.iter().map(|i| i.value.split(':').next().unwrap()).collect();
+    assert_eq!((p.selected, values), (0, vec!["watch", "attach", "stop"]));
+    assert!(p.items.iter().all(|i| i.value.ends_with(&dev)), "{:?}", p.items);
+    assert!(screen(&ui).contains("Watch conversation"));
+    press(&mut ui, "j enter");
+    assert_eq!(live(&ui), [dev], "the second item attaches");
 }
 
 #[test]
@@ -1864,10 +1923,10 @@ fn drawing_covers_the_less_common_states() {
     press(&mut ui, "3");
     let s = screen(&ui);
     assert!(s.contains("no evidence attached") && s.contains("does not exist here"), "{s}");
-    press(&mut ui, "enter l l l l");
+    press(&mut ui, "enter l l l l l");
     let s = screen(&ui);
     assert!(s.contains("feedback") && s.contains("Show your work"), "{s}");
-    press(&mut ui, "esc 2 g g enter l l l");
+    press(&mut ui, "esc 2 g g enter l l l l");
     let s = screen(&ui);
     assert!(
         s.contains("✗ command · lint · reported by the agent")
@@ -2160,6 +2219,9 @@ fn descriptions_and_notes_render_as_markdown() {
     assert!(s.contains("Plan") && !s.contains("## Plan"), "{s}");
     assert!(s.contains("• first step") && s.contains("• second step") && !s.contains("**"), "{s}");
     assert!(s.contains("a   │ b") && s.contains("1   │ 2") && s.contains("┼"), "{s}");
+    press(&mut ui, "l");
+    let s = screen(&ui);
+    assert!(s.contains("No agents on this task yet.") && s.contains("Press s to start some."), "{s}");
     press(&mut ui, "l l l l");
     let s = screen(&ui);
     assert!(s.contains("1. one") && s.contains("2. two"), "{s}");

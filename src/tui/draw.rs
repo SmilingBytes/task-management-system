@@ -520,6 +520,7 @@ impl Painter<'_, '_> {
         if let Some(d) = &self.ui.detail {
             let mut list = match d.tab {
                 Tab::Overview => one(&[(ToggleCriterion, "check"), (Edit, "edit"), (FollowUp, "follow-up")]),
+                Tab::Agent => one(&[(Open, "open agent")]),
                 Tab::Notes => one(&[(New, "note")]),
                 Tab::Logs => one(&[(FollowLog, "follow")]),
                 _ => Vec::new(),
@@ -1420,6 +1421,50 @@ impl Painter<'_, '_> {
         self.table(f, area, &title, &header, &widths, rows, ui.agent_row);
     }
 
+    /// The agents of the open task, one card to a line; the selected one stays in sight.
+    fn agent_cards(&self, f: &mut Frame, area: Rect, data: &TaskDetail, selected: usize) {
+        const HEIGHT: u16 = 5;
+        let ui = self.ui;
+        let t = &ui.theme;
+        let usage = ui.data.usage.get(&data.task.id);
+        let width = area.width.saturating_sub(4) as usize;
+        let room = usize::from(area.height / HEIGHT).max(1);
+        let first = (selected + 1).saturating_sub(room);
+        for (row, (i, s)) in data.agents.iter().enumerate().skip(first).take(room).enumerate() {
+            let status = self.status(s);
+            let color = self.status_color(status);
+            let mut facts = vec![ago(self.now, s.last_seen())];
+            facts.extend(s.model.as_deref().map(short_model));
+            facts.extend(session_context(usage, &s.name).map(|c| format!("ctx {c}%")));
+            let (tokens, cost) = session_usage(usage, &s.name);
+            if tokens > 0 {
+                facts.push(format!("{} tok", format_tokens(tokens)));
+                facts.push(format_cost(cost));
+            }
+            let mut second = self.bar(s.progress, 12, self.stage_color(data.task.stage));
+            second.push(Span::styled(
+                fit(&format!(" · {}", facts.join(" · ")), width.saturating_sub(17)),
+                Style::new().fg(t.muted),
+            ));
+            let state = format!("{} {}", self.icon(status.as_str()), status.as_str());
+            let note = s.note.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| "no note yet".to_string());
+            let lines = vec![
+                Line::from(vec![
+                    Span::styled(format!("{state}  "), Style::new().fg(color)),
+                    Span::styled(fit(&s.name, width.saturating_sub(state.width() + 2)), Style::new().fg(t.text)),
+                ]),
+                Line::from(second),
+                Line::from(Span::styled(
+                    fit(&note.replace('\n', " "), width),
+                    Style::new().fg(t.muted).add_modifier(Modifier::ITALIC),
+                )),
+            ];
+            let rect = Rect { y: area.y + row as u16 * HEIGHT, height: HEIGHT.min(area.height), ..area };
+            ui.hit(rect, Hit::Row(i));
+            self.card(f, rect, lines, i == selected);
+        }
+    }
+
     fn projects(&self, f: &mut Frame, area: Rect) {
         let ui = self.ui;
         let t = &ui.theme;
@@ -1702,7 +1747,8 @@ impl Painter<'_, '_> {
         let faint = |text: String| Line::from(Span::styled(text, Style::new().fg(t.faint)));
         let mut lines = Vec::new();
         match d.tab {
-            Tab::Overview => {}
+            // Drawn as a table by `detail`.
+            Tab::Overview | Tab::Agent => {}
             Tab::Activity => {
                 for e in &data.events {
                     let human = e.actor.starts_with("human:");
@@ -1894,6 +1940,7 @@ impl Painter<'_, '_> {
         for tab in Tab::ALL {
             let count = match tab {
                 Tab::Overview => None,
+                Tab::Agent => Some(data.agents.len()),
                 Tab::Activity => Some(data.events.len()),
                 Tab::Logs => Some(data.logs.len()),
                 Tab::Evidence => Some(data.evidence.len()),
@@ -1920,7 +1967,18 @@ impl Painter<'_, '_> {
             tab_spans.push(Span::styled("following", Style::new().fg(t.green)));
         }
         f.render_widget(Line::from(tab_spans), tabs);
-        let position = if d.tab == Tab::Overview {
+        let position = if d.tab == Tab::Agent {
+            if data.agents.is_empty() {
+                let key = ui.keymap.hint(Action::StartAgents);
+                self.empty(f, content, &format!("No agents on this task yet.\nPress {key} to start some."));
+            } else {
+                // The scroll position is the selected card here.
+                let last = data.agents.len() - 1;
+                ui.max_scroll.set(last);
+                self.agent_cards(f, content, data, d.scroll.min(last));
+            }
+            None
+        } else if d.tab == Tab::Overview {
             let width = content.width.saturating_sub(4) as usize;
             self.sections(f, content, self.overview_sections(d, data, width), d.scroll, false)
         } else {

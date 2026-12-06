@@ -80,7 +80,7 @@ str_enum_local! {
     View { Board => "Board", List => "List", Review => "Review", Agents => "Agents", Projects => "Projects", Config => "Config" }
 }
 str_enum_local! {
-    Tab { Overview => "Overview", Activity => "Activity", Logs => "Logs", Evidence => "Evidence", Notes => "Notes" }
+    Tab { Overview => "Overview", Agent => "Agent", Activity => "Activity", Logs => "Logs", Evidence => "Evidence", Notes => "Notes" }
 }
 str_enum_local! {
     Sort { Priority => "priority", Updated => "last updated", Id => "id", Progress => "progress" }
@@ -213,7 +213,7 @@ pub enum PickPurpose {
     AgentFilter,
     AgentGroup,
     ConfigFilter,
-    /// A past agent whose terminal is gone: `watch:<name>` or `resume:<name>`.
+    /// What to do with one agent: `watch:<name>`, `attach:<name>`, `stop:<name>`, `resume:<name>` or `task:<name>`.
     Reopen,
     /// A task's agents whose conversations to watch side by side; values are session names.
     Watch,
@@ -866,6 +866,12 @@ impl<'a> Ui<'a> {
         !self.agent_search.is_empty() || self.agent_status.is_some() || self.agent_task.is_some()
     }
 
+    /// The agent selected in the Agent tab of the open task.
+    fn tab_agent(&self) -> Option<String> {
+        let d = self.detail.as_ref().filter(|d| d.tab == Tab::Agent)?;
+        self.data.detail.as_ref()?.agents.get(d.scroll).map(|s| s.name.clone())
+    }
+
     pub fn sessions_of(&self, id: TaskId) -> Vec<&Session> {
         self.data.sessions.iter().filter(|s| s.task_id == id).collect()
     }
@@ -1109,6 +1115,16 @@ impl<'a> Ui<'a> {
                     self.open();
                 }
             }
+            Hit::Row(r) if self.detail.is_some() => {
+                // A card of the task's Agent tab: a click selects, a second one opens the agent.
+                let again = self.detail.as_ref().is_some_and(|d| d.scroll == r);
+                if let Some(d) = &mut self.detail {
+                    d.scroll = r;
+                }
+                if again {
+                    self.open();
+                }
+            }
             Hit::Row(r) => {
                 let row = match self.view {
                     View::Board => return None,
@@ -1120,18 +1136,13 @@ impl<'a> Ui<'a> {
                 };
                 let again = *row == r;
                 *row = r;
-                if again && self.in_agents() {
-                    // An agent's own "open" is its terminal, the same as A.
-                    let name = self.agent_rows().get(r).map(|s| s.name.clone())?;
-                    return self.session_chosen(&PickPurpose::Attach, &name);
-                }
                 if again {
                     self.open();
                 }
             }
             Hit::Agent(i) => {
                 let name = self.data.detail.as_ref().and_then(|d| d.agents.get(i)).map(|s| s.name.clone())?;
-                return self.session_chosen(&PickPurpose::Attach, &name);
+                self.open_agent(&name);
             }
             Hit::Criterion(i) => {
                 let again = self.detail.as_ref().is_some_and(|d| d.criterion == i && d.tab == Tab::Overview);
@@ -2045,6 +2056,15 @@ impl<'a> Ui<'a> {
     }
 
     fn open(&mut self) {
+        // In both agent lists enter opens the agent, not its task.
+        let agent = if self.in_agents() {
+            self.agent_rows().get(self.agent_row).map(|s| s.name.clone())
+        } else {
+            self.tab_agent()
+        };
+        if let Some(name) = agent {
+            return self.open_agent(&name);
+        }
         if self.detail.is_some() {
             return;
         }
@@ -2063,6 +2083,24 @@ impl<'a> Ui<'a> {
             self.detail = Some(Detail { task: id, tab: Tab::Overview, scroll: 0, criterion: 0, follow: false });
             self.reload();
         }
+    }
+
+    /// Asks what to do with an agent of the open task; watching is the default.
+    fn open_agent(&mut self, name: &str) {
+        let Ok(s) = self.app.store.session(name) else { return };
+        let mut items = vec![
+            PickItem::new("Watch conversation", "no tokens", format!("watch:{name}")),
+            PickItem::new("Attach", "its terminal", format!("attach:{name}")),
+        ];
+        if s.state.holds_claim() {
+            items.push(PickItem::new("Stop agent", "it can be resumed", format!("stop:{name}")));
+        } else if s.launched() && s.conversation.is_some() {
+            items.push(PickItem::new("Resume conversation", "prompt it", format!("resume:{name}")));
+        }
+        if self.detail.is_none() {
+            items.push(PickItem::new("Open task", format_id(s.task_id), format!("task:{name}")));
+        }
+        self.pick(&format!("Open {}", short_name(name)), PickPurpose::Reopen, items, 0, false);
     }
 
     fn move_task(&mut self, id: TaskId, stage: Stage) {
@@ -2500,7 +2538,9 @@ impl<'a> Ui<'a> {
     /// Attach or stop: acts on the selected agent, or asks which one.
     fn session_action(&mut self, purpose: PickPurpose, verb: &str) -> Option<Effect> {
         let ctx = self.app.ctx();
-        let candidates: Vec<String> = if self.view == View::Agents && self.detail.is_none() {
+        let candidates: Vec<String> = if let Some(name) = self.tab_agent() {
+            vec![name]
+        } else if self.view == View::Agents && self.detail.is_none() {
             self.agent_rows().get(self.agent_row).map(|s| vec![s.name.clone()]).unwrap_or_default()
         } else if purpose == PickPurpose::Attach {
             // Any agent with an open terminal, in any stage: a submitted agent's terminal stays open.
@@ -3931,6 +3971,20 @@ impl<'a> Ui<'a> {
             PickPurpose::Attach | PickPurpose::Stop => return self.session_chosen(&purpose, value),
             PickPurpose::Reopen => match value.split_once(':') {
                 Some(("watch", name)) => self.watch(name),
+                Some(("attach", name)) => return self.session_chosen(&PickPurpose::Attach, name),
+                Some(("stop", name)) => return self.session_chosen(&PickPurpose::Stop, name),
+                Some(("task", name)) => {
+                    if let Ok(s) = app.store.session(name) {
+                        self.detail = Some(Detail {
+                            task: s.task_id,
+                            tab: Tab::Overview,
+                            scroll: 0,
+                            criterion: 0,
+                            follow: false,
+                        });
+                        self.reload();
+                    }
+                }
                 Some((_, name)) => return self.reopen(name),
                 None => {}
             },
