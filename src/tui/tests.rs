@@ -3892,3 +3892,45 @@ fn popups_sit_over_the_configured_backdrop() {
         }
     }
 }
+
+#[test]
+fn task_details_step_through_a_stage_and_across_stages() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    let id = |title: &str| ui.data.tasks.iter().find(|t| t.title == title).unwrap().id;
+    let (coupon, cart, checkout) = (id("Coupon codes"), id("Fix cart total"), id("Checkout page"));
+    let open = |ui: &Ui| ui.detail.as_ref().map(|d| d.task);
+    assert!(!ui.available(super::action::Action::NextTask), "only from task details");
+    ui.detail = Some(Detail { task: coupon, tab: Tab::Notes, scroll: 3, criterion: 1, follow: false });
+    assert!(ui.available(super::action::Action::NextTask) && ui.available(super::action::Action::PrevStageTask));
+    press(&mut ui, "J");
+    assert_eq!(open(&ui), Some(checkout));
+    assert_eq!(ui.detail.as_ref().map(|d| (d.tab, d.scroll)), Some((Tab::Notes, 0)), "same tab, from the top");
+    press(&mut ui, "J");
+    assert_eq!(open(&ui), Some(checkout), "the last task of a stage stays put");
+    assert!(toast(&ui).contains("last task in Ready"), "{}", toast(&ui));
+    press(&mut ui, "K");
+    assert_eq!(open(&ui), Some(coupon));
+    press(&mut ui, "K");
+    assert_eq!(open(&ui), Some(coupon), "the first task of a stage stays put");
+    press(&mut ui, "[");
+    assert_eq!(open(&ui), Some(cart));
+    press(&mut ui, "[");
+    assert_eq!(open(&ui), Some(cart), "no stage before Backlog");
+    assert!(toast(&ui).contains("before Backlog"), "{}", toast(&ui));
+    press(&mut ui, "J");
+    assert_eq!(open(&ui), Some(cart), "Backlog has one task: J does not leave it");
+    press(&mut ui, "]");
+    assert_eq!(open(&ui), Some(coupon), "the first task of the next stage with one");
+    press(&mut ui, "]");
+    assert_eq!(open(&ui), Some(coupon), "no later stage has a task");
+    // The leader menu lists all four with their keys, and runs them.
+    press(&mut ui, ",");
+    let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("no leader menu") };
+    for (key, name) in [("J", "next-task"), ("K", "prev-task"), ("]", "next-stage-task"), ("[", "prev-stage-task")] {
+        assert!(p.items.iter().any(|i| i.label == key && i.value == name), "{name}");
+    }
+    press(&mut ui, "esc");
+    ui.act(super::action::Action::NextTask);
+    assert_eq!(open(&ui), Some(checkout));
+}
