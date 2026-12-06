@@ -1327,6 +1327,7 @@ impl<'a> Ui<'a> {
                     || task.is_some()
             }
             OpenLink => task.and_then(|id| self.task(id)).is_some_and(|t| t.link.is_some()),
+            NextTask | PrevTask | NextStageTask | PrevStageTask => detail.is_some(),
             ToggleCriterion => agents || detail.is_some_and(|d| d.tab == Tab::Overview),
             Resume | Attach | StopAgent | WatchAgent => task_or_agent,
             Approve | RequestChanges => task.and_then(|id| self.task(id)).is_some_and(|t| t.stage == Stage::Review),
@@ -1633,6 +1634,8 @@ impl<'a> Ui<'a> {
                     }
                 }
             }
+            NextTask | PrevTask => self.step_task(action == NextTask),
+            NextStageTask | PrevStageTask => self.step_stage(action == NextStageTask),
             MoveTo => {
                 if let Some(t) = self.selected_task() {
                     let items = Stage::ALL.iter().map(|s| PickItem::new(s.label(), "", s.as_str())).collect();
@@ -2083,6 +2086,52 @@ impl<'a> Ui<'a> {
             self.detail = Some(Detail { task: id, tab: Tab::Overview, scroll: 0, criterion: 0, follow: false });
             self.reload();
         }
+    }
+
+    /// The open task and its stage, when it is one the board shows.
+    fn open_task_stage(&self) -> Option<(TaskId, Stage)> {
+        let id = self.detail.as_ref()?.task;
+        Some((id, self.data.tasks.iter().find(|t| t.id == id)?.stage))
+    }
+
+    /// Opens the next or previous task of the open task's stage, in board order.
+    /// It stops at either end: it never leaves the stage.
+    fn step_task(&mut self, forward: bool) {
+        let Some((id, stage)) = self.open_task_stage() else { return };
+        let column: Vec<TaskId> = self.column_tasks(stage).iter().map(|t| t.id).collect();
+        let Some(at) = column.iter().position(|t| *t == id) else { return };
+        let next = if forward { column.get(at + 1) } else { at.checked_sub(1).and_then(|i| column.get(i)) };
+        match next {
+            Some(&next) => self.switch_task(next),
+            None => self.say(format!(
+                "{} is the {} task in {}",
+                format_id(id),
+                if forward { "last" } else { "first" },
+                stage.label()
+            )),
+        }
+    }
+
+    /// Opens the first task, in board order, of the nearest later or earlier
+    /// stage that has one; empty stages are skipped.
+    fn step_stage(&mut self, forward: bool) {
+        let Some((_, stage)) = self.open_task_stage() else { return };
+        let (before, after) = Stage::ALL.split_at(stage.index());
+        let stages: Vec<Stage> = if forward { after[1..].to_vec() } else { before.iter().rev().copied().collect() };
+        match stages.iter().find_map(|s| self.column_tasks(*s).first().map(|t| t.id)) {
+            Some(next) => self.switch_task(next),
+            None => {
+                self.say(format!("No task in a stage {} {}", if forward { "after" } else { "before" }, stage.label()))
+            }
+        }
+    }
+
+    /// Shows another task in the details, on the same tab, and selects it on the board.
+    fn switch_task(&mut self, id: TaskId) {
+        let tab = self.detail.as_ref().map_or(Tab::Overview, |d| d.tab);
+        self.detail = Some(Detail { task: id, tab, scroll: 0, criterion: 0, follow: false });
+        self.select_task(id);
+        self.reload();
     }
 
     /// Asks what to do with an agent of the open task; watching is the default.
