@@ -103,8 +103,10 @@ pub struct RewriteConfig {
     pub runner: String,
     /// Empty: the runner's own default model.
     pub model: String,
-    /// Template; {request} is what the user wrote.
-    pub prompt: String,
+    /// Entry of `templates` preselected in the new-task form.
+    pub template: String,
+    /// name = what the agent is asked; {request} is what the user wrote.
+    pub templates: BTreeMap<String, String>,
 }
 
 /// The merged configuration.
@@ -215,6 +217,16 @@ impl Config {
             t.remove("hosts");
             if let Some(agent) = t.get_mut("agent").and_then(toml::Value::as_table_mut) {
                 agent.remove("default_host");
+            }
+            // rewrite.prompt became the template named default.
+            if let Some(rw) = t.get_mut("rewrite").and_then(toml::Value::as_table_mut) {
+                if let Some(v) = rw.remove("prompt") {
+                    if let Some(all) =
+                        rw.entry("templates").or_insert(toml::Value::Table(Default::default())).as_table_mut()
+                    {
+                        all.entry("default").or_insert(v);
+                    }
+                }
             }
             // ui.usages was renamed ui.usages.
             if let Some(ui) = t.get_mut("ui").and_then(toml::Value::as_table_mut) {
@@ -334,11 +346,14 @@ impl Config {
         }
         self.runner(&self.agent.default_runner).map_err(|e| Error::Config(format!("agent.default_runner: {e}")))?;
         self.runner(&self.rewrite.runner).map_err(|e| Error::Config(format!("rewrite.runner: {e}")))?;
-        if !self.rewrite.prompt.contains("{request}") {
-            return bad("rewrite.prompt must contain {request}".to_string());
+        self.rewrite_template(&self.rewrite.template).map_err(|e| Error::Config(format!("rewrite.template: {e}")))?;
+        for (name, text) in &self.rewrite.templates {
+            if !text.contains("{request}") {
+                return bad(format!("rewrite.templates.{name} must contain {{request}}"));
+            }
+            crate::services::template::fill_text(text, &BTreeMap::from([("request", "x".to_string())]))
+                .map_err(|e| Error::Config(format!("rewrite.templates.{name}: {e}")))?;
         }
-        crate::services::template::fill_text(&self.rewrite.prompt, &BTreeMap::from([("request", "x".to_string())]))
-            .map_err(|e| Error::Config(format!("rewrite.prompt: {e}")))?;
         self.prompt(&self.agent.default_prompt).map_err(|e| Error::Config(format!("agent.default_prompt: {e}")))?;
         let sample: BTreeMap<&str, String> =
             crate::services::template::PROMPT_VARS.iter().map(|k| (*k, "x".to_string())).collect();
@@ -388,6 +403,16 @@ impl Config {
             Error::Invalid(format!(
                 "starting prompt '{name}' is not configured (configured: {})",
                 self.prompts.keys().cloned().collect::<Vec<_>>().join(", ")
+            ))
+        })
+    }
+
+    /// A rewrite template by name.
+    pub fn rewrite_template(&self, name: &str) -> Result<&str> {
+        self.rewrite.templates.get(name).map(String::as_str).ok_or_else(|| {
+            Error::Invalid(format!(
+                "rewrite template '{name}' is not configured (configured: {})",
+                self.rewrite.templates.keys().cloned().collect::<Vec<_>>().join(", ")
             ))
         })
     }
@@ -447,6 +472,13 @@ mod tests {
         assert!(c.runners["claude"].start.contains("{conversation}"));
         assert!(c.runners["claude"].print.as_deref().unwrap().contains("{prompt}"));
         assert_eq!((c.rewrite.runner.as_str(), c.rewrite.model.as_str()), ("claude", "sonnet"));
+        assert_eq!(c.rewrite.template, "default");
+        assert_eq!(c.rewrite.templates.keys().collect::<Vec<_>>(), ["bugfix", "default", "refactor", "research"]);
+        // A prompt set before there were templates is the default one; a missing default is refused.
+        let old = Config::from_user_toml("[rewrite]\nprompt = \"Mine: {request}\"").unwrap();
+        assert_eq!(old.rewrite_template("default").unwrap(), "Mine: {request}");
+        let e = Config::from_user_toml("[rewrite]\ntemplate = \"gone\"").unwrap_err().to_string();
+        assert!(e.contains("rewrite.template: rewrite template 'gone' is not configured"), "{e}");
         assert!(c.pricing.len() >= 8);
         for name in c.themes.keys() {
             c.theme(name).unwrap();

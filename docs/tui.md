@@ -124,6 +124,7 @@ and the five section fields, it shows a single field for the task in your own
 words.
 
 1. Write the task naturally, or press `ctrl-e` to write it in `$EDITOR`.
+   **Rewrite template** below it picks what the agent is asked: `default`, `bugfix`, `refactor`, `research` or one of [your own](configuration.md#rewrite-templates). It shows only while rewriting is on.
 2. Press `enter`. TMS runs the configured agent once and creates the task from its answer:
    - a **title** of at most 24 characters, short like a branch name, so it fits a board card;
    - **Goal**, **Description**, **Constraints**, **Definition of Done** and **Acceptance Criteria**, written concisely for a coding agent.

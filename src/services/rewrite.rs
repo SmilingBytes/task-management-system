@@ -28,13 +28,15 @@ pub struct Rewritten {
     pub criteria: Vec<String>,
 }
 
-/// Asks the rewrite agent to structure `request`, reading the attached `files`, and checks its answer.
-pub fn rewrite(cfg: &Config, shell: &dyn Shell, request: &str, files: &[String]) -> Result<Rewritten> {
+/// Asks the rewrite agent to structure `request` as the named `template` says, reading the attached
+/// `files`, and checks its answer.
+pub fn rewrite(cfg: &Config, shell: &dyn Shell, template: &str, request: &str, files: &[String]) -> Result<Rewritten> {
     let request = request.trim();
     if request.is_empty() {
         return Err(Error::Invalid("Write what the task is about first".to_string()));
     }
     let rw = &cfg.rewrite;
+    let template = cfg.rewrite_template(template)?;
     let runner = cfg.runner(&rw.runner)?;
     let print = runner.print.as_deref().filter(|p| !p.trim().is_empty()).ok_or_else(|| {
         Error::Config(format!(
@@ -49,7 +51,7 @@ pub fn rewrite(cfg: &Config, shell: &dyn Shell, request: &str, files: &[String])
     // files are copied into a fresh one the agent runs in.
     let work = if files.is_empty() { None } else { Some(Workdir::with(files)?) };
     let copies = work.as_ref().map_or(&[][..], |w| &w.files[..]);
-    let prompt = fill_text(&rw.prompt, &BTreeMap::from([("request", request.to_string())]))? + &section(copies);
+    let prompt = fill_text(template, &BTreeMap::from([("request", request.to_string())]))? + &section(copies);
     let line = render(print, &BTreeMap::from([("model", rw.model.clone()), ("prompt", prompt)]))?;
     let out = shell.run(&line, work.as_ref().map(|w| w.dir.as_path()), &BTreeMap::new())?;
     if !out.ok() {
@@ -272,11 +274,21 @@ mod tests {
     fn the_configured_runner_model_and_prompt_are_used() {
         let cfg = Config::from_user_toml("[rewrite]\nmodel = \"haiku\"\nprompt = \"Structure: {request}\"").unwrap();
         let a = agent(0, ANSWER);
-        assert_eq!(rewrite(&cfg, &a, "  coupons at checkout ", &[]).unwrap().goal, "Customers apply coupons.");
+        assert_eq!(
+            rewrite(&cfg, &a, "default", "  coupons at checkout ", &[]).unwrap().goal,
+            "Customers apply coupons."
+        );
         assert_eq!(a.ran.borrow()[0], "claude -p --model haiku 'Structure: coupons at checkout'");
+        // The named template is the one used, whatever the default is; an unknown one runs nothing.
+        rewrite(&cfg, &a, "bugfix", "total is off", &[]).unwrap();
+        assert!(a.ran.borrow()[1].starts_with("claude -p --model haiku 'Turn the bug report"), "{}", a.ran.borrow()[1]);
+        assert!(rewrite(&cfg, &a, "gone", "x", &[]).unwrap_err().to_string().contains("rewrite template 'gone'"));
+        assert_eq!(a.ran.borrow().len(), 2);
+        let a = agent(0, ANSWER);
+        rewrite(&cfg, &a, "default", "x", &[]).unwrap();
 
         let cfg = Config::from_user_toml("[rewrite]\nmodel = \"\"").unwrap();
-        rewrite(&cfg, &a, "x", &[]).unwrap();
+        rewrite(&cfg, &a, "default", "x", &[]).unwrap();
         assert!(a.ran.borrow()[1].starts_with("claude -p 'Turn the request"), "an empty model is left out");
         let src = tempfile::tempdir().unwrap();
         let (one, two) = (src.path().join("a/spec.pdf"), src.path().join("b/spec.pdf"));
@@ -285,7 +297,7 @@ mod tests {
             std::fs::write(f, body).unwrap();
         }
         let files = [one.display().to_string(), two.display().to_string()];
-        rewrite(&cfg, &a, "x", &files).unwrap();
+        rewrite(&cfg, &a, "default", "x", &files).unwrap();
         // The agent runs in a folder holding copies, which it lists in the prompt; the folder is gone after.
         let dir = a.dirs.borrow()[2].clone().expect("runs in the copies' folder");
         let line = &a.ran.borrow()[2];
@@ -310,7 +322,8 @@ mod tests {
         let note = dir.path().join("note.txt");
         std::fs::write(&note, "Feature request: add a coupon field. Its code name is PELICAN-7741.").unwrap();
         let request = "Build the feature described in the attached note. Put its code name in the title and the goal.";
-        let r = rewrite(&cfg, &crate::infra::shell::SystemShell, request, &[note.display().to_string()]).unwrap();
+        let r = rewrite(&cfg, &crate::infra::shell::SystemShell, "default", request, &[note.display().to_string()])
+            .unwrap();
         assert!(format!("{} {}", r.title, r.goal).contains("PELICAN"), "{r:?}");
     }
 
@@ -318,26 +331,32 @@ mod tests {
     fn failures_say_why_and_run_nothing_when_they_can() {
         let cfg = Config::defaults();
         let a = agent(1, "");
-        assert!(rewrite(&cfg, &a, " \n", &[]).unwrap_err().to_string().contains("Write what the task is about"));
+        assert!(rewrite(&cfg, &a, "default", " \n", &[])
+            .unwrap_err()
+            .to_string()
+            .contains("Write what the task is about"));
         assert!(a.ran.borrow().is_empty());
         let mut out = a.out.clone();
         out.stderr = "rate limited\n".into();
         let a = Agent { out, ..Default::default() };
         assert_eq!(
-            rewrite(&cfg, &a, "x", &[]).unwrap_err().to_string(),
+            rewrite(&cfg, &a, "default", "x", &[]).unwrap_err().to_string(),
             "The claude agent failed (exit 1): rate limited"
         );
-        assert!(rewrite(&cfg, &agent(0, "sure!"), "x", &[]).unwrap_err().to_string().contains("no Title, Goal"));
+        assert!(rewrite(&cfg, &agent(0, "sure!"), "default", "x", &[])
+            .unwrap_err()
+            .to_string()
+            .contains("no Title, Goal"));
 
         let mut cfg = Config::defaults();
         cfg.runners.get_mut("claude").unwrap().print = None;
-        assert!(rewrite(&cfg, &agent(0, ANSWER), "x", &[])
+        assert!(rewrite(&cfg, &agent(0, ANSWER), "default", "x", &[])
             .unwrap_err()
             .to_string()
             .contains("runners.claude.print is not set"));
         let mut cfg = Config::defaults();
         cfg.runners.get_mut("claude").unwrap().bin = "nope".into();
-        let e = rewrite(&cfg, &agent(0, ANSWER), "x", &[]).unwrap_err();
+        let e = rewrite(&cfg, &agent(0, ANSWER), "default", "x", &[]).unwrap_err();
         assert!(matches!(e, Error::MissingTool(_)), "{e}");
     }
 }

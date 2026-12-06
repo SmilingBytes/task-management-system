@@ -56,7 +56,8 @@ tms config set keys.quit ""                      # back to the default
 | | `default_role` | `dev` | Role of a newly started agent |
 | | `default_runner` | `claude` | Runner of a newly started agent |
 | | `default_prompt` | `default` | Starting prompt of a newly started agent |
-| `[rewrite]` | `runner`, `model`, `prompt` | `claude`, `sonnet`, built in | The [task writing agent](#task-writing-agent) |
+| `[rewrite]` | `runner`, `model`, `template` | `claude`, `sonnet`, `default` | The [task writing agent](#task-writing-agent) |
+| `[rewrite.templates]` | `<name>` | default, bugfix, refactor, research | What that agent is asked; see [Rewrite templates](#rewrite-templates) |
 | `[time]` | `date_format`, `time_format`, `timezone` | `%Y-%m-%d`, `24h`, `UTC` | [Date and time](#date-and-time) |
 | `[keys]` | `<action>` | | [Key bindings](#keys) |
 | `[icons]` | `<name>` | | Icon overrides; `tms config --icons` lists the names |
@@ -75,8 +76,36 @@ The agent behind **Rewrite task details** in the new-task form (see
 [rewrite]
 runner = "claude"   # any entry of [runners] with a `print` command (all built-ins have one)
 model = "haiku"     # empty: the runner's own default (built-in default: sonnet)
-# prompt = """..."""  # {request} is what you wrote; `tms config --default` shows the built-in one
+template = "bugfix" # the template the new-task form starts on (built-in default: default)
 ```
+
+#### Rewrite templates
+
+A rewrite template is the whole prompt the agent gets; `{request}` is what you
+wrote in the form. Four are built in: `default`, `bugfix`, `refactor` and
+`research`. The new-task form offers all of them plus your own, with
+`rewrite.template` chosen to begin with.
+
+```toml
+[rewrite.templates]
+terse = """
+Turn the request into a task brief with the sections # Title, # Goal, # Description,
+# Constraints, # Definition of Done and # Acceptance Criteria. Three bullets each at most.
+
+{request}
+"""
+```
+
+- **Add, edit, remove:** in the configuration view (`6`), on a row of the
+  rewrite category: `n` adds a template, `enter` edits the selected one, `d d`
+  removes it. Or `tms config set rewrite.templates.<name> "<text>"`; an empty
+  text removes it.
+- **Default:** set `rewrite.template`. The template it names cannot be removed.
+- **Built-ins:** editing one writes your version to the file under the same
+  name; removing that brings the built-in back. `tms config --default` shows their text.
+- Every template must contain `{request}` and ask for the six sections, or
+  the agent's answer is refused and no task is created.
+- A `prompt` set under `[rewrite]` by an earlier version is read as the `default` template.
 
 ### Date and time
 

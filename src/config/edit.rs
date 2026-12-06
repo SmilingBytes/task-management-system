@@ -38,7 +38,7 @@ const ABOUT: &[(&str, &str)] = &[
     ("agent.default_prompt", "Starting prompt template a new agent gets"),
     ("rewrite.runner", "Agent program that rewrites task details (its `print` command runs)"),
     ("rewrite.model", "Model it uses; empty: the runner's default"),
-    ("rewrite.prompt", "What it is asked; {request} is the task as written"),
+    ("rewrite.template", "Rewrite template preselected in the new-task form"),
     ("time.date_format", "strftime date pattern: %Y-%m-%d, %d/%m/%Y, %m/%d/%Y, %d %b %Y"),
     ("time.time_format", "24h (14:05) or 12h (2:05 PM)"),
     ("time.timezone", "IANA timezone: UTC, Europe/Berlin, America/New_York, Asia/Dhaka"),
@@ -84,6 +84,10 @@ fn text(v: &toml::Value) -> String {
 }
 
 pub(crate) fn about(path: &[&str]) -> String {
+    if path.starts_with(&["rewrite", "templates"]) {
+        return "What the rewrite agent is asked; {request} is the task as written · n adds one, d d removes"
+            .to_string();
+    }
     let full = path.join(".");
     let field = path[path.len() - 1];
     ABOUT.iter().find(|(k, _)| *k == full || *k == field).map(|(_, a)| a.to_string()).unwrap_or_default()
@@ -182,6 +186,7 @@ impl Config {
             "ui.attach_view" | "ui.resume_view" | "ui.watch_view" | "ui.shell_view" => fixed(&["fullscreen", "boxed"]),
             "agent.default_runner" | "rewrite.runner" => keys(self.runners.keys().collect()),
             "agent.default_prompt" => keys(self.prompts.keys().collect()),
+            "rewrite.template" => keys(self.rewrite.templates.keys().collect()),
             "time.time_format" => fixed(&["24h", "12h"]),
             _ => match self.get(key).as_deref() {
                 Some("true" | "false") => fixed(&["true", "false"]),
@@ -440,6 +445,32 @@ mod tests {
         assert!(!std::fs::read_to_string(&p.config_file).unwrap().contains("twice"));
         assert!(set(&p, "prompts.review", "{oops}").is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "Review {task} twice", "a bad edit is rolled back");
+    }
+
+    #[test]
+    fn rewrite_templates_are_added_overridden_and_removed() {
+        let (_d, p) = paths();
+        let c = set(&p, "rewrite.templates.mine", "Mine:\n{request}").unwrap();
+        assert_eq!(c.rewrite_template("mine").unwrap(), "Mine:\n{request}");
+        assert_eq!(c.choices("rewrite.template").unwrap().len(), 5);
+        let builtin = Config::defaults().rewrite_template("bugfix").unwrap().to_string();
+        assert_eq!(
+            set(&p, "rewrite.templates.bugfix", "Bug: {request}").unwrap().rewrite.templates["bugfix"],
+            "Bug: {request}"
+        );
+        // Removing an override brings the built-in back; removing a custom one removes it.
+        assert_eq!(set(&p, "rewrite.templates.bugfix", "").unwrap().rewrite.templates["bugfix"], builtin);
+        assert_eq!(set(&p, "rewrite.template", "mine").unwrap().rewrite.template, "mine");
+        for (key, value, expect) in [
+            ("rewrite.templates.mine", "", "rewrite template 'mine' is not configured"),
+            ("rewrite.templates.x", "no placeholder", "must contain {request}"),
+            ("rewrite.template", "gone", "rewrite template 'gone'"),
+        ] {
+            let e = set(&p, key, value).unwrap_err().to_string();
+            assert!(e.contains(expect), "{key}: {e}");
+        }
+        set(&p, "rewrite.template", "").unwrap();
+        assert!(!set(&p, "rewrite.templates.mine", "").unwrap().rewrite.templates.contains_key("mine"));
     }
 
     #[test]
