@@ -1142,7 +1142,7 @@ impl<'a> Ui<'a> {
             }
             Hit::Agent(i) => {
                 let name = self.data.detail.as_ref().and_then(|d| d.agents.get(i)).map(|s| s.name.clone())?;
-                return self.session_chosen(&PickPurpose::Attach, &name);
+                self.open_agent(&name);
             }
             Hit::Criterion(i) => {
                 let again = self.detail.as_ref().is_some_and(|d| d.criterion == i && d.tab == Tab::Overview);

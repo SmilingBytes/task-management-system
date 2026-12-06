@@ -1305,7 +1305,7 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     );
     press(&mut ui, "esc");
 
-    // Task details: the sidebar lists the agents and a click on one attaches to it.
+    // Task details: the sidebar lists the agents and a click on one opens it, like enter.
     press(&mut ui, "esc 1 h h h h l l enter");
     let s = screen(&ui);
     assert!(s.contains("Agents · 2") && s.contains("Usage · 1.50M tokens"), "{s}");
@@ -1314,6 +1314,10 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     assert!(!dev_usage.contains("500.0k"), "{dev_usage}");
     assert!(s.lines().any(|l| l.contains("500.0k tok · —") && !l.contains("1.00M")), "{s}");
     click(&mut ui, "dev-feat-t-1");
+    assert!(
+        matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.selected == 0 && p.items[0].value == format!("watch:{dev}"))
+    );
+    press(&mut ui, "j enter");
     assert_eq!(live(&ui), std::slice::from_ref(&dev));
 
     // The Agent tab is the agents view for this task: a click selects a row, a second one opens the agent.
