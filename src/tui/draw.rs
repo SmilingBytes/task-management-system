@@ -520,6 +520,7 @@ impl Painter<'_, '_> {
         if let Some(d) = &self.ui.detail {
             let mut list = match d.tab {
                 Tab::Overview => one(&[(ToggleCriterion, "check"), (Edit, "edit"), (FollowUp, "follow-up")]),
+                Tab::Agent => one(&[(Open, "open agent")]),
                 Tab::Notes => one(&[(New, "note")]),
                 Tab::Logs => one(&[(FollowLog, "follow")]),
                 _ => Vec::new(),

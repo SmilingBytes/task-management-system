@@ -1018,7 +1018,12 @@ fn start_dialog_launches_agents_in_tmux() {
     press(&mut ui, "S enter");
 
     // From the task, with two running agents, tms asks which one, or all.
+    // Enter on an agent asks what to open: watching first, its task last.
     press(&mut ui, "enter");
+    let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("{:?}", ui.dialog) };
+    let values: Vec<&str> = p.items.iter().map(|i| i.value.split(':').next().unwrap()).collect();
+    assert_eq!((p.selected, values), (0, vec!["watch", "attach", "stop", "task"]));
+    press(&mut ui, "j j j enter");
     assert!(ui.detail.is_some());
     press(&mut ui, "A");
     assert!(screen(&ui).contains("Attach to which agent?") && screen(&ui).contains("All 2 side by side"));
@@ -1316,7 +1321,17 @@ fn clicking_an_agent_attaches_and_usage_shows_tokens_and_cost() {
     assert_eq!(click(&mut ui, &row), None, "the first click selects:\n{s}");
     assert_eq!(ui.detail.as_ref().map(|d| (d.tab, d.scroll)), Some((Tab::Agent, at)));
     click(&mut ui, &row);
-    assert_eq!(live(&ui), [dev]);
+    assert_eq!(live(&ui), std::slice::from_ref(&dev));
+
+    // Enter asks what to do with the selected agent; watching comes first.
+    press(&mut ui, "ctrl-q enter");
+    let Some(Dialog::Picker(p)) = &ui.dialog else { panic!("{:?}", ui.dialog) };
+    let values: Vec<&str> = p.items.iter().map(|i| i.value.split(':').next().unwrap()).collect();
+    assert_eq!((p.selected, values), (0, vec!["watch", "attach", "stop"]));
+    assert!(p.items.iter().all(|i| i.value.ends_with(&dev)), "{:?}", p.items);
+    assert!(screen(&ui).contains("Watch conversation"));
+    press(&mut ui, "j enter");
+    assert_eq!(live(&ui), [dev], "the second item attaches");
 }
 
 #[test]

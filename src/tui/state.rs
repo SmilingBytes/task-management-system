@@ -213,7 +213,7 @@ pub enum PickPurpose {
     AgentFilter,
     AgentGroup,
     ConfigFilter,
-    /// A past agent whose terminal is gone: `watch:<name>` or `resume:<name>`.
+    /// What to do with one agent: `watch:<name>`, `attach:<name>`, `stop:<name>`, `resume:<name>` or `task:<name>`.
     Reopen,
     /// A task's agents whose conversations to watch side by side; values are session names.
     Watch,
@@ -2062,6 +2062,15 @@ impl<'a> Ui<'a> {
     }
 
     fn open(&mut self) {
+        // In both agent lists enter opens the agent, not its task.
+        let agent = if self.in_agents() {
+            self.agent_rows().get(self.agent_row).map(|s| s.name.clone())
+        } else {
+            self.tab_agent()
+        };
+        if let Some(name) = agent {
+            return self.open_agent(&name);
+        }
         if self.detail.is_some() {
             return;
         }
@@ -2080,6 +2089,24 @@ impl<'a> Ui<'a> {
             self.detail = Some(Detail { task: id, tab: Tab::Overview, scroll: 0, criterion: 0, follow: false });
             self.reload();
         }
+    }
+
+    /// Asks what to do with an agent of the open task; watching is the default.
+    fn open_agent(&mut self, name: &str) {
+        let Ok(s) = self.app.store.session(name) else { return };
+        let mut items = vec![
+            PickItem::new("Watch conversation", "no tokens", format!("watch:{name}")),
+            PickItem::new("Attach", "its terminal", format!("attach:{name}")),
+        ];
+        if s.state.holds_claim() {
+            items.push(PickItem::new("Stop agent", "it can be resumed", format!("stop:{name}")));
+        } else if s.launched() && s.conversation.is_some() {
+            items.push(PickItem::new("Resume conversation", "prompt it", format!("resume:{name}")));
+        }
+        if self.detail.is_none() {
+            items.push(PickItem::new("Open task", format_id(s.task_id), format!("task:{name}")));
+        }
+        self.pick(&format!("Open {}", short_name(name)), PickPurpose::Reopen, items, 0, false);
     }
 
     fn move_task(&mut self, id: TaskId, stage: Stage) {
@@ -3950,6 +3977,20 @@ impl<'a> Ui<'a> {
             PickPurpose::Attach | PickPurpose::Stop => return self.session_chosen(&purpose, value),
             PickPurpose::Reopen => match value.split_once(':') {
                 Some(("watch", name)) => self.watch(name),
+                Some(("attach", name)) => return self.session_chosen(&PickPurpose::Attach, name),
+                Some(("stop", name)) => return self.session_chosen(&PickPurpose::Stop, name),
+                Some(("task", name)) => {
+                    if let Ok(s) = app.store.session(name) {
+                        self.detail = Some(Detail {
+                            task: s.task_id,
+                            tab: Tab::Overview,
+                            scroll: 0,
+                            criterion: 0,
+                            follow: false,
+                        });
+                        self.reload();
+                    }
+                }
                 Some((_, name)) => return self.reopen(name),
                 None => {}
             },
