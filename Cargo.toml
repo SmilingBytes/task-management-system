@@ -19,7 +19,6 @@ name = "banai"
 path = "src/main.rs"
 
 [dependencies]
-anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
