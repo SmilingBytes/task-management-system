@@ -26,6 +26,11 @@ impl Term {
     pub fn new(name: String) -> Term {
         Term { name, lines: Vec::new(), cursor: None, size: Cell::new((0, 0)), sized: (0, 0), gone: false }
     }
+
+    /// A task shell (`Launcher::shell_session` names them `shell-…`), not an agent.
+    pub fn is_shell(&self) -> bool {
+        self.name.starts_with("shell-")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

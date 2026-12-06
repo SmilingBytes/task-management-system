@@ -2020,7 +2020,10 @@ fn t_opens_a_shell_in_the_task_worktree() {
     assert_eq!(live(&ui), ["shell-T-2-be"]);
     let start = fx.shell.lines().into_iter().find(|l| l.contains("new-session") && l.contains("shell-T-2-be")).unwrap();
     assert!(start.contains(&fx.be.path().display().to_string()), "{start}");
-    assert!(screen(&ui).contains("screen of shell-T-2-be"));
+    let s = screen(&ui);
+    assert!(s.contains("screen of shell-T-2-be"));
+    // A shell has no conversation: no watch-mode key below it, the others stay.
+    assert!(!s.contains("alt-W") && !s.contains("watch") && s.contains("detach"), "{s}");
     // Detached and opened again: the same shell, not a new one.
     press(&mut ui, "ctrl-q t ctrl-q");
     let starts = fx.shell.lines().iter().filter(|l| l.contains("new-session") && l.contains("shell-T-2-be")).count();
@@ -3408,6 +3411,19 @@ fn attached_agents_run_live_in_panes_with_the_watch_views_keys_under_alt() {
         ui.pump_live();
     }
     assert_eq!(fx.shell.lines().len(), before, "an idle terminal is not read");
+    // While a terminal is open, ticks neither ask tmux about agents nor read their transcripts.
+    for _ in 0..20 {
+        ui.tick();
+    }
+    assert_eq!(fx.shell.lines().len(), before, "{:#?}", &fx.shell.lines()[before..]);
+    // Quiet terminals are looked at every 40ms; typing makes it every few, so keys echo at once.
+    for _ in 0..10 {
+        ui.poll_live();
+    }
+    assert_eq!(ui.pump_every().as_millis(), 40);
+    press(&mut ui, "x");
+    assert_eq!(ui.pump_every().as_millis(), 4);
+    settle(&mut ui);
 
     // Plain keys, esc included, are typed into the focused agent, and what it writes is read and shown.
     let before = fx.shell.lines().len();

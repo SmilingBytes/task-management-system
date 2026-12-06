@@ -750,6 +750,11 @@ impl<'a> Ui<'a> {
                 self.toast = None;
             }
         }
+        // A live terminal covers the views: reading every agent's transcript
+        // here would stall its typing, so that waits until it is left.
+        if self.live.is_some() {
+            return;
+        }
         if self.ticks.is_multiple_of(WATCH_EVERY) {
             self.refresh_transcript();
         }
@@ -2873,7 +2878,17 @@ impl<'a> Ui<'a> {
                 let _ = c.capture();
             }
         }
+        if changed {
+            self.live_quiet = 0;
+        }
         changed
+    }
+
+    /// How often control-mode terminals are looked at: every few
+    /// milliseconds while typed into or writing, so a keystroke shows as in
+    /// a native terminal (a write and a capture are two looks), less often once quiet.
+    pub fn pump_every(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(if self.live_quiet >= 10 { 40 } else { 4 })
     }
 
     /// Every control-mode terminal has answered what it was asked and shown what it wrote.
@@ -2951,6 +2966,8 @@ impl<'a> Ui<'a> {
         }
         // Dropping a client ends it.
         self.controls.clear();
+        // Ticks skip loading while a terminal is open; catch up now.
+        self.reload();
     }
 
     /// Keys in the live terminals: typing goes to the focused agent; alt
