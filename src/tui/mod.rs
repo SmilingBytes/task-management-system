@@ -94,7 +94,7 @@ fn event_loop(terminal: &mut DefaultTerminal, ui: &mut Ui) -> Result<Option<Stri
             wait = wait.min(ui.live_every().saturating_sub(last_live.elapsed()));
             // Control-mode terminals say when they wrote; looking costs nothing, so look often.
             if ui.live_controlled() {
-                wait = wait.min(Duration::from_millis(40));
+                wait = wait.min(ui.pump_every());
             }
         }
         if event::poll(wait)? {

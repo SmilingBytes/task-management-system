@@ -2713,10 +2713,13 @@ impl Painter<'_, '_> {
             let zoom = if ui.watch_zoom { "all" } else { "zoom" };
             line.push_str(&format!("{} pane · {} {zoom} · ", k(Action::NextTab), k(Action::ZoomPane)));
         }
+        // Shells have no conversation, so watch mode is offered only beside an agent.
+        if live.terms.iter().any(|t| !t.is_shell()) {
+            line.push_str(&format!("{} watch · ", k(Action::WatchAgent)));
+        }
         let full = if ui.watch_full { "boxed" } else { "fullscreen" };
         line.push_str(&format!(
-            "{} watch · {} {full} · {} menu · {} real tmux · ctrl-q detach",
-            k(Action::WatchAgent),
+            "{} {full} · {} menu · {} real tmux · ctrl-q detach",
             k(Action::Fullscreen),
             k(Action::Leader),
             k(Action::Attach)
