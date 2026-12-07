@@ -116,7 +116,7 @@ More: [Terminal UI](docs/tui.md).
 - **Full-stack tasks** use the same branch in both repositories, with agents on each side.
 - **Watch side by side:** mark agents with `space` in the Agents view and press `A`.
 - **Reopen any past agent:** `R` resumes its conversation, `W` reads it without using tokens.
-- **Starting prompts:** `default`, `plan-first`, `tests-first`, `bugfix` and `small-steps` ship with Banai; add your own.
+- **Starting prompts:** `default`, `plan-first`, `tests-first`, `bugfix`, `small-steps`, `feature`, `refactor` and `review` ship with Banai; add your own.
 
 More: [Working with agents](docs/agents.md) and [Agent runners](docs/runners.md).
 

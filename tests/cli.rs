@@ -191,7 +191,7 @@ fn project_lifecycle() {
     let prompts = env.ok(&["prompts"]);
     assert!(prompts.contains("default  (default)") && prompts.contains("plan-first"), "{prompts}");
     let listed = env.json(&["prompts"]);
-    assert_eq!(listed.as_array().unwrap().len(), 5, "the built-in templates");
+    assert_eq!(listed.as_array().unwrap().len(), 8, "the built-in templates");
     assert!(listed.as_array().unwrap().iter().any(|p| p["name"] == "default" && p["default"] == true));
     env.ok(&["project", "edit", "shop", "--worktrunk", "off"]);
 

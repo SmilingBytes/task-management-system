@@ -26,6 +26,9 @@ pub const BUILTIN_PROMPTS: &[(&str, &str)] = &[
     ("tests-first", include_str!("../../templates/tests-first.md")),
     ("bugfix", include_str!("../../templates/bugfix.md")),
     ("small-steps", include_str!("../../templates/small-steps.md")),
+    ("feature", include_str!("../../templates/feature.md")),
+    ("refactor", include_str!("../../templates/refactor.md")),
+    ("review", include_str!("../../templates/review.md")),
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -652,7 +655,10 @@ mod tests {
     fn starting_prompts_come_built_in_and_from_the_templates_directory() {
         let c = Config::defaults();
         let names: Vec<&str> = c.prompts.keys().map(String::as_str).collect();
-        assert_eq!(names, vec!["bugfix", "default", "plan-first", "small-steps", "tests-first"]);
+        assert_eq!(
+            names,
+            vec!["bugfix", "default", "feature", "plan-first", "refactor", "review", "small-steps", "tests-first"]
+        );
         assert_eq!(c.agent.default_prompt, "default");
         assert!(c.prompt("default").unwrap().contains("{brief}"));
         assert_eq!(c.prompt("nope").unwrap_err().exit_code(), 2);

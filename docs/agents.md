@@ -86,7 +86,7 @@ in the project form or with `banai project add|edit --worktrunk auto|on|off`;
 
 ## Starting prompts
 
-The first message a new agent receives comes from a template. Five ship in
+The first message a new agent receives comes from a template. Eight ship in
 [`templates/`](../templates):
 
 | Template | Use it for |
@@ -96,6 +96,9 @@ The first message a new agent receives comes from a template. Five ship in
 | `tests-first` | Test-driven work |
 | `bugfix` | Reproducing and fixing a bug |
 | `small-steps` | Small, reviewable commits with progress after each |
+| `feature` | A new feature, criterion by criterion |
+| `refactor` | Structure-only changes, tests green before and after |
+| `review` | Reviewing a branch without changing code |
 
 - **Pick one** in the **PROMPT** column of the start dialog, or on the CLI with `-a role:stack[:model]#<name>` per agent or `banai run --prompt <name>`.
 - **List them** with `banai prompts`. The fallback is `agent.default_prompt`.

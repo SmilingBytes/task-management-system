@@ -1288,7 +1288,7 @@ pub(crate) mod tests {
         assert!(be_line.starts_with("tmux new-session -d -s dev-feat-t-1-coupon-codes-be -c "), "{be_line}");
         assert!(be_line.contains(&be_tree));
         // The default starting prompt, with the task filled in.
-        assert!(be_line.contains("working on task T-1 (Coupon codes) in project shop"), "{be_line}");
+        assert!(be_line.contains("on task T-1 (Coupon codes) in project shop"), "{be_line}");
         for part in [
             "&& exec env BANAI_AGENT=dev-feat-t-1-coupon-codes-be",
             "BANAI_TASK=T-1",
@@ -1462,7 +1462,7 @@ pub(crate) mod tests {
         assert_eq!(e.exit_code(), 2);
         assert!(
             e.to_string()
-                .contains("starting prompt 'nope' is not configured (configured: bugfix, default, plan-first, small-steps, tests-first)"),
+                .contains("starting prompt 'nope' is not configured (configured: bugfix, default, feature, plan-first, refactor, review, small-steps, tests-first)"),
             "{e}"
         );
         assert!(f.shell.lines().is_empty(), "nothing ran");
@@ -1477,13 +1477,7 @@ pub(crate) mod tests {
             .unwrap();
         let line = f.shell.lines().into_iter().find(|l| l.contains("new-session")).unwrap();
         let tree = l[0].session.workdir.clone().unwrap();
-        for part in [
-            "in the work tree",
-            tree.as_str(),
-            "on branch feat/t-1-coupon-codes",
-            "Post your plan",
-            l[0].brief.as_str(),
-        ] {
+        for part in [tree.as_str(), "on branch feat/t-1-coupon-codes", "Post your plan", l[0].brief.as_str()] {
             assert!(line.contains(part), "{part:?} missing in {line}");
         }
     }
@@ -1927,7 +1921,7 @@ pub(crate) mod tests {
             })
             .collect();
         assert_eq!(started.len(), 1, "{lines:#?}");
-        assert!(started[0].contains("working on task T-1 (Coupon codes)"), "{}", started[0]);
+        assert!(started[0].contains("on task T-1 (Coupon codes)"), "{}", started[0]);
         assert!(started[0].contains("Review feedback to address") && started[0].contains("Expired codes still apply"));
         assert!(started[0].contains("-s dev-feat-t-1-coupon-codes-be-2 "), "a new name: {}", started[0]);
 

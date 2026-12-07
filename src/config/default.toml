@@ -246,8 +246,9 @@ install_hint = "npm install -g @openai/codex"
 # ---- starting prompts ----------------------------------------------------
 # The first message a newly started agent receives (the runner's {prompt}).
 # Built-in templates live in templates/*.md in the banai source: default,
-# plan-first, tests-first, bugfix and small-steps. Add or override one with
-# ~/.config/banai/templates/<name>.md, or inline here as [prompts] name = "...".
+# plan-first, tests-first, bugfix, small-steps, feature, refactor and review.
+# Add or override one with ~/.config/banai/templates/<name>.md, or inline here
+# as [prompts] name = "...".
 # Pick one per start with `banai run --prompt <name>` or in the start dialog;
 # `banai prompts` lists them. Resumed agents get a fixed "carry on" prompt.
 #
