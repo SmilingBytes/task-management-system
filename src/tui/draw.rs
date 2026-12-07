@@ -439,6 +439,16 @@ impl Painter<'_, '_> {
         let total = ui.data.tasks.len();
         let done = ui.data.tasks.iter().filter(|x| x.stage == Stage::Done).count();
         let mut right = Vec::new();
+        // Agents waiting on a question or a permission; a click lists them.
+        let needs = ui.needs_you.len();
+        if needs > 0 {
+            let key = ui.keymap.hint(Action::NeedsYou);
+            let (noun, verb) = if needs == 1 { ("agent", "needs") } else { ("agents", "need") };
+            let press = if key.is_empty() { String::new() } else { format!(" · press {key}") };
+            let style = Style::new().fg(t.orange).add_modifier(Modifier::BOLD);
+            right.push(Span::styled(format!("{} {needs} {noun} {verb} you{press}", self.icon("stale")), style));
+            right.push(Span::raw("   "));
+        }
         if ui.view == View::Review {
             let waiting = ui.review_tasks().len();
             right.push(Span::styled(format!("{waiting} awaiting review "), Style::new().fg(t.muted)));
@@ -458,6 +468,11 @@ impl Painter<'_, '_> {
                 right.extend(self.bar_plain(pct, 21, t.green));
                 right.push(Span::styled(format!("   {done} of {total} done "), Style::new().fg(t.muted)));
             }
+        }
+        if needs > 0 {
+            let width: u16 = right.iter().map(|s| s.content.width() as u16).sum();
+            let x = top.right().saturating_sub(width);
+            ui.hit(Rect { x, width: right[0].content.width() as u16, ..top }, Hit::Action(Action::NeedsYou));
         }
         f.render_widget(Line::from(right).alignment(Alignment::Right), top);
 
@@ -579,6 +594,8 @@ impl Painter<'_, '_> {
             ],
             View::Agents => &[
                 (Attach, "attach"),
+                (NeedsYou, "needs you"),
+                (ToggleView, "working only"),
                 (WatchAgent, "watch conversation"),
                 (Resume, "resume conversation"),
                 (StopAgent, "stop agent"),
@@ -1296,6 +1313,10 @@ impl Painter<'_, '_> {
         let ui = self.ui;
         let t = &ui.theme;
         let sessions = ui.agent_rows();
+        if sessions.is_empty() && ui.agent_needs {
+            let key = ui.keymap.hint(Action::NeedsYou);
+            return self.empty(f, area, &format!("No agent needs you right now.\nPress {key} to see all agents."));
+        }
         if sessions.is_empty() && ui.agent_filtered() {
             return self.empty(f, area, "No agent matches the search or filter.\nPress esc to clear them.");
         }
@@ -1323,7 +1344,12 @@ impl Painter<'_, '_> {
                     (true, false) => "  ".to_string(),
                 };
                 let status = self.status(s);
-                let color = self.status_color(status);
+                let needs = ui.needs_you.contains(&s.name);
+                let (state, color) = if needs {
+                    (format!("{} needs you", self.icon("stale")), t.orange)
+                } else {
+                    (format!("{} {}", self.icon(status.as_str()), status.as_str()), self.status_color(status))
+                };
                 let (tokens, cost) = session_usage(ui.data.usage.get(&s.task_id), &s.name);
                 let context = session_context(ui.data.usage.get(&s.task_id), &s.name);
                 let stage = ui.task(s.task_id).map_or(t.yellow, |task| self.stage_color(task.stage));
@@ -1348,10 +1374,7 @@ impl Painter<'_, '_> {
                         s.model.as_deref().map(short_model).unwrap_or_else(|| "-".into()),
                         Style::new().fg(t.muted),
                     )),
-                    Cell::from(Span::styled(
-                        format!("{} {}", self.icon(status.as_str()), status.as_str()),
-                        Style::new().fg(color),
-                    )),
+                    Cell::from(Span::styled(state, Style::new().fg(color))),
                     Cell::from(Line::from(self.bar(s.progress, 8, stage))),
                     Cell::from(Span::styled(
                         seen,
@@ -1408,7 +1431,7 @@ impl Painter<'_, '_> {
             widths.insert(0, Length(group_width.max(group_title.width() as u16)));
             header.insert(0, &group_title);
         }
-        let mut title = format!("Sessions · {}", sessions.len());
+        let mut title = format!("{} · {}", if ui.agent_needs { "Needs you" } else { "Sessions" }, sessions.len());
         let (tokens, cost) = sessions.iter().fold((0, None), |(n, c), s| {
             let (sn, sc) = session_usage(ui.data.usage.get(&s.task_id), &s.name);
             (n + sn, add_cost(c, sc))
@@ -1420,6 +1443,9 @@ impl Painter<'_, '_> {
             title.push_str(&format!(" · by {}", ui.agent_group.label()));
         }
         title.push_str(&format!(" · {}", ui.agent_sort_label()));
+        if ui.agent_active {
+            title.push_str(" · working");
+        }
         if let Some(s) = ui.agent_status {
             title.push_str(&format!(" · {}", s.as_str()));
         }

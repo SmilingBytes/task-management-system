@@ -3945,3 +3945,74 @@ fn task_details_step_through_a_stage_and_across_stages() {
     ui.act(super::action::Action::NextTask);
     assert_eq!(open(&ui), Some(checkout));
 }
+
+#[test]
+fn agents_that_need_you_are_counted_listed_and_attached_at_once() {
+    let fx = Fx::seeded();
+    let mut ui = fx.ui();
+    press(&mut ui, "l s enter");
+    let (be, fe) = ("dev-feat-t-1-coupon-codes-be".to_string(), "dev-feat-t-1-coupon-codes-fe".to_string());
+    // Nobody waits: no count, and the needs-you list says so.
+    assert!(!screen(&ui).contains("need you"));
+    press(&mut ui, "!");
+    assert!(ui.view == View::Agents && ui.agent_needs);
+    assert!(screen(&ui).contains("No agent needs you right now"), "{}", screen(&ui));
+    press(&mut ui, "esc");
+    assert!(!ui.agent_needs, "esc goes back to all agents");
+
+    // One agent asks: every view says so, and a click on it opens the list.
+    ui.needs_you.insert(be.clone());
+    press(&mut ui, "1");
+    let s = screen(&ui);
+    assert!(s.contains("1 agent needs you · press !"), "{s}");
+    click(&mut ui, "1 agent needs you");
+    assert!(ui.view == View::Agents && ui.agent_needs);
+    let names: Vec<String> = ui.agent_rows().iter().map(|s| s.name.clone()).collect();
+    assert_eq!(names, vec![be.clone()]);
+    let s = screen(&ui);
+    assert!(s.contains("Needs you · 1") && s.contains("needs you"), "{s}");
+
+    // Enter attaches with no question; so does a click.
+    assert_eq!(press(&mut ui, "enter"), None);
+    assert!(ui.dialog.is_none(), "{:?}", ui.dialog);
+    assert_eq!(live(&ui), vec![be.clone()]);
+    press(&mut ui, "ctrl-q");
+    assert!(live(&ui).is_empty());
+    click(&mut ui, &be);
+    assert_eq!(live(&ui), vec![be.clone()]);
+    press(&mut ui, "ctrl-q");
+
+    // ! in the agents view switches between the needs-you list and all agents.
+    press(&mut ui, "!");
+    assert!(!ui.agent_needs && ui.agent_rows().len() == 2);
+    press(&mut ui, "!");
+    assert!(ui.agent_needs && ui.agent_rows().len() == 1);
+    press(&mut ui, "!");
+    assert!(!ui.agent_needs);
+    // An agent that does not need you still asks what to open.
+    ui.agent_row = ui.agent_rows().iter().position(|s| s.name == fe).unwrap();
+    press(&mut ui, "enter");
+    assert!(matches!(&ui.dialog, Some(Dialog::Picker(p)) if p.title.starts_with("Open")), "{:?}", ui.dialog);
+    assert!(live(&ui).is_empty());
+}
+
+#[test]
+fn the_working_filter_hides_done_agents_until_pressed_again() {
+    let fx = Fx::seeded();
+    let done = fx.task("Order history", Stack::Backend, Stage::Ready);
+    let submitted = fx.submit(&done);
+    let working = fx.claim(3, AgentStack::Fe);
+    let mut ui = fx.ui();
+    press(&mut ui, "3");
+    let names = |ui: &Ui| ui.agent_rows().iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&ui).len(), 2);
+    press(&mut ui, "v");
+    assert_eq!(names(&ui), vec![working.clone()]);
+    assert!(screen(&ui).contains("· working"));
+    ui.needs_you.insert(submitted.clone());
+    assert_eq!(names(&ui).len(), 2, "an agent that needs you stays in sight");
+    ui.needs_you.clear();
+    press(&mut ui, "v");
+    assert_eq!(toast(&ui), "All agents");
+    assert_eq!(names(&ui).len(), 2, "done agents again");
+}

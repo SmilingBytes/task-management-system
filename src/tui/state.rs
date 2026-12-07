@@ -13,7 +13,7 @@ use super::action::Action;
 use super::draw::fit;
 use super::form::{Field, Form, FormEvent, TextInput};
 use super::keymap::{seq_to_string, Key, Keymap, Lookup};
-use super::live::{tmux_key, Live, Term};
+use super::live::{needs_you, tmux_key, Live, Term};
 use super::transcript::{Kind, Transcript};
 use crate::cli::{render, App};
 use crate::config::edit::{self as config_edit, Setting};
@@ -456,6 +456,12 @@ pub struct Ui<'a> {
     /// Largest first: live and recent, most progress, most tokens, z to a.
     pub agent_sort_desc: bool,
     pub agent_marks: BTreeSet<String>,
+    /// Agents view style: only the agents that need you (`!` switches it).
+    pub agent_needs: bool,
+    /// Agents view: only working agents and those that need you (`v` switches it).
+    pub agent_active: bool,
+    /// Running agents whose screen shows a question or a permission prompt, read at each sync.
+    pub needs_you: BTreeSet<String>,
     pub project_row: usize,
     pub config_row: usize,
     /// Configuration view: fuzzy search, and a filter that is a category
@@ -559,6 +565,9 @@ impl<'a> Ui<'a> {
             agent_sort: AgentSort::Activity,
             agent_sort_desc: true,
             agent_marks: BTreeSet::new(),
+            agent_needs: false,
+            agent_active: false,
+            needs_you: BTreeSet::new(),
             project_row: 0,
             config_row: 0,
             config_search: String::new(),
@@ -725,24 +734,33 @@ impl<'a> Ui<'a> {
         let ctx = app.ctx();
         let _ = app.launcher(&ctx).sync();
         let now = ctx.now();
-        let busy: Vec<TaskId> = match app.store.sessions() {
-            Ok(all) => {
-                // Submitted agents too, while their task is open: they may be asked for more.
-                let open = |id: TaskId| self.data.tasks.iter().any(|t| t.id == id && t.stage != Stage::Done);
-                let mut ids: Vec<TaskId> = all
+        let all = app.store.sessions().unwrap_or_default();
+        // Agents banai runs in tmux that may stop at a prompt: working ones, and submitted ones asked for more.
+        let names: Vec<String> =
+            all.iter().filter(|s| s.launched() && s.state.is_engaged()).map(|s| s.name.clone()).collect();
+        self.needs_you = app
+            .launcher(&ctx)
+            .screens(&names)
+            .map(|screens| {
+                names
                     .iter()
-                    .filter(|s| {
-                        s.is_live(now, ctx.lease)
-                            || (s.state == crate::domain::SessionState::Submitted && open(s.task_id))
-                    })
-                    .map(|s| s.task_id)
-                    .collect();
-                ids.sort_unstable();
-                ids.dedup();
-                ids
-            }
-            Err(_) => Vec::new(),
-        };
+                    .zip(screens)
+                    .filter(|(_, s)| s.as_ref().is_some_and(|(l, _)| needs_you(l)))
+                    .map(|(n, _)| n.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        // Submitted agents too, while their task is open: they may be asked for more.
+        let open = |id: TaskId| self.data.tasks.iter().any(|t| t.id == id && t.stage != Stage::Done);
+        let mut busy: Vec<TaskId> = all
+            .iter()
+            .filter(|s| {
+                s.is_live(now, ctx.lease) || (s.state == crate::domain::SessionState::Submitted && open(s.task_id))
+            })
+            .map(|s| s.task_id)
+            .collect();
+        busy.sort_unstable();
+        busy.dedup();
         for id in busy {
             let _ = usage::collect(&ctx, &app.cfg, app.home.as_deref(), id);
         }
@@ -822,7 +840,12 @@ impl<'a> Ui<'a> {
             .filter(|s| {
                 let Some(task) = self.data.tasks.iter().find(|t| t.id == s.task_id) else { return false };
                 let text = [&s.name, &task.key(), &task.title, &s.role, s.model.as_deref().unwrap_or("")];
-                self.agent_status.is_none_or(|st| s.status(now, ctx.lease) == st)
+                let status = s.status(now, ctx.lease);
+                let needs = self.needs_you.contains(&s.name);
+                let working = matches!(status, AgentStatus::Starting | AgentStatus::Working | AgentStatus::Stale);
+                self.agent_status.is_none_or(|st| status == st)
+                    && (!self.agent_needs || needs)
+                    && (!self.agent_active || needs || working)
                     && self.agent_task.is_none_or(|id| s.task_id == id)
                     && (q.is_empty() || text.iter().any(|t| t.to_lowercase().contains(&q)))
             })
@@ -863,7 +886,11 @@ impl<'a> Ui<'a> {
 
     /// Whether the agents view shows less than everything.
     pub fn agent_filtered(&self) -> bool {
-        !self.agent_search.is_empty() || self.agent_status.is_some() || self.agent_task.is_some()
+        !self.agent_search.is_empty()
+            || self.agent_status.is_some()
+            || self.agent_task.is_some()
+            || self.agent_needs
+            || self.agent_active
     }
 
     /// The agent selected in the Agent tab of the open task.
@@ -1134,7 +1161,8 @@ impl<'a> Ui<'a> {
                     View::Projects => &mut self.project_row,
                     View::Config => &mut self.config_row,
                 };
-                let again = *row == r;
+                // A needs-you agent attaches on the first click.
+                let again = *row == r || self.view == View::Agents && self.agent_needs;
                 *row = r;
                 if again {
                     self.open();
@@ -1343,7 +1371,9 @@ impl<'a> Ui<'a> {
         use Action::*;
         let view = if self.detail.is_none() { Some(self.view) } else { None };
         match action {
-            ViewBoard | ViewReview | ViewAgents | ViewProjects | ViewConfig | ToggleView | PickProject => (4, "Go to"),
+            ViewBoard | ViewReview | ViewAgents | ViewProjects | ViewConfig | ToggleView | NeedsYou | PickProject => {
+                (4, "Go to")
+            }
             Palette | Help | UsageRange | CycleTheme | Refresh | Quit => (5, "General"),
             Search | Filter | Sort => (3, "Find"),
             _ => match action.group() {
@@ -1414,6 +1444,8 @@ impl<'a> Ui<'a> {
             (Search, Some(View::Agents)) => "Search agents by session, task, role or model",
             (Search, Some(View::Config)) => "Search settings",
             (Search, _) => "Search tasks by title, branch or id",
+            (ToggleView, Some(View::Agents)) => "Only working agents and those that need you, or all agents again",
+            (NeedsYou, Some(View::Agents)) => "Switch between all agents and the ones that need you",
             (Filter, Some(View::Agents)) => "Show agents by status or task",
             (Filter, Some(View::Config)) => "Show one category, or only changed settings",
             (Filter, _) => "Filter tasks by stack; show archived ones",
@@ -1508,6 +1540,17 @@ impl<'a> Ui<'a> {
             ViewAgents => self.show(View::Agents),
             ViewProjects => self.show(View::Projects),
             ViewConfig => self.show(View::Config),
+            ToggleView if self.in_agents() => {
+                self.agent_active = !self.agent_active;
+                self.agent_row = 0;
+                self.say(if self.agent_active { "Working agents and those that need you" } else { "All agents" });
+            }
+            // From elsewhere it opens the needs-you list; in the agents view it switches.
+            NeedsYou => {
+                self.agent_needs = !(self.in_agents() && self.agent_needs);
+                self.show(View::Agents);
+                self.agent_row = 0;
+            }
             ToggleView => self.show(if self.view == View::Board { View::List } else { View::Board }),
             PickProject => {
                 let mut items = vec![PickItem::new("All projects", "", "")];
@@ -2007,6 +2050,8 @@ impl<'a> Ui<'a> {
             self.agent_search.clear();
             self.agent_status = None;
             self.agent_task = None;
+            self.agent_needs = false;
+            self.agent_active = false;
             self.agent_marks.clear();
             self.say("Agent filters and marks cleared");
         } else if self.view == View::Config && self.config_filtered() {
@@ -2068,6 +2113,11 @@ impl<'a> Ui<'a> {
             self.tab_agent()
         };
         if let Some(name) = agent {
+            // An agent waiting on you is attached at once; any other asks what to open.
+            if self.in_agents() && self.needs_you.contains(&name) {
+                let _ = self.session_chosen(&PickPurpose::Attach, &name);
+                return;
+            }
             return self.open_agent(&name);
         }
         if self.detail.is_some() {
